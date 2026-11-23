@@ -13,19 +13,23 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="SHIMOGY" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2" />
   <link rel="canonical" href="cycles.html" />
   <meta property="og:site_name" content="SHIMOGY Investment Group Ltd" />
   <meta property="og:title" content="Savings Cycles | SHIMOGY Investment Group Uganda" />
   <meta property="og:description" content="Structured community savings circles with Operations Team oversight in Kampala, Uganda." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="assets/aistudio/partnership_65dac3a6.jpg" />
+  <meta property="og:image" content="assets/shimogy/partnership_65dac3a6.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Savings Cycles | SHIMOGY Investment Group Uganda" />
   <meta name="twitter:description" content="Structured community savings circles with Operations Team oversight in Kampala, Uganda." />
   <script>try{if(localStorage.getItem('shimogy_theme')==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="icon" type="image/jpeg" href="assets/aistudio/logo2_be71428a.jpg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=2" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" media="print" onload="this.media='all'" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" /></noscript>
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"index.html"},{"@type":"ListItem","position":2,"name":"Savings Cycles","item":"cycles.html"}]}</script>
 </head>
 <body>
@@ -34,7 +38,7 @@
   <header class="site-header" role="banner">
     <div class="header-inner">
       <a href="index.html" class="brand-link" aria-label="SHIMOGY Investment Group Home">
-        <img src="assets/aistudio/logo2_be71428a.jpg" alt="SHIMOGY Investment Group crest" class="brand-logo" width="44" height="44" />
+        <img src="assets/shimogy/logo2_be71428a.jpg" alt="SHIMOGY Investment Group crest" class="brand-logo" width="44" height="44" decoding="async" />
         <span>SHIMOGY</span>
       </a>
 
@@ -166,7 +170,7 @@
 
   <main id="main-content" tabindex="-1">
     <section class="page-banner">
-      <img src="assets/aistudio/partnership_65dac3a6.jpg" alt="" class="page-banner-bg" aria-hidden="true" />
+      <img src="assets/shimogy/partnership_65dac3a6.jpg" alt="" class="page-banner-bg" fetchpriority="high" decoding="async" aria-hidden="true" />
       <div class="page-banner-scrim" aria-hidden="true"></div>
       <div class="container">
         <span class="eyebrow-text">Community Saving Circles</span>
@@ -192,7 +196,7 @@
 
     <!-- How Cycles Work -->
     <section class="section section-photo-band" aria-labelledby="howCyclesHeading">
-      <img src="assets/aistudio/transport_459a1a5e.jpg" alt="" class="section-photo-bg" aria-hidden="true" />
+      <img src="assets/shimogy/transport_459a1a5e.jpg" alt="" class="section-photo-bg" loading="lazy" decoding="async" aria-hidden="true" />
       <div class="section-photo-scrim" aria-hidden="true"></div>
       <div class="container">
         <div class="section-heading">
@@ -231,7 +235,7 @@
       <div class="container">
         <div class="two-col-grid">
           <div class="div-photo-shell">
-            <img src="assets/aistudio/saloon_90076cb0.jpg" alt="" class="div-photo-bg" aria-hidden="true" />
+            <img src="assets/shimogy/saloon_90076cb0.jpg" alt="" class="div-photo-bg" loading="lazy" decoding="async" aria-hidden="true" />
             <div class="div-photo-scrim" aria-hidden="true"></div>
             <div class="div-photo-inner">
               <span class="eyebrow-text">Custom Group Setup</span>
@@ -420,13 +424,12 @@
     </div>
   </div>
 
-  <script src="js/firebase-bridge.js"></script>
-  <script src="js/supabase-bridge.js"></script>
-  <script src="js/standalone-db.js"></script>
-  <script src="js/site.js"></script>
-  <script src="js/pwa.js"></script>
+  <script defer src="js/supabase-bridge.js"></script>
+  <script defer src="js/standalone-db.js"></script>
+  <script defer src="js/site.js"></script>
+  <script defer src="js/pwa.js"></script>
   <script>
-    (function () {
+    window.addEventListener('DOMContentLoaded', function () {
       'use strict';
       var site = window.ShimogySite;
       var whatsappNum = '256752259416';
@@ -527,7 +530,7 @@
             var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Join request #' + res.data.id + ' submitted. Your pre-filled WhatsApp summary is ready.' +
+                'Join request #' + site.escapeHtml(res.data.id) + ' submitted. Your pre-filled WhatsApp summary is ready.' +
                 '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
               '</div>';
             document.getElementById('joinCycleForm').reset();
@@ -583,7 +586,7 @@
             var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Proposal #' + res.data.id + ' received. Operations team will review and activate your cycle in less than 24hrs. ' +
+                'Proposal #' + site.escapeHtml(res.data.id) + ' received. Operations team will review and activate your cycle in less than 24hrs. ' +
                 '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Send Summary via WhatsApp</a></div>' +
               '</div>';
             document.getElementById('proposeCycleForm').reset();
@@ -599,7 +602,7 @@
         cyclesList = data.publicCycles || [];
         renderCycles(cyclesList);
       });
-    })();
+    });
   </script>
 </body>
 </html>

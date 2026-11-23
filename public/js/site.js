@@ -24,7 +24,7 @@
       return 'UGX ' + Math.round(num).toLocaleString('en-US');
     },
 
-    sanitizeUrl: function (url, fallback) {
+    sanitizeUrl: function (url, fallback, allowDataImage) {
       var clean = String(url || '').trim();
       if (!clean) return fallback || '';
       var lower = clean.toLowerCase().replace(/[\u0000-\u001F\u007F\s]+/g, '');
@@ -32,9 +32,14 @@
         lower.indexOf('javascript:') === 0 ||
         lower.indexOf('vbscript:') === 0 ||
         lower.indexOf('data:text/') === 0 ||
-        lower.indexOf('data:application/') === 0
+        lower.indexOf('data:application/') === 0 ||
+        lower.indexOf('data:image/svg') === 0
       ) {
         return fallback || '';
+      }
+      var safeDataImageRe = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+      if (lower.indexOf('data:') === 0) {
+        return allowDataImage === true && safeDataImageRe.test(clean) ? clean : (fallback || '');
       }
       var candidate = clean;
       if (candidate.indexOf('//') === 0) {
@@ -46,8 +51,7 @@
         candidate.indexOf('http://') !== 0 &&
         candidate.indexOf('mailto:') !== 0 &&
         candidate.indexOf('tel:') !== 0 &&
-        candidate.indexOf('data:image/') !== 0 &&
-        !/^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
+        !/^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
         /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$|\?)/.test(candidate)
       ) {
         candidate = 'https://' + candidate;
@@ -67,8 +71,7 @@
         candidate.indexOf('http://') === 0 ||
         candidate.indexOf('mailto:') === 0 ||
         candidate.indexOf('tel:') === 0 ||
-        candidate.indexOf('data:image/') === 0 ||
-        /^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
+        /^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
       ) {
         return candidate;
       }
@@ -222,10 +225,10 @@
     },
 
     assetUrl: function (url) {
-      var clean = this.sanitizeUrl(url, 'assets/aistudio/logo2_be71428a.jpg');
-      if (!clean) return 'assets/aistudio/logo2_be71428a.jpg';
+      var clean = this.sanitizeUrl(url, 'assets/shimogy/logo2_be71428a.jpg', true);
+      if (!clean) return 'assets/shimogy/logo2_be71428a.jpg';
       if (clean.indexOf('logobg_263a028d.png') !== -1) {
-        clean = 'assets/aistudio/logo2_be71428a.jpg';
+        clean = 'assets/shimogy/logo2_be71428a.jpg';
       }
       if (clean.indexOf('/assets/') === 0) {
         return clean.slice(1);
@@ -287,7 +290,13 @@
       imgs.forEach(function (img, idx) {
         if (img.closest('.leaflet-container')) return;
         img.setAttribute('referrerpolicy', 'no-referrer');
-        if (img.classList.contains('brand-logo')) return;
+        if (img.classList.contains('brand-logo') || img.classList.contains('hero-slide-bg')) {
+          var heroSrc = img.getAttribute('src');
+          if (heroSrc && heroSrc.indexOf('/assets/') === 0) {
+            img.setAttribute('src', self.assetUrl(heroSrc));
+          }
+          return;
+        }
         img.classList.add('img-lively');
         var rawSrc = img.getAttribute('src');
         if (rawSrc) {
@@ -309,7 +318,7 @@
           img.addEventListener('error', function () {
             if (!img.dataset.fallbackApplied) {
               img.dataset.fallbackApplied = '1';
-              img.setAttribute('src', self.assetUrl('assets/aistudio/logo2_be71428a.jpg'));
+              img.setAttribute('src', self.assetUrl('assets/shimogy/logo2_be71428a.jpg'));
             }
             markLoaded();
           });
@@ -319,7 +328,7 @@
           setTimeout(markLoaded, Math.min(idx * 30, 180));
         } else if (img.complete && img.naturalWidth === 0 && img.getAttribute('src') && !img.dataset.fallbackApplied) {
           img.dataset.fallbackApplied = '1';
-          img.setAttribute('src', self.assetUrl('assets/aistudio/logo2_be71428a.jpg'));
+          img.setAttribute('src', self.assetUrl('assets/shimogy/logo2_be71428a.jpg'));
           markLoaded();
         }
       });
@@ -596,7 +605,7 @@
         el.setAttribute('href', waDirectUrl);
       });
 
-      var logoSrc = this.assetUrl(s.logo_url || 'assets/aistudio/logo2_be71428a.jpg');
+      var logoSrc = this.assetUrl(s.logo_url || 'assets/shimogy/logo2_be71428a.jpg');
       document.querySelectorAll('.brand-logo').forEach(function (img) {
         img.setAttribute('referrerpolicy', 'no-referrer');
         img.setAttribute('src', logoSrc);

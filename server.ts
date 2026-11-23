@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import compression from 'compression';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -40,6 +41,7 @@ const db = new DatabaseManager();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
@@ -71,6 +73,12 @@ app.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+  } else if (req.path === '/sw.js' || req.path === '/manifest.webmanifest') {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  } else if (/\.(?:jpg|jpeg|png|webp|gif|svg|ico)$/i.test(req.path)) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+  } else if (/\.(?:css|js)$/i.test(req.path)) {
+    res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
   }
   next();
 });
@@ -107,6 +115,166 @@ function toNonNegativeNumber(val: unknown, fallback = 0): number | null {
   const n = Number(val);
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.round(n);
+}
+
+function parsePositiveId(raw: unknown): number | null {
+  const s = String(raw ?? '').trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+const ALLOWED_SETTING_KEYS = new Set([
+  'company_name',
+  'short_name',
+  'slogan',
+  'registration_info',
+  'phone_primary',
+  'phone_secondary',
+  'whatsapp_number',
+  'email',
+  'address',
+  'working_hours',
+  'social_facebook',
+  'social_tiktok',
+  'social_youtube',
+  'social_instagram',
+  'logo_url',
+  'about_mission',
+  'about_vision',
+  'about_story',
+  'stats_members',
+  'stats_capital',
+  'stats_years',
+  'stats_hours',
+  'risk_disclosure',
+  'age_consent_policy',
+  'quick_updates_ticker'
+]);
+
+const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function hasValidImageMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (!buf || buf.length < 4 || buf.length > 5 * 1024 * 1024) return false;
+  if (mimeType === 'image/png') {
+    return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/gif') {
+    return buf.subarray(0, 4).toString('ascii') === 'GIF8';
+  }
+  if (mimeType === 'image/webp') {
+    return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true;
+  }
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if ([a, b, c, d].some((n) => n > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function isValidPushEndpoint(raw: string): boolean {
+  if (!raw || raw.length > 1000) return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    if (isPrivateOrLocalHostname(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSameOriginPath(rawUrl: string, fallback = './updates.html'): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return fallback;
+  try {
+    const parsed = new URL(clean, 'https://shimogy.local');
+    if (parsed.origin !== 'https://shimogy.local') return fallback;
+    const rel = '.' + parsed.pathname + parsed.search + parsed.hash;
+    return rel;
+  } catch {
+    return fallback;
+  }
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function verifyMemberPassword(rawPass: string, member: Record<string, any> | null | undefined): Promise<boolean> {
+  if (!rawPass || !member) return false;
+  if (verifyPassword(rawPass, String(member.password_hash || '')) || verifyPassword(rawPass, String(member.pg_pass_hash || ''))) {
+    return true;
+  }
+  if (
+    db.mode === 'postgres' &&
+    (String(member.pg_pass_hash || '').startsWith('$2') || String(member.password_hash || '').startsWith('$2'))
+  ) {
+    const r = await db.get<{ ok: boolean }>('SELECT public.shimogy_verify_pg_pass(?, ?, ?) AS ok', [
+      rawPass,
+      String(member.pg_pass_hash || ''),
+      String(member.password_hash || '')
+    ]);
+    return Boolean(r && r.ok);
+  }
+  return false;
+}
+
+async function getAdminSetupStatus(): Promise<{ setupRequired: boolean; emails: string[] }> {
+  const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
+  if (envPass && envPass !== 'CHANGE_ME_ON_DEPLOY') {
+    return { setupRequired: false, emails: [] };
+  }
+  const admins = await db.all<{ email: string; password_hash: string }>(
+    'SELECT email, password_hash FROM admin_users ORDER BY id ASC'
+  );
+  const hasClaimedLocalPass = admins.some((a) => {
+    const h = String(a.password_hash || '');
+    return Boolean(h && !h.startsWith('unclaimed:') && h !== 'supabase_auth');
+  });
+  if (hasClaimedLocalPass || admins.length === 0) {
+    return { setupRequired: false, emails: [] };
+  }
+  return {
+    setupRequired: true,
+    emails: admins.map((a) => String(a.email || '').trim().toLowerCase()).filter(Boolean)
+  };
 }
 
 interface AuthenticatedRequest extends Request {
@@ -615,8 +783,8 @@ async function dispatchWebPushRows(
     url: String(notice.url || './index.html'),
     tag: String(notice.tag || 'shimogy-alert-' + Date.now()),
     category: String(notice.category || 'general'),
-    icon: './pwa-192x192.png',
-    badge: './pwa-192x192.png',
+    icon: './pwa-192x192.png?v=2',
+    badge: './pwa-badge-96x96.png?v=2',
     timestamp: Date.now()
   });
 
@@ -798,6 +966,7 @@ app.get(
 
 app.post(
   '/api/pwa/subscribe',
+  submitLimiter,
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     const sub = b.subscription || b;
@@ -805,7 +974,7 @@ app.post(
     const p256dh = String(sub?.keys?.p256dh || '').trim();
     const auth = String(sub?.keys?.auth || '').trim();
 
-    if (!endpoint || !endpoint.startsWith('https://') || !p256dh || !auth) {
+    if (!isValidPushEndpoint(endpoint) || !p256dh || !auth || p256dh.length > 512 || auth.length > 512) {
       res.status(400).json({ error: 'Valid browser push subscription object is required.' });
       return;
     }
@@ -838,9 +1007,10 @@ app.post(
 
 app.post(
   '/api/pwa/unsubscribe',
+  submitLimiter,
   asyncHandler(async (req, res) => {
     const endpoint = String((req.body && req.body.endpoint) || '').trim();
-    if (endpoint) {
+    if (endpoint && isValidPushEndpoint(endpoint)) {
       await db.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
     }
     res.json({ success: true });
@@ -952,9 +1122,13 @@ app.post(
           rawId
         ]);
 
-    const matchedMember = candidates.find(
-      (m) => verifyPassword(rawPass, m.password_hash) || verifyPassword(rawPass, m.pg_pass_hash)
-    );
+    let matchedMember: Record<string, any> | undefined;
+    for (const m of candidates) {
+      if (await verifyMemberPassword(rawPass, m)) {
+        matchedMember = m;
+        break;
+      }
+    }
 
     if (matchedMember) {
       if (!matchedMember.pg_pass_hash) {
@@ -1099,7 +1273,7 @@ app.post(
         return;
       }
       const verifiedCur = await verifySupabaseAuthPassword(String(member.email || ''), curPass);
-      if (!verifiedCur && !verifyPassword(curPass, member.password_hash) && !verifyPassword(curPass, member.pg_pass_hash)) {
+      if (!verifiedCur && !(await verifyMemberPassword(curPass, member))) {
         res.status(400).json({ error: 'Current password is incorrect.' });
         return;
       }
@@ -1113,6 +1287,10 @@ app.post(
           'UPDATE members SET password_hash = ?, pg_pass_hash = ?, password_updated_at = ?, password_changed_by = ? WHERE id = ?',
           [hashPassword(nextPass), hashPgPassword(nextPass), changedAt, 'Client', member.id]
         );
+        await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ? AND token <> ?", [
+          member.id,
+          session.token
+        ]);
         await tx.run(
           `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
            VALUES (?, ?, ?, ?, 'Client', 'client_portal_supabase', 'Client updated their password via Client Dashboard.', ?)`,
@@ -1123,7 +1301,7 @@ app.post(
       return;
     }
 
-    if (!verifyPassword(curPass, member.password_hash) && !verifyPassword(curPass, member.pg_pass_hash)) {
+    if (!(await verifyMemberPassword(curPass, member))) {
       res.status(400).json({ error: 'Current password is incorrect.' });
       return;
     }
@@ -1133,6 +1311,10 @@ app.post(
         'UPDATE members SET password_hash = ?, pg_pass_hash = ?, password_updated_at = ?, password_changed_by = ? WHERE id = ?',
         [hashPassword(nextPass), hashPgPassword(nextPass), changedAt, 'Client', member.id]
       );
+      await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ? AND token <> ?", [
+        member.id,
+        session.token
+      ]);
       await tx.run(
         `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
          VALUES (?, ?, ?, ?, 'Client', 'client_portal', 'Client updated their password via Client Dashboard.', ?)`,
@@ -1153,10 +1335,10 @@ app.post(
       res.status(403).json({ error: 'Client session required.' });
       return;
     }
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
     const action = String((req.body && req.body.action) || '').toLowerCase();
     const reason = String((req.body && req.body.reason) || '').trim().slice(0, 500);
-    if (!Number.isInteger(id) || id <= 0 || (action !== 'exit' && action !== 'stop')) {
+    if (!id || (action !== 'exit' && action !== 'stop')) {
       res.status(400).json({ error: 'Valid cycle ID and action (exit or stop) are required.' });
       return;
     }
@@ -1275,8 +1457,8 @@ app.post(
       res.status(403).json({ error: 'Client session required.' });
       return;
     }
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
       res.status(400).json({ error: 'Invalid notification ID.' });
       return;
     }
@@ -1324,6 +1506,47 @@ app.post(
 // ADMIN AUTH & MANAGEMENT API
 // ============================================================
 
+app.get(
+  '/api/admin/setup-status',
+  asyncHandler(async (_req, res) => {
+    const status = await getAdminSetupStatus();
+    res.json(status);
+  })
+);
+
+app.post(
+  '/api/admin/setup-claim',
+  loginLimiter,
+  asyncHandler(async (req, res) => {
+    const status = await getAdminSetupStatus();
+    if (!status.setupRequired) {
+      res.status(403).json({ error: 'Administrator password setup has already been completed.' });
+      return;
+    }
+    const cleanEmail = String((req.body && req.body.email) || status.emails[0] || '').trim().toLowerCase();
+    const cleanPass = String((req.body && req.body.password) || '');
+    if (!cleanEmail || !status.emails.includes(cleanEmail)) {
+      res.status(400).json({ error: 'Select a recognized administrator email address to claim.' });
+      return;
+    }
+    if (cleanPass.length < 8) {
+      res.status(400).json({ error: 'Initial administrator password must be at least 8 characters.' });
+      return;
+    }
+    const admin = await db.get<Record<string, any>>(
+      'SELECT * FROM admin_users WHERE lower(email) = lower(?)',
+      [cleanEmail]
+    );
+    if (!admin) {
+      res.status(404).json({ error: 'Administrator record not found.' });
+      return;
+    }
+    await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPass), admin.id]);
+    const token = await createSession('admin', Number(admin.id), admin.email);
+    res.json({ success: true, token, admin: { id: admin.id, email: admin.email, name: admin.name } });
+  })
+);
+
 app.post(
   '/api/admin/login',
   loginLimiter,
@@ -1334,12 +1557,18 @@ app.post(
       return;
     }
     const cleanEmail = String(email).trim().toLowerCase();
+    const rawPass = String(password);
     const admin = await db.get<Record<string, any>>(
       'SELECT * FROM admin_users WHERE lower(email) = lower(?)',
       [cleanEmail]
     );
 
-    if (admin && verifyPassword(String(password), admin.password_hash)) {
+    const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
+    const hasEnvPass = Boolean(envPass && envPass !== 'CHANGE_ME_ON_DEPLOY');
+    const envOverrideMatch =
+      hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
+
+    if (admin && (verifyPassword(rawPass, admin.password_hash) || envOverrideMatch)) {
       const token = await createSession('admin', Number(admin.id), admin.email);
       res.json({ token, admin: { id: admin.id, email: admin.email, name: admin.name } });
       return;
@@ -1463,7 +1692,11 @@ app.delete(
   '/api/admin/admins/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid administrator ID.' });
+      return;
+    }
     if (id === Number(req.authSession!.user_id)) {
       res.status(400).json({ error: 'You cannot remove the currently signed-in administrator account.' });
       return;
@@ -1555,6 +1788,10 @@ app.post(
           hashPassword(cleanPass),
           adminId
         ]);
+        await tx.run("DELETE FROM auth_sessions WHERE role = 'admin' AND user_id = ? AND token <> ?", [
+          adminId,
+          req.authSession!.token
+        ]);
       }
     });
 
@@ -1566,7 +1803,7 @@ app.get(
   '/api/admin/export-supabase',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const sqlDump = await db.generateSupabaseExportSql(true);
+    const sqlDump = await db.generateSupabaseExportSql(false, true);
     if (String(req.query.format || '') === 'json') {
       res.json({ mode: db.mode, supabaseUrl: SUPABASE_URL, sql: sqlDump });
       return;
@@ -1659,13 +1896,24 @@ app.put(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const updates = (req.body || {}) as Record<string, unknown>;
-    const urlKeys = new Set(['logo_url', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_instagram']);
+    const linkKeys = new Set(['social_facebook', 'social_tiktok', 'social_youtube', 'social_instagram']);
     await db.transaction(async (tx) => {
-      for (const [k, v] of Object.entries(updates)) {
-        const cleanVal = urlKeys.has(k) ? sanitizeUrl(String(v ?? ''), '') : String(v ?? '');
+      for (const [rawKey, v] of Object.entries(updates)) {
+        const k = String(rawKey);
+        if (!ALLOWED_SETTING_KEYS.has(k)) continue;
+        let cleanVal = '';
+        if (k === 'logo_url') {
+          cleanVal = sanitizeUrl(String(v ?? ''), '', true);
+        } else if (linkKeys.has(k)) {
+          cleanVal = sanitizeUrl(String(v ?? ''), '', false);
+        } else if (k === 'quick_updates_ticker') {
+          cleanVal = String(v ?? '').slice(0, 1000);
+        } else {
+          cleanVal = String(v ?? '').slice(0, 4000);
+        }
         await tx.run(
           'INSERT INTO site_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-          [String(k), cleanVal]
+          [k, cleanVal]
         );
       }
     });
@@ -1685,8 +1933,8 @@ app.put(
 app.get(
   '/api/media/:id',
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
       res.status(400).send('Invalid media ID');
       return;
     }
@@ -1708,7 +1956,11 @@ app.get(
     } else {
       bodyBuf = Buffer.from(row.data);
     }
-    res.setHeader('Content-Type', row.mime_type || 'image/jpeg');
+    const rawMime = String(row.mime_type || '').toLowerCase();
+    const safeMime = ALLOWED_MEDIA_MIMES.has(rawMime) ? rawMime : 'application/octet-stream';
+    res.setHeader('Content-Type', safeMime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -1725,7 +1977,7 @@ app.post(
       res.status(400).json({ error: 'Valid image file is required.' });
       return;
     }
-    const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
+    const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
     if (!match) {
       res.status(400).json({ error: 'Unsupported image format. Use PNG, JPG, WEBP, or GIF.' });
       return;
@@ -1734,7 +1986,15 @@ app.post(
     const safeName = String(filename || 'image')
       .replace(/[^a-zA-Z0-9._-]/g, '_')
       .slice(0, 60);
-    const buf = Buffer.from(match[2], 'base64');
+    const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buf.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Uploaded image exceeds the 5MB maximum size limit.' });
+      return;
+    }
+    if (!hasValidImageMagicBytes(buf, mimeType)) {
+      res.status(400).json({ error: 'Image file content does not match the declared PNG, JPG, WEBP, or GIF format.' });
+      return;
+    }
     const info = await db.run('INSERT INTO media_files (filename, mime_type, data) VALUES (?, ?, ?)', [
       safeName,
       mimeType,
@@ -1762,8 +2022,8 @@ app.post(
         String(title).trim(),
         String(subtitle).trim(),
         String(cta_text || 'Explore Plans').trim(),
-        sanitizeUrl(String(cta_link || 'investments.html'), 'investments.html'),
-        sanitizeUrl(String(image_url), '/assets/aistudio/partnership_65dac3a6.jpg'),
+        sanitizeUrl(String(cta_link || 'investments.html'), 'investments.html', false),
+        sanitizeUrl(String(image_url), '/assets/shimogy/partnership_65dac3a6.jpg', true),
         String(image_alt || title).trim(),
         Number(sort_order || 0),
         is_active === false || is_active === 0 ? 0 : 1
@@ -1777,7 +2037,11 @@ app.put(
   '/api/admin/hero-slides/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid hero slide ID.' });
+      return;
+    }
     const { badge_text, title, subtitle, cta_text, cta_link, image_url, image_alt, sort_order, is_active } = req.body || {};
     await db.run(
       `UPDATE hero_slides SET badge_text=?, title=?, subtitle=?, cta_text=?, cta_link=?, image_url=?, image_alt=?, sort_order=?, is_active=?
@@ -1787,8 +2051,8 @@ app.put(
         String(title || '').trim(),
         String(subtitle || '').trim(),
         String(cta_text || 'Explore Plans').trim(),
-        sanitizeUrl(String(cta_link || 'investments.html'), 'investments.html'),
-        sanitizeUrl(String(image_url || ''), '/assets/aistudio/partnership_65dac3a6.jpg'),
+        sanitizeUrl(String(cta_link || 'investments.html'), 'investments.html', false),
+        sanitizeUrl(String(image_url || ''), '/assets/shimogy/partnership_65dac3a6.jpg', true),
         String(image_alt || title || '').trim(),
         Number(sort_order || 0),
         is_active === false || is_active === 0 ? 0 : 1,
@@ -1803,7 +2067,12 @@ app.delete(
   '/api/admin/hero-slides/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM hero_slides WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid hero slide ID.' });
+      return;
+    }
+    await db.run('DELETE FROM hero_slides WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -1826,7 +2095,7 @@ app.post(
         String(role || 'Verified Client').trim(),
         String(location || 'Kampala, Uganda').trim(),
         String(quote).trim(),
-        sanitizeUrl(String(photo_url || '/assets/aistudio/josephine_a1a0850e.jpg'), '/assets/aistudio/josephine_a1a0850e.jpg'),
+        sanitizeUrl(String(photo_url || '/assets/shimogy/josephine_a1a0850e.jpg'), '/assets/shimogy/josephine_a1a0850e.jpg', true),
         String(photo_alt || `Portrait of SHIMOGY client ${client_name}`).trim(),
         Number(sort_order || 0),
         is_active === false || is_active === 0 ? 0 : 1
@@ -1840,7 +2109,11 @@ app.put(
   '/api/admin/testimonials/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid testimonial ID.' });
+      return;
+    }
     const { client_name, role, location, quote, photo_url, photo_alt, sort_order, is_active } = req.body || {};
     await db.run(
       `UPDATE testimonials SET client_name=?, role=?, location=?, quote=?, photo_url=?, photo_alt=?, sort_order=?, is_active=?
@@ -1850,7 +2123,7 @@ app.put(
         String(role || 'Verified Client').trim(),
         String(location || 'Kampala, Uganda').trim(),
         String(quote || '').trim(),
-        sanitizeUrl(String(photo_url || '/assets/aistudio/josephine_a1a0850e.jpg'), '/assets/aistudio/josephine_a1a0850e.jpg'),
+        sanitizeUrl(String(photo_url || '/assets/shimogy/josephine_a1a0850e.jpg'), '/assets/shimogy/josephine_a1a0850e.jpg', true),
         String(photo_alt || `Portrait of SHIMOGY client ${client_name}`).trim(),
         Number(sort_order || 0),
         is_active === false || is_active === 0 ? 0 : 1,
@@ -1865,7 +2138,12 @@ app.delete(
   '/api/admin/testimonials/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM testimonials WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid testimonial ID.' });
+      return;
+    }
+    await db.run('DELETE FROM testimonials WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2044,7 +2322,11 @@ app.put(
   '/api/admin/members/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [id]);
     if (!existing) {
@@ -2103,6 +2385,7 @@ app.put(
           'UPDATE members SET password_hash = ?, pg_pass_hash = ?, password_updated_at = ?, password_changed_by = ? WHERE id = ?',
           [hashPassword(resetPass), hashPgPassword(resetPass), nowTs, 'Admin', id]
         );
+        await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ?", [id]);
         await tx.run(
           `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
            VALUES (?, ?, ?, ?, 'Admin', 'admin_console', 'Client portal password reset by Admin.', ?)`,
@@ -2124,7 +2407,11 @@ app.delete(
   '/api/admin/members/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
     const member = await db.get<{ phone: string }>('SELECT phone FROM members WHERE id = ?', [id]);
     if (!member) {
       res.status(404).json({ error: 'Client not found.' });
@@ -2221,7 +2508,11 @@ app.put(
   '/api/admin/investments/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid investment ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM investments WHERE id = ?', [id]);
     if (!existing) {
@@ -2269,7 +2560,12 @@ app.delete(
   '/api/admin/investments/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM investments WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid investment ID.' });
+      return;
+    }
+    await db.run('DELETE FROM investments WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2331,7 +2627,11 @@ app.put(
   '/api/admin/savings/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid savings ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM savings WHERE id = ?', [id]);
     if (!existing) {
@@ -2354,7 +2654,12 @@ app.delete(
   '/api/admin/savings/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM savings WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid savings ID.' });
+      return;
+    }
+    await db.run('DELETE FROM savings WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2425,7 +2730,11 @@ app.post(
   '/api/admin/loans/:id/remind',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid loan ID.' });
+      return;
+    }
     const loan = await db.get<Record<string, any>>('SELECT * FROM loans WHERE id = ?', [id]);
     if (!loan) {
       res.status(404).json({ error: 'Loan record not found.' });
@@ -2457,7 +2766,11 @@ app.put(
   '/api/admin/loans/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid loan ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM loans WHERE id = ?', [id]);
     if (!existing) {
@@ -2492,7 +2805,12 @@ app.delete(
   '/api/admin/loans/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM loans WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid loan ID.' });
+      return;
+    }
+    await db.run('DELETE FROM loans WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2610,7 +2928,11 @@ app.put(
   '/api/admin/member-cycles/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid cycle record ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM member_cycles WHERE id = ?', [id]);
     if (!existing) {
@@ -2670,7 +2992,11 @@ app.delete(
   '/api/admin/member-cycles/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid cycle record ID.' });
+      return;
+    }
     await db.transaction(async (tx) => {
       await tx.run('DELETE FROM cycle_exit_requests WHERE member_cycle_id = ?', [id]);
       await tx.run('DELETE FROM member_cycles WHERE id = ?', [id]);
@@ -2708,7 +3034,7 @@ app.post(
         risk,
         riskLevel,
         String(b.description || '').trim(),
-        sanitizeUrl(String(b.image_url || '/assets/aistudio/graph_ddbd7244.jpg'), '/assets/aistudio/graph_ddbd7244.jpg'),
+        sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true),
         String(b.image_alt || `${b.name} investment plan`).trim(),
         Math.max(0, Number(b.slots_left ?? 5)),
         String(b.status || 'available'),
@@ -2730,7 +3056,11 @@ app.put(
   '/api/admin/plans/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid plan ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM investment_plans WHERE id = ?', [id]);
     if (!existing) {
@@ -2758,7 +3088,7 @@ app.put(
         risk,
         riskLevel,
         String(b.description ?? existing.description).trim(),
-        sanitizeUrl(String(b.image_url ?? existing.image_url), '/assets/aistudio/graph_ddbd7244.jpg'),
+        sanitizeUrl(String(b.image_url ?? existing.image_url), '/assets/shimogy/graph_ddbd7244.jpg', true),
         String(b.image_alt ?? existing.image_alt).trim(),
         slotsNum,
         String(b.status ?? existing.status),
@@ -2774,7 +3104,12 @@ app.delete(
   '/api/admin/plans/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM investment_plans WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid plan ID.' });
+      return;
+    }
+    await db.run('DELETE FROM investment_plans WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2802,7 +3137,7 @@ app.post(
         contribNum,
         String(b.payout_duration || 'Monthly').trim(),
         String(b.description || '').trim(),
-        sanitizeUrl(String(b.image_url || '/assets/aistudio/partnership_65dac3a6.jpg'), '/assets/aistudio/partnership_65dac3a6.jpg'),
+        sanitizeUrl(String(b.image_url || '/assets/shimogy/partnership_65dac3a6.jpg'), '/assets/shimogy/partnership_65dac3a6.jpg', true),
         String(b.image_alt || `${b.name} savings cycle`).trim()
       ]
     );
@@ -2821,7 +3156,11 @@ app.put(
   '/api/admin/public-cycles/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid public cycle ID.' });
+      return;
+    }
     const b = req.body || {};
     const existing = await db.get<Record<string, any>>('SELECT * FROM public_cycles WHERE id = ?', [id]);
     if (!existing) {
@@ -2841,7 +3180,7 @@ app.put(
         contribNum,
         String(b.payout_duration ?? existing.payout_duration).trim(),
         String(b.description ?? existing.description).trim(),
-        sanitizeUrl(String(b.image_url ?? existing.image_url), '/assets/aistudio/partnership_65dac3a6.jpg'),
+        sanitizeUrl(String(b.image_url ?? existing.image_url), '/assets/shimogy/partnership_65dac3a6.jpg', true),
         String(b.image_alt ?? existing.image_alt).trim(),
         id
       ]
@@ -2854,7 +3193,12 @@ app.delete(
   '/api/admin/public-cycles/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM public_cycles WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid public cycle ID.' });
+      return;
+    }
+    await db.run('DELETE FROM public_cycles WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2877,7 +3221,7 @@ app.post(
         String(b.category || 'news'),
         String(b.excerpt).trim(),
         String(b.detail).trim(),
-        sanitizeUrl(String(b.image_url || '/assets/aistudio/graph_ddbd7244.jpg'), '/assets/aistudio/graph_ddbd7244.jpg'),
+        sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true),
         String(b.image_alt || b.title).trim(),
         String(b.published_date || todayISO())
       ]
@@ -2897,9 +3241,10 @@ app.post(
   '/api/admin/pwa/broadcast',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const title = String((req.body && req.body.title) || '').trim();
-    const message = String((req.body && req.body.message) || '').trim();
-    const url = String((req.body && req.body.url) || './updates.html').trim() || './updates.html';
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 120);
+    const message = String(b.body !== undefined ? b.body : (b.message || '')).trim().slice(0, 320);
+    const url = sanitizeSameOriginPath(String(b.url || './updates.html'), './updates.html');
     if (!title || !message) {
       res.status(400).json({ error: 'Notification title and message are required.' });
       return;
@@ -2919,7 +3264,12 @@ app.delete(
   '/api/admin/updates/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM updates WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid update ID.' });
+      return;
+    }
+    await db.run('DELETE FROM updates WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2929,8 +3279,13 @@ app.put(
   '/api/admin/requests/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid request ID.' });
+      return;
+    }
     const { status } = req.body || {};
-    await db.run('UPDATE service_requests SET status = ? WHERE id = ?', [String(status || 'reviewed'), Number(req.params.id)]);
+    await db.run('UPDATE service_requests SET status = ? WHERE id = ?', [String(status || 'reviewed'), id]);
     res.json({ success: true });
   })
 );
@@ -2939,7 +3294,12 @@ app.delete(
   '/api/admin/requests/:id',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    await db.run('DELETE FROM service_requests WHERE id = ?', [Number(req.params.id)]);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid request ID.' });
+      return;
+    }
+    await db.run('DELETE FROM service_requests WHERE id = ?', [id]);
     res.json({ success: true });
   })
 );
@@ -2949,7 +3309,11 @@ app.post(
   '/api/admin/deletion-requests/:id/process',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid deletion request ID.' });
+      return;
+    }
     const { action } = req.body || {};
     const reqRow = await db.get<Record<string, any>>('SELECT * FROM deletion_requests WHERE id = ?', [id]);
     if (!reqRow) {
@@ -2991,9 +3355,9 @@ app.post(
   '/api/admin/cycle-exit-requests/:id/process',
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const id = Number(req.params.id);
+    const id = parsePositiveId(req.params.id);
     const action = String((req.body && req.body.action) || '').toLowerCase();
-    if (!Number.isInteger(id) || id <= 0 || (action !== 'approve' && action !== 'decline')) {
+    if (!id || (action !== 'approve' && action !== 'decline')) {
       res.status(400).json({ error: 'Valid request ID and action (approve or decline) are required.' });
       return;
     }
@@ -3107,7 +3471,18 @@ async function startServer() {
     void sweepLoanReminders();
   }, 4 * 60 * 60 * 1000);
 
-  app.use('/uploads', express.static(UPLOADS_DIR));
+  const staticOpts = {
+    extensions: ['html'],
+    maxAge: IS_PROD ? '1d' : 0,
+    setHeaders: (res: Response, filePath: string) => {
+      if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest') || filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      } else if (/\.(?:jpg|jpeg|png|webp|gif|svg|ico)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      }
+    }
+  };
+  app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -3120,9 +3495,9 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     const publicDir = path.resolve(__dirname, 'public');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir, { extensions: ['html'] }));
+      app.use(express.static(distDir, staticOpts));
     }
-    app.use(express.static(publicDir, { extensions: ['html'] }));
+    app.use(express.static(publicDir, staticOpts));
   }
 
   app.listen(PORT, '0.0.0.0', () => {

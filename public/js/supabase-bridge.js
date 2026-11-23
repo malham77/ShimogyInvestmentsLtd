@@ -81,12 +81,32 @@
     return s || 'Available';
   }
 
-  function sanitizeUrl(url, fallback) {
+  function sanitizeUrl(url, fallback, allowDataImage) {
     var raw = String(url || '').trim();
     if (!raw) return fallback || '';
-    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(raw)) return raw;
-    if (/^(javascript|vbscript|data):/i.test(raw)) return fallback || '';
-    if (/^https?:\/\//i.test(raw) || /^(\/)?[a-zA-Z0-9._\-\/]+\.(html|jpg|jpeg|png|webp|gif|svg)([?#].*)?$/i.test(raw) || raw.indexOf('/api/media/') === 0) {
+    var compact = raw.toLowerCase().replace(/[\u0000-\u001F\u007F\s]+/g, '');
+    if (
+      compact.indexOf('javascript:') === 0 ||
+      compact.indexOf('vbscript:') === 0 ||
+      compact.indexOf('data:text/') === 0 ||
+      compact.indexOf('data:application/') === 0 ||
+      compact.indexOf('data:image/svg') === 0
+    ) {
+      return fallback || '';
+    }
+    if (compact.indexOf('data:') === 0) {
+      return allowDataImage === true && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(raw)
+        ? raw
+        : (fallback || '');
+    }
+    if (
+      /^https?:\/\//i.test(raw) ||
+      /^(?:\.\/)?[a-zA-Z0-9._-]+\.html([?#].*)?$/i.test(raw) ||
+      /^(\/)?assets\/[a-zA-Z0-9._\-\/]+\.(jpg|jpeg|png|webp|gif)([?#].*)?$/i.test(raw) ||
+      raw.indexOf('/api/media/') === 0 ||
+      raw.indexOf('mailto:') === 0 ||
+      raw.indexOf('tel:') === 0
+    ) {
       return raw;
     }
     return fallback || '';
@@ -625,6 +645,13 @@
       return Promise.resolve({ status: 200, data: { success: true } });
     }
 
+    if (pathOnly === '/api/admin/setup-status' && verb === 'GET') {
+      return Promise.resolve({
+        status: 200,
+        data: { setupRequired: false, emails: Object.keys(BOOTSTRAPPED_ADMINS) }
+      });
+    }
+
     // ============================================================
     // ADMIN & CLIENT PORTAL SIGN-IN ENDPOINTS
     // ============================================================
@@ -888,6 +915,10 @@
         });
       }
 
+      if (pathOnly === '/api/member/pwa-test' && verb === 'POST') {
+        return Promise.resolve({ status: 200, data: { success: true, delivered: 1 } });
+      }
+
       return Promise.resolve({ status: 404, data: { error: 'Client endpoint not found.' } });
     }
 
@@ -1056,13 +1087,24 @@
       }
 
       if (pathOnly === '/api/admin/settings' && verb === 'PUT') {
+        var ALLOWED_SETTING_KEYS = {
+          company_name: 1, short_name: 1, slogan: 1, registration_info: 1,
+          phone_primary: 1, phone_secondary: 1, whatsapp_number: 1, email: 1,
+          address: 1, working_hours: 1, social_facebook: 1, social_tiktok: 1,
+          social_youtube: 1, social_instagram: 1, logo_url: 1, about_mission: 1,
+          about_vision: 1, about_story: 1, stats_members: 1, stats_capital: 1,
+          stats_years: 1, stats_hours: 1, risk_disclosure: 1, age_consent_policy: 1,
+          quick_updates_ticker: 1
+        };
         var urlKeys = { logo_url: 1, social_facebook: 1, social_tiktok: 1, social_youtube: 1, social_instagram: 1 };
-        var rows = Object.keys(b).map(function (k) {
-          return {
-            key: String(k),
-            value: urlKeys[k] ? sanitizeUrl(String(b[k] || ''), '') : String(b[k] === undefined || b[k] === null ? '' : b[k])
-          };
-        });
+        var rows = Object.keys(b)
+          .filter(function (k) { return ALLOWED_SETTING_KEYS[k] === 1; })
+          .map(function (k) {
+            var valStr = String(b[k] === undefined || b[k] === null ? '' : b[k]);
+            if (urlKeys[k]) valStr = sanitizeUrl(valStr, '', k === 'logo_url');
+            else if (k === 'quick_updates_ticker') valStr = valStr.trim().slice(0, 1000);
+            return { key: String(k), value: valStr };
+          });
         if (!rows.length) return Promise.resolve({ status: 200, data: { success: true } });
         return restPost('site_settings?on_conflict=key', rows, tokenInfo, 'resolution=merge-duplicates,return=minimal').then(function (r) {
           return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
@@ -1077,8 +1119,8 @@
           title: String(b.title).trim(),
           subtitle: String(b.subtitle).trim(),
           cta_text: String(b.cta_text || 'Explore Plans').trim(),
-          cta_link: sanitizeUrl(String(b.cta_link || 'investments.html'), 'investments.html'),
-          image_url: sanitizeUrl(String(b.image_url), '/assets/aistudio/partnership_65dac3a6.jpg'),
+          cta_link: sanitizeUrl(String(b.cta_link || 'investments.html'), 'investments.html', false),
+          image_url: sanitizeUrl(String(b.image_url), '/assets/shimogy/partnership_65dac3a6.jpg', true),
           image_alt: String(b.image_alt || b.title).trim(),
           sort_order: Number(b.sort_order || 0),
           is_active: b.is_active === false || b.is_active === 0 ? 0 : 1
@@ -1094,8 +1136,8 @@
             title: String(b.title || '').trim(),
             subtitle: String(b.subtitle || '').trim(),
             cta_text: String(b.cta_text || 'Explore Plans').trim(),
-            cta_link: sanitizeUrl(String(b.cta_link || 'investments.html'), 'investments.html'),
-            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/aistudio/partnership_65dac3a6.jpg'),
+            cta_link: sanitizeUrl(String(b.cta_link || 'investments.html'), 'investments.html', false),
+            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/shimogy/partnership_65dac3a6.jpg', true),
             image_alt: String(b.image_alt || b.title || '').trim(),
             sort_order: Number(b.sort_order || 0),
             is_active: b.is_active === false || b.is_active === 0 ? 0 : 1
@@ -1114,7 +1156,7 @@
           role: String(b.role || 'Verified Client').trim(),
           location: String(b.location || 'Kampala, Uganda').trim(),
           quote: String(b.quote).trim(),
-          photo_url: sanitizeUrl(String(b.photo_url || '/assets/aistudio/josephine_a1a0850e.jpg'), '/assets/aistudio/josephine_a1a0850e.jpg'),
+          photo_url: sanitizeUrl(String(b.photo_url || '/assets/shimogy/josephine_a1a0850e.jpg'), '/assets/shimogy/josephine_a1a0850e.jpg', true),
           photo_alt: String(b.photo_alt || 'Portrait of SHIMOGY client ' + b.client_name).trim(),
           sort_order: Number(b.sort_order || 0),
           is_active: b.is_active === false || b.is_active === 0 ? 0 : 1
@@ -1130,7 +1172,7 @@
             role: String(b.role || 'Verified Client').trim(),
             location: String(b.location || 'Kampala, Uganda').trim(),
             quote: String(b.quote || '').trim(),
-            photo_url: sanitizeUrl(String(b.photo_url || '/assets/aistudio/josephine_a1a0850e.jpg'), '/assets/aistudio/josephine_a1a0850e.jpg'),
+            photo_url: sanitizeUrl(String(b.photo_url || '/assets/shimogy/josephine_a1a0850e.jpg'), '/assets/shimogy/josephine_a1a0850e.jpg', true),
             photo_alt: String(b.photo_alt || 'Portrait of SHIMOGY client ' + (b.client_name || '')).trim(),
             sort_order: Number(b.sort_order || 0),
             is_active: b.is_active === false || b.is_active === 0 ? 0 : 1
@@ -1156,7 +1198,7 @@
           risk: risk,
           risk_level: risk === 'High' ? 3 : (risk === 'Medium' ? 2 : 1),
           description: String(b.description || '').trim(),
-          image_url: sanitizeUrl(String(b.image_url || '/assets/aistudio/graph_ddbd7244.jpg'), '/assets/aistudio/graph_ddbd7244.jpg'),
+          image_url: sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true),
           image_alt: String(b.image_alt || b.name + ' investment plan').trim(),
           slots_left: Math.max(0, Number(b.slots_left !== undefined ? b.slots_left : 5)),
           status: String(b.status || 'available'),
@@ -1177,7 +1219,7 @@
             risk: pRisk,
             risk_level: pRisk === 'High' ? 3 : (pRisk === 'Medium' ? 2 : 1),
             description: String(b.description || '').trim(),
-            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/aistudio/graph_ddbd7244.jpg'),
+            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/shimogy/graph_ddbd7244.jpg', true),
             image_alt: String(b.image_alt || '').trim(),
             slots_left: Math.max(0, Number(b.slots_left !== undefined ? b.slots_left : 5)),
             status: String(b.status || 'available'),
@@ -1202,7 +1244,7 @@
           contribution: toNonNegativeNumber(b.contribution, 0),
           payout_duration: String(b.payout_duration || 'Monthly').trim(),
           description: String(b.description || '').trim(),
-          image_url: sanitizeUrl(String(b.image_url || '/assets/aistudio/partnership_65dac3a6.jpg'), '/assets/aistudio/partnership_65dac3a6.jpg'),
+          image_url: sanitizeUrl(String(b.image_url || '/assets/shimogy/partnership_65dac3a6.jpg'), '/assets/shimogy/partnership_65dac3a6.jpg', true),
           image_alt: String(b.image_alt || b.name + ' savings cycle').trim(),
           status: 'Active'
         }, tokenInfo).then(function (r) {
@@ -1217,7 +1259,7 @@
             contribution: toNonNegativeNumber(b.contribution, 0),
             payout_duration: String(b.payout_duration || 'Monthly').trim(),
             description: String(b.description || '').trim(),
-            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/aistudio/partnership_65dac3a6.jpg'),
+            image_url: sanitizeUrl(String(b.image_url || ''), '/assets/shimogy/partnership_65dac3a6.jpg', true),
             image_alt: String(b.image_alt || '').trim(),
             status: 'Active'
           }, tokenInfo).then(function (r) { return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data }; });
@@ -1235,7 +1277,7 @@
           category: String(b.category || 'news'),
           excerpt: String(b.excerpt).trim(),
           detail: String(b.detail).trim(),
-          image_url: sanitizeUrl(String(b.image_url || '/assets/aistudio/graph_ddbd7244.jpg'), '/assets/aistudio/graph_ddbd7244.jpg'),
+          image_url: sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true),
           image_alt: String(b.image_alt || b.title).trim(),
           published_date: String(b.published_date || todayISO()),
           status: 'published'
@@ -1835,14 +1877,14 @@
       }
       if (pathOnly === '/api/admin/pwa/broadcast' && verb === 'POST') {
         var bTitle = String(b.title || '').trim();
-        var bMsg = String(b.message || '').trim();
+        var bMsg = String(b.body !== undefined ? b.body : (b.message || '')).trim();
         if (!bTitle || !bMsg) return Promise.resolve({ status: 400, data: { error: 'Notification title and message are required.' } });
         return restPost('updates', {
           title: bTitle,
           category: 'news',
           excerpt: bMsg.slice(0, 220),
           detail: bMsg,
-          image_url: '/assets/aistudio/graph_ddbd7244.jpg',
+          image_url: '/assets/shimogy/graph_ddbd7244.jpg',
           image_alt: bTitle,
           published_date: todayISO(),
           status: 'published'
@@ -1850,10 +1892,6 @@
           return { status: 200, data: { success: true, sent: 1, mode: 'supabase-update' } };
         });
       }
-    }
-
-    if (pathOnly === '/api/member/pwa-test' && verb === 'POST') {
-      return Promise.resolve({ status: 200, data: { success: true, delivered: 1 } });
     }
 
     return Promise.resolve(null);

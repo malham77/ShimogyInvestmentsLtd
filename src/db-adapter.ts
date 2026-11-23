@@ -38,27 +38,34 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
-  if (!stored) return false;
+  if (!stored || !password) return false;
+  if (stored.startsWith('unclaimed:') || stored === 'supabase_auth') return false;
   if (stored.startsWith('sha256:')) {
     const parts = stored.split(':');
     const salt = parts[1] || '';
     const hash = parts[2] || '';
-    if (!salt || !hash) return false;
+    if (!/^[0-9a-f]+$/i.test(salt) || !/^[0-9a-f]+$/i.test(hash) || hash.length !== 64) return false;
     const derived = crypto.createHash('sha256').update(`${salt}:${password}`).digest('hex');
     try {
-      return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(derived, 'hex'));
+      const a = Buffer.from(hash, 'hex');
+      const b = Buffer.from(derived, 'hex');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
     } catch {
       return false;
     }
   }
   if (!stored.includes(':')) {
-    return password === stored;
+    return false;
   }
-  const [salt, hash] = stored.split(':');
-  if (!salt || !hash) return false;
+  const parts = stored.split(':');
+  const salt = parts[0] || '';
+  const hash = parts[1] || '';
+  if (!/^[0-9a-f]+$/i.test(salt) || !/^[0-9a-f]+$/i.test(hash) || hash.length !== 128) return false;
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
   try {
-    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(derived, 'hex'));
+    const a = Buffer.from(hash, 'hex');
+    const b = Buffer.from(derived, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   } catch {
     return false;
   }
@@ -72,7 +79,7 @@ export function normalizePhone(phone: string): string {
   return digits || String(phone || '').trim();
 }
 
-export function sanitizeUrl(url: string, fallback = ''): string {
+export function sanitizeUrl(url: string, fallback = '', allowDataImage = false): string {
   const clean = String(url || '').trim();
   if (!clean) return fallback;
   const lower = clean.toLowerCase().replace(/[\u0000-\u001F\u007F\s]+/g, '');
@@ -80,9 +87,15 @@ export function sanitizeUrl(url: string, fallback = ''): string {
     lower.startsWith('javascript:') ||
     lower.startsWith('vbscript:') ||
     lower.startsWith('data:text/') ||
-    lower.startsWith('data:application/')
+    lower.startsWith('data:application/') ||
+    lower.startsWith('data:image/svg')
   ) {
     return fallback;
+  }
+
+  const safeDataImageRe = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+  if (lower.startsWith('data:')) {
+    return allowDataImage && safeDataImageRe.test(clean) ? clean : fallback;
   }
 
   let candidate = clean;
@@ -95,8 +108,7 @@ export function sanitizeUrl(url: string, fallback = ''): string {
     !candidate.startsWith('http://') &&
     !candidate.startsWith('mailto:') &&
     !candidate.startsWith('tel:') &&
-    !candidate.startsWith('data:image/') &&
-    !/^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
+    !/^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
     /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$|\?)/.test(candidate)
   ) {
     candidate = 'https://' + candidate;
@@ -119,8 +131,7 @@ export function sanitizeUrl(url: string, fallback = ''): string {
     candidate.startsWith('http://') ||
     candidate.startsWith('mailto:') ||
     candidate.startsWith('tel:') ||
-    candidate.startsWith('data:image/') ||
-    /^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
+    /^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
   ) {
     return candidate;
   }
@@ -788,7 +799,74 @@ CREATE POLICY "Client read own notifications" ON client_notifications FOR SELECT
 DROP POLICY IF EXISTS "Client mark own notifications read" ON client_notifications;
 CREATE POLICY "Client mark own notifications read" ON client_notifications FOR UPDATE TO authenticated
   USING (member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone()))
-  WITH CHECK (member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone()));
+  WITH CHECK ((member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone())) AND is_read = 1);
+
+-- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
+CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') AND NOT public.is_shimogy_admin() THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.member_id IS DISTINCT FROM OLD.member_id
+      OR NEW.member_phone IS DISTINCT FROM OLD.member_phone
+      OR NEW.member_name IS DISTINCT FROM OLD.member_name
+      OR NEW.cycle_name IS DISTINCT FROM OLD.cycle_name
+      OR NEW.contribution IS DISTINCT FROM OLD.contribution
+      OR NEW.payout_duration IS DISTINCT FROM OLD.payout_duration
+      OR NEW.number_of_members IS DISTINCT FROM OLD.number_of_members
+      OR NEW.cycle_number IS DISTINCT FROM OLD.cycle_number
+      OR NEW.cycle_type IS DISTINCT FROM OLD.cycle_type
+      OR NEW.join_date IS DISTINCT FROM OLD.join_date
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Only status transition is permitted from client session.';
+    END IF;
+    IF LOWER(COALESCE(OLD.status, 'active')) <> 'active' OR LOWER(COALESCE(NEW.status, '')) NOT IN ('exit_pending', 'stopped') THEN
+      RAISE EXCEPTION 'Invalid client cycle status transition.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_shimogy_guard_member_cycle_update ON public.member_cycles;
+CREATE TRIGGER trg_shimogy_guard_member_cycle_update
+  BEFORE UPDATE ON public.member_cycles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.shimogy_guard_member_cycle_update();
+
+CREATE OR REPLACE FUNCTION public.shimogy_guard_notification_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') AND NOT public.is_shimogy_admin() THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.member_id IS DISTINCT FROM OLD.member_id
+      OR NEW.member_phone IS DISTINCT FROM OLD.member_phone
+      OR NEW.notif_type IS DISTINCT FROM OLD.notif_type
+      OR NEW.cycle_name IS DISTINCT FROM OLD.cycle_name
+      OR NEW.title IS DISTINCT FROM OLD.title
+      OR NEW.message IS DISTINCT FROM OLD.message
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at
+      OR COALESCE(NEW.is_read, 0) <> 1 THEN
+      RAISE EXCEPTION 'Clients may only mark own notifications as read.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_shimogy_guard_notification_update ON public.client_notifications;
+CREATE TRIGGER trg_shimogy_guard_notification_update
+  BEFORE UPDATE ON public.client_notifications
+  FOR EACH ROW
+  EXECUTE FUNCTION public.shimogy_guard_notification_update();
 
 -- Cross-Device Client Portal RPCs (Phone/Email + Admin-Assigned Password via auth_sessions)
 CREATE OR REPLACE FUNCTION public.shimogy_verify_pg_pass(p_password text, p_pg_hash text, p_legacy_hash text)
@@ -805,6 +883,16 @@ DECLARE
 BEGIN
   IF COALESCE(p_password, '') = '' THEN
     RETURN false;
+  END IF;
+  IF (COALESCE(p_pg_hash, '') LIKE '$2a$%' OR COALESCE(p_pg_hash, '') LIKE '$2b$%' OR COALESCE(p_pg_hash, '') LIKE '$2y$%') THEN
+    IF crypt(p_password, p_pg_hash) = p_pg_hash THEN
+      RETURN true;
+    END IF;
+  END IF;
+  IF (COALESCE(p_legacy_hash, '') LIKE '$2a$%' OR COALESCE(p_legacy_hash, '') LIKE '$2b$%' OR COALESCE(p_legacy_hash, '') LIKE '$2y$%') THEN
+    IF crypt(p_password, p_legacy_hash) = p_legacy_hash THEN
+      RETURN true;
+    END IF;
   END IF;
   IF COALESCE(p_pg_hash, '') LIKE 'sha256:%:%' THEN
     v_salt := split_part(p_pg_hash, ':', 2);
@@ -825,9 +913,6 @@ BEGIN
         RETURN true;
       END IF;
     END IF;
-  END IF;
-  IF COALESCE(p_legacy_hash, '') <> '' AND position(':' in p_legacy_hash) = 0 THEN
-    RETURN p_legacy_hash = p_password;
   END IF;
   RETURN false;
 END;
@@ -1007,8 +1092,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Current password is incorrect.');
   END IF;
 
-  v_salt := encode(gen_random_bytes(16), 'hex');
-  v_hash := 'sha256:' || v_salt || ':' || encode(digest(convert_to(v_salt || ':' || p_new_password, 'UTF8'), 'sha256'), 'hex');
+  v_hash := crypt(p_new_password, gen_salt('bf', 10));
 
   UPDATE public.members
   SET pg_pass_hash = v_hash,
@@ -1016,6 +1100,9 @@ BEGIN
       password_updated_at = v_now,
       password_changed_by = 'Client'
   WHERE id = v_member_id;
+
+  DELETE FROM public.auth_sessions
+  WHERE role = 'member' AND user_id = v_member_id AND token <> COALESCE(p_token, '');
 
   INSERT INTO public.client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
   VALUES (v_mem.id, v_mem.name, v_mem.phone, v_mem.email, 'Client', 'client_portal', 'Client updated their password via Client Dashboard.', v_now);
@@ -1230,6 +1317,14 @@ export class DatabaseManager {
         this.sqliteDb.prepare('UPDATE savings SET status = ? WHERE id = ?').run(normalized, sv.id);
       }
     }
+
+    // Migrate legacy folder paths & heavy PNG extension in existing SQLite rows
+    this.sqliteDb.prepare("UPDATE site_settings SET value = REPLACE(REPLACE(value, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE value LIKE '%assets/aistudio/%'").run();
+    this.sqliteDb.prepare("UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'").run();
+    this.sqliteDb.prepare("UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE photo_url LIKE '%assets/aistudio/%'").run();
+    this.sqliteDb.prepare("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'").run();
+    this.sqliteDb.prepare("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'").run();
+    this.sqliteDb.prepare("UPDATE updates SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'").run();
   }
 
   private seedSqliteDefaults() {
@@ -1248,7 +1343,7 @@ export class DatabaseManager {
       social_tiktok: 'https://tiktok.com/@shimogygroup.com',
       social_youtube: 'https://youtube.com/@shimogygroup',
       social_instagram: 'https://www.instagram.com/shimogygroup',
-      logo_url: '/assets/aistudio/logo2_be71428a.jpg',
+      logo_url: '/assets/shimogy/logo2_be71428a.jpg',
       about_mission: 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.',
       about_vision: 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.',
       about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
@@ -1264,61 +1359,65 @@ export class DatabaseManager {
     for (const [k, v] of Object.entries(defaultSettings)) {
       upsertSetting.run(k, v);
     }
-    this.sqliteDb.prepare("UPDATE site_settings SET value = '/assets/aistudio/logo2_be71428a.jpg' WHERE key = 'logo_url' AND value = '/assets/aistudio/logobg_263a028d.png'").run();
+    this.sqliteDb.prepare("UPDATE site_settings SET value = '/assets/shimogy/logo2_be71428a.jpg' WHERE key = 'logo_url' AND value = '/assets/shimogy/logobg_263a028d.png'").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://www.facebook.com/share/r/1CR2Q4xdwC/' WHERE key = 'social_facebook' AND (value = '' OR value = 'https://www.facebook.com')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://tiktok.com/@shimogygroup.com' WHERE key = 'social_tiktok' AND (value = '' OR value = 'https://www.tiktok.com')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://youtube.com/@shimogygroup' WHERE key = 'social_youtube' AND (value = '' OR value = 'https://www.youtube.com')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://www.instagram.com/shimogygroup' WHERE key = 'social_instagram' AND (value = '' OR value = 'https://www.instagram.com')").run();
 
-    const defaultPass = process.env.ADMIN_PASSWORD || 'shimogy123';
+    const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
+    const hasConfiguredEnvPass = Boolean(envPass && envPass !== 'CHANGE_ME_ON_DEPLOY');
+    const seededAdminHash = hasConfiguredEnvPass
+      ? hashPassword(envPass)
+      : `unclaimed:${crypto.randomBytes(32).toString('hex')}`;
     const insertAdminIgnore = this.sqliteDb.prepare('INSERT OR IGNORE INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)');
     for (const em of [process.env.ADMIN_EMAIL || 'admin@shimogy.com', 'maleham06@gmail.com', 'mal77ham@gmail.com']) {
-      insertAdminIgnore.run(em.toLowerCase(), 'SHIMOGY Administrator', hashPassword(defaultPass));
+      insertAdminIgnore.run(em.toLowerCase(), 'SHIMOGY Administrator', seededAdminHash);
     }
 
     const heroCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM hero_slides').get() as { c: number };
     if (heroCount.c === 0) {
       const stmt = this.sqliteDb.prepare('INSERT INTO hero_slides (badge_text, title, subtitle, cta_text, cta_link, image_url, image_alt, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)');
-      stmt.run('Kawempe Tula, Kampala · Established 2023', 'Structured Investments for Steady Financial Growth', 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.', 'Explore Investment Plans', 'investments.html', '/assets/aistudio/partnership_65dac3a6.jpg', 'Business partners shaking hands over a structured investment partnership agreement', 1);
-      stmt.run('Transparent Portfolio Tracking', 'Real-Time Visibility Into Every Shilling You Invest', 'Monitor your active plans, fixed savings accounts, cycle schedules, and loan balances from your secure client portal at any time.', 'Open Client Portal', 'dashboard.html', '/assets/aistudio/graph_ddbd7244.jpg', 'Financial growth chart and portfolio analytics presentation', 2);
-      stmt.run('Community & Enterprise Financing', 'Savings Accounts and Rotating Cycles Built on Trust', 'Choose a flexible Current Account, earn 7% annual interest on a Fixed Account, or join a structured community savings cycle.', 'View Savings Options', 'savings.html', '/assets/aistudio/restaurant_ad866c9e.jpg', 'Active Ugandan hospitality venture supported by SHIMOGY Investment Group', 3);
+      stmt.run('Kawempe Tula, Kampala · Established 2023', 'Structured Investments for Steady Financial Growth', 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.', 'Explore Investment Plans', 'investments.html', '/assets/shimogy/partnership_65dac3a6.jpg', 'Business partners shaking hands over a structured investment partnership agreement', 1);
+      stmt.run('Transparent Portfolio Tracking', 'Real-Time Visibility Into Every Shilling You Invest', 'Monitor your active plans, fixed savings accounts, cycle schedules, and loan balances from your secure client portal at any time.', 'Open Client Portal', 'dashboard.html', '/assets/shimogy/graph_ddbd7244.jpg', 'Financial growth chart and portfolio analytics presentation', 2);
+      stmt.run('Community & Enterprise Financing', 'Savings Accounts and Rotating Cycles Built on Trust', 'Choose a flexible Current Account, earn 7% annual interest on a Fixed Account, or join a structured community savings cycle.', 'View Savings Options', 'savings.html', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Active Ugandan hospitality venture supported by SHIMOGY Investment Group', 3);
     }
 
     const testCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM testimonials').get() as { c: number };
     if (testCount.c === 0) {
       const stmt = this.sqliteDb.prepare('INSERT INTO testimonials (client_name, role, location, quote, photo_url, photo_alt, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)');
-      stmt.run('Nansikombi Josephine', 'Verified Client', 'Kampala, Uganda', 'Shimogy Investment Group has helped me work toward my financial goals through structured investment opportunities and fair lending terms.', '/assets/aistudio/josephine_a1a0850e.jpg', 'Portrait of SHIMOGY client Nansikombi Josephine outdoors in Kampala', 1);
-      stmt.run('Namala Florence', 'Verified Client', 'Mbarara, Uganda', 'I save with Shimogy Investment Group from Mbarara. The structured savings cycles helped me build consistent saving habits.', '/assets/aistudio/Namala_406c7774.jpg', 'Portrait of SHIMOGY client Namala Florence at a local retail outlet', 2);
-      stmt.run('Mbabali Patrick', 'Verified Investor', 'Kawempe, Kampala', 'Transparency is what sets SHIMOGY apart. My client dashboard reflects every contribution clearly, and I have reinvested across multiple cycles.', '/assets/aistudio/patrick_ebf0c1be.jpg', 'Portrait of SHIMOGY investor Mbabali Patrick', 3);
+      stmt.run('Nansikombi Josephine', 'Verified Client', 'Kampala, Uganda', 'Shimogy Investment Group has helped me work toward my financial goals through structured investment opportunities and fair lending terms.', '/assets/shimogy/josephine_a1a0850e.jpg', 'Portrait of SHIMOGY client Nansikombi Josephine outdoors in Kampala', 1);
+      stmt.run('Namala Florence', 'Verified Client', 'Mbarara, Uganda', 'I save with Shimogy Investment Group from Mbarara. The structured savings cycles helped me build consistent saving habits.', '/assets/shimogy/Namala_406c7774.jpg', 'Portrait of SHIMOGY client Namala Florence at a local retail outlet', 2);
+      stmt.run('Mbabali Patrick', 'Verified Investor', 'Kawempe, Kampala', 'Transparency is what sets SHIMOGY apart. My client dashboard reflects every contribution clearly, and I have reinvested across multiple cycles.', '/assets/shimogy/patrick_ebf0c1be.jpg', 'Portrait of SHIMOGY investor Mbabali Patrick', 3);
     }
 
     const planCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM investment_plans').get() as { c: number };
     if (planCount.c === 0) {
       const stmt = this.sqliteDb.prepare('INSERT INTO investment_plans (name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      stmt.run("Men's Hair Salon", 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/aistudio/saloon_90076cb0.jpg', "Modern men's hair salon interior with barber stations and mirrors", 5, 'available', 'New');
-      stmt.run('Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/aistudio/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular');
-      stmt.run('Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/aistudio/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending');
-      stmt.run('Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/aistudio/grocery_3e5981e4.PNG', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured');
-      stmt.run('Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/aistudio/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending');
-      stmt.run('Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/aistudio/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '');
+      stmt.run("Men's Hair Salon", 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', "Modern men's hair salon interior with barber stations and mirrors", 5, 'available', 'New');
+      stmt.run('Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular');
+      stmt.run('Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending');
+      stmt.run('Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured');
+      stmt.run('Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending');
+      stmt.run('Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '');
     }
 
     const cycleCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM public_cycles').get() as { c: number };
     if (cycleCount.c === 0) {
       const stmt = this.sqliteDb.prepare('INSERT INTO public_cycles (name, contribution, payout_duration, description, image_url, image_alt, status) VALUES (?, ?, ?, ?, ?, ?, ?)');
-      stmt.run('Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/aistudio/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active');
-      stmt.run('Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/aistudio/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active');
-      stmt.run('Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/aistudio/grocery_3e5981e4.PNG', 'Bwaise United small business traders savings group', 'Active');
-      stmt.run('Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/aistudio/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active');
+      stmt.run('Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active');
+      stmt.run('Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active');
+      stmt.run('Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active');
+      stmt.run('Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active');
     }
 
     const updCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM updates').get() as { c: number };
     if (updCount.c === 0) {
       const stmt = this.sqliteDb.prepare("INSERT INTO updates (title, category, excerpt, detail, image_url, image_alt, published_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'published')");
-      stmt.run('New Client Portal & Transparent Portfolio Tracking', 'news', 'Clients can now view active investments, fixed accounts, loans, and cycle schedules in real time.', 'Our upgraded portal connects directly to our central operations database, ensuring every newly recorded investment plan, Fixed Account deposit, loan approval, and cycle payout schedule appears promptly in your client dashboard.', '/assets/aistudio/graph_ddbd7244.jpg', 'Portfolio growth and digital client tracking dashboard overview', '2026-11-10');
-      stmt.run('Fixed Account Annual Interest & Loan Equivalency', 'tip', 'Earn 7% annual interest on Fixed Accounts and qualify for up to 85% fixed equivalency loans.', 'Clients holding an active Fixed Account benefit from 7% annual interest paid at the end of the fixed duration with zero monthly fees, plus eligibility for a client loan up to 85% of their fixed deposit balance.', '/assets/aistudio/partnership_65dac3a6.jpg', 'Fixed account savings and client financing partnership', '2026-11-02');
-      stmt.run('Poultry & Hospitality Cycles Open for Q4', 'event', 'Operations Team has verified new slots across Poultry Farm and Restaurant Enterprise cycles.', 'Our Kawempe operations team conducts physical site checks before opening new investment slots. Interested clients can submit a slot request online and finalize verification directly with our office.', '/assets/aistudio/poultry_4e5861c3.jpg', 'Poultry farm operation monitored by SHIMOGY operations team', '2026-10-24');
-      stmt.run('Youth & Guardian-Supervised Savings Guidance', 'story', 'How families in Kampala are using structured savings to prepare for school fees and household goals.', 'With verified parent or legal guardian consent, families can build disciplined savings habits for education and long-term milestones while maintaining full transparency through our Kawempe office.', '/assets/aistudio/Namala_406c7774.jpg', 'SHIMOGY client Namala Florence sharing her savings journey', '2026-10-12');
+      stmt.run('New Client Portal & Transparent Portfolio Tracking', 'news', 'Clients can now view active investments, fixed accounts, loans, and cycle schedules in real time.', 'Our upgraded portal connects directly to our central operations database, ensuring every newly recorded investment plan, Fixed Account deposit, loan approval, and cycle payout schedule appears promptly in your client dashboard.', '/assets/shimogy/graph_ddbd7244.jpg', 'Portfolio growth and digital client tracking dashboard overview', '2026-11-10');
+      stmt.run('Fixed Account Annual Interest & Loan Equivalency', 'tip', 'Earn 7% annual interest on Fixed Accounts and qualify for up to 85% fixed equivalency loans.', 'Clients holding an active Fixed Account benefit from 7% annual interest paid at the end of the fixed duration with zero monthly fees, plus eligibility for a client loan up to 85% of their fixed deposit balance.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Fixed account savings and client financing partnership', '2026-11-02');
+      stmt.run('Poultry & Hospitality Cycles Open for Q4', 'event', 'Operations Team has verified new slots across Poultry Farm and Restaurant Enterprise cycles.', 'Our Kawempe operations team conducts physical site checks before opening new investment slots. Interested clients can submit a slot request online and finalize verification directly with our office.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Poultry farm operation monitored by SHIMOGY operations team', '2026-10-24');
+      stmt.run('Youth & Guardian-Supervised Savings Guidance', 'story', 'How families in Kampala are using structured savings to prepare for school fees and household goals.', 'With verified parent or legal guardian consent, families can build disciplined savings habits for education and long-term milestones while maintaining full transparency through our Kawempe office.', '/assets/shimogy/Namala_406c7774.jpg', 'SHIMOGY client Namala Florence sharing her savings journey', '2026-10-12');
     }
 
     const memCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM members').get() as { c: number };
@@ -1401,6 +1500,14 @@ export class DatabaseManager {
           [k, nextVal, legacyVal]
         );
       }
+
+      // Migrate legacy folder paths & heavy PNG extension in live PostgreSQL rows
+      await pool.query("UPDATE site_settings SET value = REPLACE(REPLACE(value, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE value LIKE '%assets/aistudio/%'");
+      await pool.query("UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'");
+      await pool.query("UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE photo_url LIKE '%assets/aistudio/%'");
+      await pool.query("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'");
+      await pool.query("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'");
+      await pool.query("UPDATE updates SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'");
 
       this.pgPool = pool;
       this.mode = 'postgres';
@@ -1509,7 +1616,7 @@ export class DatabaseManager {
     }
   }
 
-  public async generateSupabaseExportSql(includeAuthHashes = true): Promise<string> {
+  public async generateSupabaseExportSql(includeAuthHashes = false, includePrivateData = false): Promise<string> {
     const sqlEsc = (val: unknown): string => {
       if (val === null || val === undefined) return 'NULL';
       if (typeof val === 'number') return Number.isFinite(val) ? String(val) : '0';
@@ -1518,7 +1625,7 @@ export class DatabaseManager {
 
     const chunks: string[] = [
       '-- ============================================================================',
-      '-- SHIMOGY Investment Group Ltd - Supabase PostgreSQL Schema & Full Data Export',
+      '-- SHIMOGY Investment Group Ltd - Supabase PostgreSQL Schema & Data Export',
       `-- Generated: ${new Date().toISOString()}`,
       `-- Project URL: ${SUPABASE_URL}`,
       '-- Instructions: Paste and run this file in your Supabase SQL Editor.',
@@ -1542,28 +1649,34 @@ export class DatabaseManager {
 
     const exportTables: { name: string; cols: string[]; hasId: boolean }[] = [
       { name: 'site_settings', cols: ['key', 'value'], hasId: false },
-      ...(includeAuthHashes ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'created_at'], hasId: true }] : []),
+      ...(includeAuthHashes && includePrivateData
+        ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'created_at'], hasId: true }]
+        : []),
       { name: 'hero_slides', cols: ['id', 'badge_text', 'title', 'subtitle', 'cta_text', 'cta_link', 'image_url', 'image_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'testimonials', cols: ['id', 'client_name', 'role', 'location', 'quote', 'photo_url', 'photo_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'investment_plans', cols: ['id', 'name', 'price', 'expected_return', 'duration', 'risk', 'risk_level', 'description', 'image_url', 'image_alt', 'slots_left', 'status', 'badge', 'created_at'], hasId: true },
       { name: 'public_cycles', cols: ['id', 'name', 'contribution', 'payout_duration', 'description', 'image_url', 'image_alt', 'status', 'created_at'], hasId: true },
       { name: 'updates', cols: ['id', 'title', 'category', 'excerpt', 'detail', 'image_url', 'image_alt', 'published_date', 'status'], hasId: true },
-      {
-        name: 'members',
-        cols: includeAuthHashes
-          ? ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_hash', 'pg_pass_hash', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at']
-          : ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at'],
-        hasId: true
-      },
-      { name: 'investments', cols: ['id', 'member_id', 'member_phone', 'member_name', 'plan_name', 'amount', 'expected_return', 'duration', 'returns_date', 'status', 'created_at'], hasId: true },
-      { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
-      { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
-      { name: 'member_cycles', cols: ['id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'contribution', 'payout_duration', 'number_of_members', 'cycle_number', 'cycle_type', 'join_date', 'status', 'created_at'], hasId: true },
-      { name: 'service_requests', cols: ['id', 'request_type', 'applicant_name', 'applicant_phone', 'details_json', 'age_confirmed', 'guardian_name', 'status', 'created_at'], hasId: true },
-      { name: 'deletion_requests', cols: ['id', 'full_name', 'phone', 'email', 'reason', 'status', 'requested_at', 'processed_at'], hasId: true },
-      { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
-      { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
-      { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true }
+      ...(includePrivateData
+        ? [
+            {
+              name: 'members',
+              cols: includeAuthHashes
+                ? ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_hash', 'pg_pass_hash', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at']
+                : ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at'],
+              hasId: true
+            },
+            { name: 'investments', cols: ['id', 'member_id', 'member_phone', 'member_name', 'plan_name', 'amount', 'expected_return', 'duration', 'returns_date', 'status', 'created_at'], hasId: true },
+            { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
+            { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
+            { name: 'member_cycles', cols: ['id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'contribution', 'payout_duration', 'number_of_members', 'cycle_number', 'cycle_type', 'join_date', 'status', 'created_at'], hasId: true },
+            { name: 'service_requests', cols: ['id', 'request_type', 'applicant_name', 'applicant_phone', 'details_json', 'age_confirmed', 'guardian_name', 'status', 'created_at'], hasId: true },
+            { name: 'deletion_requests', cols: ['id', 'full_name', 'phone', 'email', 'reason', 'status', 'requested_at', 'processed_at'], hasId: true },
+            { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
+            { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
+            { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true }
+          ]
+        : [])
     ];
 
     for (const t of exportTables) {
@@ -1590,6 +1703,6 @@ export class DatabaseManager {
 export async function writeStaticSupabaseSchemaFile(db: DatabaseManager) {
   const outDir = path.resolve(ROOT_DIR, 'supabase');
   fs.mkdirSync(outDir, { recursive: true });
-  const sqlContent = await db.generateSupabaseExportSql(true);
+  const sqlContent = await db.generateSupabaseExportSql(false, false);
   fs.writeFileSync(path.resolve(outDir, 'schema_and_export.sql'), sqlContent, 'utf8');
 }

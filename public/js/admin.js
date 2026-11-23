@@ -92,15 +92,15 @@
     if (!imgEl) return;
     imgEl.setAttribute('referrerpolicy', 'no-referrer');
     var rawUrl = String(url || '').trim();
-    var sanitized = rawUrl ? site.sanitizeUrl(rawUrl, '') : '';
+    var sanitized = rawUrl ? site.sanitizeUrl(rawUrl, '', true) : '';
     if (rawUrl && !sanitized) {
       imgEl.dataset.fallbackMode = 'invalid';
-      imgEl.src = site.assetUrl(fallbackUrl || 'assets/aistudio/logo2_be71428a.jpg');
+      imgEl.src = site.assetUrl(fallbackUrl || 'assets/shimogy/logo2_be71428a.jpg');
       setPreviewCaption(imgEl, 'Enter a valid image link (https://...) or upload a file from your device.', 'error');
       return;
     }
     imgEl.dataset.fallbackMode = sanitized ? 'custom' : 'default';
-    imgEl.src = site.assetUrl(sanitized || fallbackUrl || 'assets/aistudio/logo2_be71428a.jpg');
+    imgEl.src = site.assetUrl(sanitized || fallbackUrl || 'assets/shimogy/logo2_be71428a.jpg');
     if (!sanitized) {
       setPreviewCaption(imgEl, '', '');
     }
@@ -482,7 +482,7 @@
       var el = document.getElementById(id);
       if (el) el.value = s[map[id]] || '';
     });
-    setPreviewImg('setLogoPreview', s.logo_url, 'assets/aistudio/logo2_be71428a.jpg');
+    setPreviewImg('setLogoPreview', s.logo_url, 'assets/shimogy/logo2_be71428a.jpg');
   }
 
   function renderHeroSlides() {
@@ -495,8 +495,8 @@
           '<td><strong>' + site.escapeHtml(h.title) + '</strong></td>' +
           '<td>' + site.escapeHtml(h.cta_text) + '</td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-outline btn-sm edit-hero-btn" data-id="' + h.id + '">Edit</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-hero-btn" data-id="' + h.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-outline btn-sm edit-hero-btn" data-id="' + site.escapeHtml(h.id) + '">Edit</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-hero-btn" data-id="' + site.escapeHtml(h.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -514,7 +514,7 @@
         document.getElementById('heroCtaText').value = item.cta_text || '';
         document.getElementById('heroCtaLink').value = item.cta_link || '';
         document.getElementById('heroImageUrl').value = item.image_url || '';
-        setPreviewImg('heroImgPreview', item.image_url, 'assets/aistudio/partnership_65dac3a6.jpg');
+        setPreviewImg('heroImgPreview', item.image_url, 'assets/shimogy/partnership_65dac3a6.jpg');
         document.getElementById('heroImageAlt').value = item.image_alt || '';
         document.getElementById('heroOrder').value = item.sort_order || 1;
         document.getElementById('cancelHeroEditBtn').style.display = 'inline-flex';
@@ -545,8 +545,8 @@
           '<td>' + site.escapeHtml(t.role) + ' · ' + site.escapeHtml(t.location) + '</td>' +
           '<td style="max-width:300px;overflow-wrap:anywhere;word-break:break-word;">' + site.escapeHtml(t.quote) + '</td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-outline btn-sm edit-test-btn" data-id="' + t.id + '">Edit</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-test-btn" data-id="' + t.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-outline btn-sm edit-test-btn" data-id="' + site.escapeHtml(t.id) + '">Edit</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-test-btn" data-id="' + site.escapeHtml(t.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -563,7 +563,7 @@
         document.getElementById('testLocation').value = item.location || '';
         document.getElementById('testOrder').value = item.sort_order || 1;
         document.getElementById('testPhotoUrl').value = item.photo_url || '';
-        setPreviewImg('testPhotoPreview', item.photo_url, 'assets/aistudio/josephine_a1a0850e.jpg');
+        setPreviewImg('testPhotoPreview', item.photo_url, 'assets/shimogy/josephine_a1a0850e.jpg');
         document.getElementById('testPhotoAlt').value = item.photo_alt || '';
         document.getElementById('testQuote').value = item.quote || '';
         document.getElementById('cancelTestEditBtn').style.display = 'inline-flex';
@@ -592,8 +592,8 @@
           '<td>' + site.escapeHtml(p.risk) + '</td>' +
           '<td class="tabular-nums">' + site.escapeHtml(p.slots_left) + ' (' + site.escapeHtml(p.status) + ')</td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-outline btn-sm edit-plan-btn" data-id="' + p.id + '">Edit</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-plan-btn" data-id="' + p.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-outline btn-sm edit-plan-btn" data-id="' + site.escapeHtml(p.id) + '">Edit</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-plan-btn" data-id="' + site.escapeHtml(p.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -614,7 +614,7 @@
         document.getElementById('planStatus').value = p.status;
         document.getElementById('planBadge').value = p.badge || '';
         document.getElementById('planImageUrl').value = p.image_url;
-        setPreviewImg('planImgPreview', p.image_url, 'assets/aistudio/graph_ddbd7244.jpg');
+        setPreviewImg('planImgPreview', p.image_url, 'assets/shimogy/graph_ddbd7244.jpg');
         document.getElementById('planImageAlt').value = p.image_alt || '';
         document.getElementById('planDescription').value = p.description || '';
         document.getElementById('cancelPlanEditBtn').style.display = 'inline-flex';
@@ -642,8 +642,8 @@
           '<td>' + site.escapeHtml(c.payout_duration) + '</td>' +
           '<td><span class="status-text status-active">Active</span></td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-outline btn-sm edit-pub-cyc-btn" data-id="' + c.id + '">Edit</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-pub-cyc-btn" data-id="' + c.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-outline btn-sm edit-pub-cyc-btn" data-id="' + site.escapeHtml(c.id) + '">Edit</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-pub-cyc-btn" data-id="' + site.escapeHtml(c.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -659,7 +659,7 @@
         document.getElementById('pubCycleContrib').value = c.contribution;
         document.getElementById('pubCyclePayout').value = c.payout_duration || 'Monthly';
         document.getElementById('pubCycleImageUrl').value = c.image_url;
-        setPreviewImg('pubCycleImgPreview', c.image_url, 'assets/aistudio/partnership_65dac3a6.jpg');
+        setPreviewImg('pubCycleImgPreview', c.image_url, 'assets/shimogy/partnership_65dac3a6.jpg');
         document.getElementById('pubCycleImageAlt').value = c.image_alt || '';
         document.getElementById('pubCycleDesc').value = c.description || '';
         document.getElementById('cancelPubCycleEditBtn').style.display = 'inline-flex';
@@ -684,7 +684,7 @@
           '<td>' + site.escapeHtml(u.published_date) + '</td>' +
           '<td>' + site.escapeHtml(u.category) + '</td>' +
           '<td><strong>' + site.escapeHtml(u.title) + '</strong></td>' +
-          '<td><button type="button" class="btn btn-danger btn-sm del-upd-btn" data-id="' + u.id + '">Delete</button></td>' +
+          '<td><button type="button" class="btn btn-danger btn-sm del-upd-btn" data-id="' + site.escapeHtml(u.id) + '">Delete</button></td>' +
         '</tr>'
       );
     }).join('') || '<tr><td colspan="4">No updates published yet.</td></tr>';
@@ -1017,7 +1017,7 @@
           '<td>' + site.escapeHtml(m.status) + '</td>' +
           '<td><div class="table-actions">' +
             '<button type="button" class="btn btn-outline btn-sm inspect-mem-btn" data-phone="' + site.escapeHtml(m.phone || m.email) + '">Update Client</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-mem-btn" data-id="' + m.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-mem-btn" data-id="' + site.escapeHtml(m.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -1075,9 +1075,9 @@
           '<td><span class="countdown-text countdown-' + cd.tone + '">' + site.escapeHtml(cd.label) + '</span></td>' +
           '<td>' + site.escapeHtml(l.status) + '</td>' +
           '<td><div class="table-actions">' +
-            (isSettled ? '' : '<button type="button" class="btn btn-accent btn-sm remind-loan-btn" data-id="' + l.id + '">Send Remind</button>') +
-            '<button type="button" class="btn btn-outline btn-sm mark-loan-paid-btn" data-id="' + l.id + '">Mark Paid</button>' +
-            '<button type="button" class="btn btn-danger btn-sm del-loan-btn" data-id="' + l.id + '">Delete</button>' +
+            (isSettled ? '' : '<button type="button" class="btn btn-accent btn-sm remind-loan-btn" data-id="' + site.escapeHtml(l.id) + '">Send Remind</button>') +
+            '<button type="button" class="btn btn-outline btn-sm mark-loan-paid-btn" data-id="' + site.escapeHtml(l.id) + '">Mark Paid</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-loan-btn" data-id="' + site.escapeHtml(l.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -1120,7 +1120,7 @@
     tbody.innerHTML = state.requests.map(function (r) {
       return (
         '<tr>' +
-          '<td class="tabular-nums">#' + r.id + '</td>' +
+          '<td class="tabular-nums">#' + site.escapeHtml(r.id) + '</td>' +
           '<td>' + site.escapeHtml(r.request_type) + '</td>' +
           '<td><strong>' + site.escapeHtml(r.applicant_name) + '</strong></td>' +
           '<td class="font-mono-num">' + site.escapeHtml(r.applicant_phone) + '</td>' +
@@ -1128,8 +1128,8 @@
           '<td>' + (r.age_confirmed ? 'Confirmed' : 'Pending') + (r.guardian_name ? ' (Guardian: ' + site.escapeHtml(r.guardian_name) + ')' : '') + '</td>' +
           '<td>' + site.escapeHtml(r.status) + '</td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-outline btn-sm req-approve-btn" data-id="' + r.id + '">Mark Reviewed</button>' +
-            '<button type="button" class="btn btn-danger btn-sm req-del-btn" data-id="' + r.id + '">Delete</button>' +
+            '<button type="button" class="btn btn-outline btn-sm req-approve-btn" data-id="' + site.escapeHtml(r.id) + '">Mark Reviewed</button>' +
+            '<button type="button" class="btn btn-danger btn-sm req-del-btn" data-id="' + site.escapeHtml(r.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -1234,15 +1234,15 @@
     tbody.innerHTML = state.deletionRequests.map(function (d) {
       return (
         '<tr>' +
-          '<td class="tabular-nums">#' + d.id + '</td>' +
+          '<td class="tabular-nums">#' + site.escapeHtml(d.id) + '</td>' +
           '<td>' + site.escapeHtml(d.full_name) + '</td>' +
           '<td class="font-mono-num">' + site.escapeHtml(d.phone) + '</td>' +
           '<td>' + site.escapeHtml(d.email || '--') + '</td>' +
           '<td style="max-width:240px;overflow-wrap:anywhere;word-break:break-word;">' + site.escapeHtml(d.reason || '--') + '</td>' +
           '<td>' + site.escapeHtml(d.status) + '</td>' +
           '<td><div class="table-actions">' +
-            '<button type="button" class="btn btn-danger btn-sm del-purge-btn" data-id="' + d.id + '">Purge Client Data</button>' +
-            '<button type="button" class="btn btn-outline btn-sm del-complete-btn" data-id="' + d.id + '">Complete</button>' +
+            '<button type="button" class="btn btn-danger btn-sm del-purge-btn" data-id="' + site.escapeHtml(d.id) + '">Purge Client Data</button>' +
+            '<button type="button" class="btn btn-outline btn-sm del-complete-btn" data-id="' + site.escapeHtml(d.id) + '">Complete</button>' +
           '</div></td>' +
         '</tr>'
       );
@@ -1363,12 +1363,81 @@
           return;
         }
         setToken(res.data.token);
+        var setupBox = document.getElementById('adminFirstRunSetupBox');
+        if (setupBox) setupBox.style.display = 'none';
         loadOverview(true);
       })
       .catch(function (err) {
         fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error. Please try again.') + '</div>';
       });
   });
+
+  function checkFirstRunSetup() {
+    var setupBox = document.getElementById('adminFirstRunSetupBox');
+    var emailSelect = document.getElementById('adminSetupEmail');
+    if (!setupBox || !emailSelect) return;
+    site.apiFetch('/api/admin/setup-status')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !data.setupRequired || !Array.isArray(data.emails) || !data.emails.length) {
+          setupBox.style.display = 'none';
+          return;
+        }
+        emailSelect.innerHTML = data.emails.map(function (em) {
+          return '<option value="' + site.escapeHtml(em) + '">' + site.escapeHtml(em) + '</option>';
+        }).join('');
+        setupBox.style.display = 'block';
+      })
+      .catch(function () {
+        setupBox.style.display = 'none';
+      });
+  }
+
+  var adminSetupForm = document.getElementById('adminSetupForm');
+  if (adminSetupForm) {
+    adminSetupForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var email = (document.getElementById('adminSetupEmail') && document.getElementById('adminSetupEmail').value || '').trim().toLowerCase();
+      var pass = (document.getElementById('adminSetupPass') && document.getElementById('adminSetupPass').value) || '';
+      var conf = (document.getElementById('adminSetupConfirm') && document.getElementById('adminSetupConfirm').value) || '';
+      var fb = document.getElementById('adminSetupFeedback');
+      if (fb) fb.innerHTML = '';
+      if (pass.length < 8) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Password must be at least 8 characters.</div>';
+        return;
+      }
+      if (pass !== conf) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Passwords do not match.</div>';
+        return;
+      }
+      site.apiFetch('/api/admin/setup-claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email, password: pass })
+      })
+        .then(function (r) {
+          return r.text().then(function (txt) {
+            var d = {};
+            try { d = txt ? JSON.parse(txt) : {}; } catch (_e) { d = { error: 'Server returned status ' + r.status }; }
+            return { ok: r.ok, data: d };
+          });
+        })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Setup claim failed.') + '</div>';
+            return;
+          }
+          setToken(res.data.token);
+          var setupBox = document.getElementById('adminFirstRunSetupBox');
+          if (setupBox) setupBox.style.display = 'none';
+          adminSetupForm.reset();
+          loadOverview(true);
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error. Please try again.') + '</div>';
+        });
+    });
+  }
 
   function syncCloudButtonVisibility() {
     var connectBtn = document.getElementById('connectCloudBtn');
@@ -1506,7 +1575,7 @@
       document.getElementById('heroSlideForm').reset();
       document.getElementById('heroEditId').value = '';
       document.getElementById('cancelHeroEditBtn').style.display = 'none';
-      setPreviewImg('heroImgPreview', '', 'assets/aistudio/partnership_65dac3a6.jpg');
+      setPreviewImg('heroImgPreview', '', 'assets/shimogy/partnership_65dac3a6.jpg');
       showToast('Hero slide saved.', false);
       loadOverview();
     }).catch(function (err) { showToast(err.message, true); });
@@ -1516,7 +1585,7 @@
     document.getElementById('heroSlideForm').reset();
     document.getElementById('heroEditId').value = '';
     this.style.display = 'none';
-    setPreviewImg('heroImgPreview', '', 'assets/aistudio/partnership_65dac3a6.jpg');
+    setPreviewImg('heroImgPreview', '', 'assets/shimogy/partnership_65dac3a6.jpg');
   });
 
   document.getElementById('testimonialForm').addEventListener('submit', function (e) {
@@ -1539,7 +1608,7 @@
       document.getElementById('testimonialForm').reset();
       document.getElementById('testEditId').value = '';
       document.getElementById('cancelTestEditBtn').style.display = 'none';
-      setPreviewImg('testPhotoPreview', '', 'assets/aistudio/josephine_a1a0850e.jpg');
+      setPreviewImg('testPhotoPreview', '', 'assets/shimogy/josephine_a1a0850e.jpg');
       showToast('Investor testimonial saved.', false);
       loadOverview();
     }).catch(function (err) { showToast(err.message, true); });
@@ -1549,7 +1618,7 @@
     document.getElementById('testimonialForm').reset();
     document.getElementById('testEditId').value = '';
     this.style.display = 'none';
-    setPreviewImg('testPhotoPreview', '', 'assets/aistudio/josephine_a1a0850e.jpg');
+    setPreviewImg('testPhotoPreview', '', 'assets/shimogy/josephine_a1a0850e.jpg');
   });
 
   document.getElementById('publicPlanForm').addEventListener('submit', function (e) {
@@ -1575,7 +1644,7 @@
       document.getElementById('publicPlanForm').reset();
       document.getElementById('planEditId').value = '';
       document.getElementById('cancelPlanEditBtn').style.display = 'none';
-      setPreviewImg('planImgPreview', '', 'assets/aistudio/graph_ddbd7244.jpg');
+      setPreviewImg('planImgPreview', '', 'assets/shimogy/graph_ddbd7244.jpg');
       showToast('Investment plan saved.', false);
       loadOverview();
     }).catch(function (err) { showToast(err.message, true); });
@@ -1585,7 +1654,7 @@
     document.getElementById('publicPlanForm').reset();
     document.getElementById('planEditId').value = '';
     this.style.display = 'none';
-    setPreviewImg('planImgPreview', '', 'assets/aistudio/graph_ddbd7244.jpg');
+    setPreviewImg('planImgPreview', '', 'assets/shimogy/graph_ddbd7244.jpg');
   });
 
   document.getElementById('publicCycleForm').addEventListener('submit', function (e) {
@@ -1606,7 +1675,7 @@
       document.getElementById('publicCycleForm').reset();
       document.getElementById('pubCycleEditId').value = '';
       document.getElementById('cancelPubCycleEditBtn').style.display = 'none';
-      setPreviewImg('pubCycleImgPreview', '', 'assets/aistudio/partnership_65dac3a6.jpg');
+      setPreviewImg('pubCycleImgPreview', '', 'assets/shimogy/partnership_65dac3a6.jpg');
       showToast('Public savings cycle saved (Status: Active).', false);
       loadOverview();
     }).catch(function (err) { showToast(err.message, true); });
@@ -1616,7 +1685,7 @@
     document.getElementById('publicCycleForm').reset();
     document.getElementById('pubCycleEditId').value = '';
     this.style.display = 'none';
-    setPreviewImg('pubCycleImgPreview', '', 'assets/aistudio/partnership_65dac3a6.jpg');
+    setPreviewImg('pubCycleImgPreview', '', 'assets/shimogy/partnership_65dac3a6.jpg');
   });
 
   var quickTickerForm = document.getElementById('quickTickerForm');
@@ -1648,7 +1717,7 @@
     apiFetch('/api/admin/updates', { method: 'POST', body: JSON.stringify(payload) })
       .then(function () {
         document.getElementById('publicUpdateForm').reset();
-        setPreviewImg('updImgPreview', '', 'assets/aistudio/graph_ddbd7244.jpg');
+        setPreviewImg('updImgPreview', '', 'assets/shimogy/graph_ddbd7244.jpg');
         showToast('Company update published & pushed to subscribed devices.', false);
         loadOverview();
       })
@@ -1982,18 +2051,18 @@
   }
 
   // Bind image upload inputs and live preview thumbnails
-  bindImagePreview('setLogoUrl', 'setLogoPreview', 'assets/aistudio/logo2_be71428a.jpg');
-  bindImageUpload('setLogoUpload', 'setLogoUrl', 'setLogoPreview', 'assets/aistudio/logo2_be71428a.jpg');
-  bindImagePreview('heroImageUrl', 'heroImgPreview', 'assets/aistudio/partnership_65dac3a6.jpg');
-  bindImageUpload('heroImageUpload', 'heroImageUrl', 'heroImgPreview', 'assets/aistudio/partnership_65dac3a6.jpg');
-  bindImagePreview('testPhotoUrl', 'testPhotoPreview', 'assets/aistudio/josephine_a1a0850e.jpg');
-  bindImageUpload('testPhotoUpload', 'testPhotoUrl', 'testPhotoPreview', 'assets/aistudio/josephine_a1a0850e.jpg');
-  bindImagePreview('planImageUrl', 'planImgPreview', 'assets/aistudio/graph_ddbd7244.jpg');
-  bindImageUpload('planImageUpload', 'planImageUrl', 'planImgPreview', 'assets/aistudio/graph_ddbd7244.jpg');
-  bindImagePreview('pubCycleImageUrl', 'pubCycleImgPreview', 'assets/aistudio/partnership_65dac3a6.jpg');
-  bindImageUpload('pubCycleImageUpload', 'pubCycleImageUrl', 'pubCycleImgPreview', 'assets/aistudio/partnership_65dac3a6.jpg');
-  bindImagePreview('updImageUrl', 'updImgPreview', 'assets/aistudio/graph_ddbd7244.jpg');
-  bindImageUpload('updImageUpload', 'updImageUrl', 'updImgPreview', 'assets/aistudio/graph_ddbd7244.jpg');
+  bindImagePreview('setLogoUrl', 'setLogoPreview', 'assets/shimogy/logo2_be71428a.jpg');
+  bindImageUpload('setLogoUpload', 'setLogoUrl', 'setLogoPreview', 'assets/shimogy/logo2_be71428a.jpg');
+  bindImagePreview('heroImageUrl', 'heroImgPreview', 'assets/shimogy/partnership_65dac3a6.jpg');
+  bindImageUpload('heroImageUpload', 'heroImageUrl', 'heroImgPreview', 'assets/shimogy/partnership_65dac3a6.jpg');
+  bindImagePreview('testPhotoUrl', 'testPhotoPreview', 'assets/shimogy/josephine_a1a0850e.jpg');
+  bindImageUpload('testPhotoUpload', 'testPhotoUrl', 'testPhotoPreview', 'assets/shimogy/josephine_a1a0850e.jpg');
+  bindImagePreview('planImageUrl', 'planImgPreview', 'assets/shimogy/graph_ddbd7244.jpg');
+  bindImageUpload('planImageUpload', 'planImageUrl', 'planImgPreview', 'assets/shimogy/graph_ddbd7244.jpg');
+  bindImagePreview('pubCycleImageUrl', 'pubCycleImgPreview', 'assets/shimogy/partnership_65dac3a6.jpg');
+  bindImageUpload('pubCycleImageUpload', 'pubCycleImageUrl', 'pubCycleImgPreview', 'assets/shimogy/partnership_65dac3a6.jpg');
+  bindImagePreview('updImageUrl', 'updImgPreview', 'assets/shimogy/graph_ddbd7244.jpg');
+  bindImageUpload('updImageUpload', 'updImageUrl', 'updImgPreview', 'assets/shimogy/graph_ddbd7244.jpg');
 
   window.addEventListener('shimogy:theme-change', function () {
     var workspace = document.getElementById('adminWorkspaceView');
@@ -2032,7 +2101,10 @@
   syncCloudButtonVisibility();
   if (getToken() && (window.location.protocol === 'file:' || getToken().indexOf('cloud_') !== 0)) {
     loadOverview();
-  } else if (getToken() && getToken().indexOf('cloud_') === 0) {
-    setToken('');
+  } else {
+    if (getToken() && getToken().indexOf('cloud_') === 0) {
+      setToken('');
+    }
+    checkFirstRunSetup();
   }
 })();

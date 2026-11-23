@@ -57,7 +57,138 @@
     return 'Available';
   }
 
-  function sanitizeUrl(url, fallback) {
+  var ALLOWED_SETTING_KEYS = {
+    company_name: 1, short_name: 1, slogan: 1, registration_info: 1,
+    phone_primary: 1, phone_secondary: 1, whatsapp_number: 1, email: 1,
+    address: 1, working_hours: 1, social_facebook: 1, social_tiktok: 1,
+    social_youtube: 1, social_instagram: 1, logo_url: 1, about_mission: 1,
+    about_vision: 1, about_story: 1, stats_members: 1, stats_capital: 1,
+    stats_years: 1, stats_hours: 1, risk_disclosure: 1, age_consent_policy: 1,
+    quick_updates_ticker: 1
+  };
+
+  function sha256Hex(ascii) {
+    var rightRotate = function (value, amount) { return (value >>> amount) | (value << (32 - amount)); };
+    var mathPow = Math.pow;
+    var maxWord = mathPow(2, 32);
+    var result = '';
+    var words = [];
+    var s = unescape(encodeURIComponent(String(ascii || '')));
+    var asciiBitLength = s.length * 8;
+    var hash = [];
+    var k = [];
+    var primeCounter = 0;
+    var isComposite = {};
+    for (var candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (var i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    s += '\x80';
+    while ((s.length % 64) - 56) s += '\x00';
+    for (var idx = 0; idx < s.length; idx++) {
+      var code = s.charCodeAt(idx);
+      words[idx >> 2] |= code << (((3 - idx) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (var j = 0; j < words.length;) {
+      var w = words.slice(j, (j += 16));
+      var oldHash = hash;
+      hash = hash.slice(0, 8);
+      for (var r = 0; r < 64; r++) {
+        var w15 = w[r - 15];
+        var w2 = w[r - 2];
+        var a = hash[0];
+        var e = hash[4];
+        var temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[r] +
+          (w[r] =
+            r < 16
+              ? w[r]
+              : (w[r - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[r - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        var temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+      }
+      for (var t = 0; t < 8; t++) hash[t] = (hash[t] + oldHash[t]) | 0;
+    }
+    for (var x = 0; x < 8; x++) {
+      for (var y = 3; y + 1; y--) {
+        var b = (hash[x] >> (y * 8)) & 255;
+        result += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  function randomHex(byteCount) {
+    var bytes = new Uint8Array(byteCount || 16);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (var i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    var out = '';
+    for (var j = 0; j < bytes.length; j++) {
+      out += (bytes[j] < 16 ? '0' : '') + bytes[j].toString(16);
+    }
+    return out;
+  }
+
+  function constantTimeEquals(a, b) {
+    var sa = String(a || '');
+    var sb = String(b || '');
+    if (!sa || sa.length !== sb.length) return false;
+    var diff = 0;
+    for (var i = 0; i < sa.length; i++) {
+      diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  function hashLocalPassword(password) {
+    var salt = randomHex(12);
+    var digest = sha256Hex('shimogy-local-v1:' + salt + ':' + String(password || ''));
+    return '$sha256$' + salt + '$' + digest;
+  }
+
+  function verifyLocalPassword(password, storedHash) {
+    var h = String(storedHash || '');
+    if (!h || h.indexOf('unclaimed:') === 0) return false;
+    if (h.indexOf('$sha256$') === 0) {
+      var parts = h.split('$');
+      if (parts.length !== 4) return false;
+      var computed = sha256Hex('shimogy-local-v1:' + parts[2] + ':' + String(password || ''));
+      return constantTimeEquals(computed, parts[3]);
+    }
+    return false;
+  }
+
+  function revokeOtherSessions(db, role, userId, keepToken) {
+    if (!db.sessions) return;
+    Object.keys(db.sessions).forEach(function (tok) {
+      var s = db.sessions[tok];
+      if (s && s.role === role && Number(s.user_id) === Number(userId) && tok !== keepToken) {
+        delete db.sessions[tok];
+      }
+    });
+  }
+
+  function sanitizeUrl(url, fallback, allowDataImage) {
     var clean = String(url || '').trim();
     if (!clean) return fallback || '';
     var lower = clean.toLowerCase().replace(/[\u0000-\u001F\u007F\s]+/g, '');
@@ -65,9 +196,14 @@
       lower.indexOf('javascript:') === 0 ||
       lower.indexOf('vbscript:') === 0 ||
       lower.indexOf('data:text/') === 0 ||
-      lower.indexOf('data:application/') === 0
+      lower.indexOf('data:application/') === 0 ||
+      lower.indexOf('data:image/svg') === 0
     ) {
       return fallback || '';
+    }
+    var safeDataImageRe = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+    if (lower.indexOf('data:') === 0) {
+      return allowDataImage === true && safeDataImageRe.test(clean) ? clean : (fallback || '');
     }
     var candidate = clean;
     if (candidate.indexOf('//') === 0) {
@@ -79,8 +215,7 @@
       candidate.indexOf('http://') !== 0 &&
       candidate.indexOf('mailto:') !== 0 &&
       candidate.indexOf('tel:') !== 0 &&
-      candidate.indexOf('data:image/') !== 0 &&
-      !/^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
+      !/^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate) &&
       /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$|\?)/.test(candidate)
     ) {
       candidate = 'https://' + candidate;
@@ -92,8 +227,7 @@
       candidate.indexOf('http://') === 0 ||
       candidate.indexOf('mailto:') === 0 ||
       candidate.indexOf('tel:') === 0 ||
-      candidate.indexOf('data:image/') === 0 ||
-      /^[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
+      /^(?:\.\/)?[a-zA-Z0-9._-]+\.html([#?].*)?$/.test(candidate)
     ) {
       return candidate;
     }
@@ -106,6 +240,14 @@
       return '0' + digits.slice(3);
     }
     return digits || String(phone || '').trim();
+  }
+
+  function migrateAssetPathStr(val) {
+    if (typeof val !== 'string') return val;
+    return val
+      .replace(/\/assets\/aistudio\//g, '/assets/shimogy/')
+      .replace(/assets\/aistudio\//g, 'assets/shimogy/')
+      .replace(/grocery_3e5981e4\.PNG/g, 'grocery_3e5981e4.jpg');
   }
 
   function createSeedDb() {
@@ -126,7 +268,7 @@
         social_tiktok: 'https://tiktok.com/@shimogygroup.com',
         social_youtube: 'https://youtube.com/@shimogygroup',
         social_instagram: 'https://www.instagram.com/shimogygroup',
-        logo_url: 'assets/aistudio/logo2_be71428a.jpg',
+        logo_url: 'assets/shimogy/logo2_be71428a.jpg',
         about_mission: 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.',
         about_vision: 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.',
         about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
@@ -139,9 +281,9 @@
         quick_updates_ticker: 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.'
       },
       admins: [
-        { id: 1, email: 'admin@shimogy.com', name: 'SHIMOGY Administrator', pass: 'shimogy123' },
-        { id: 2, email: 'maleham06@gmail.com', name: 'SHIMOGY Administrator', pass: 'shimogy123' },
-        { id: 3, email: 'mal77ham@gmail.com', name: 'SHIMOGY Administrator', pass: 'shimogy123' }
+        { id: 1, email: 'admin@shimogy.com', name: 'SHIMOGY Administrator', passHash: '' },
+        { id: 2, email: 'maleham06@gmail.com', name: 'SHIMOGY Administrator', passHash: '' },
+        { id: 3, email: 'mal77ham@gmail.com', name: 'SHIMOGY Administrator', passHash: '' }
       ],
       sessions: {},
       heroSlides: [
@@ -152,7 +294,7 @@
           subtitle: 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.',
           cta_text: 'Explore Investment Plans',
           cta_link: 'investments.html',
-          image_url: 'assets/aistudio/partnership_65dac3a6.jpg',
+          image_url: 'assets/shimogy/partnership_65dac3a6.jpg',
           image_alt: 'Business partners shaking hands over a structured investment partnership agreement',
           sort_order: 1,
           is_active: 1
@@ -164,7 +306,7 @@
           subtitle: 'Monitor your active plans, fixed savings accounts, cycle schedules, and loan balances from your secure client portal at any time.',
           cta_text: 'Open Client Portal',
           cta_link: 'dashboard.html',
-          image_url: 'assets/aistudio/graph_ddbd7244.jpg',
+          image_url: 'assets/shimogy/graph_ddbd7244.jpg',
           image_alt: 'Financial growth chart and portfolio analytics presentation',
           sort_order: 2,
           is_active: 1
@@ -176,7 +318,7 @@
           subtitle: 'Choose a flexible Current Account, earn 7% annual interest on a Fixed Account, or join a structured community savings cycle.',
           cta_text: 'View Savings Options',
           cta_link: 'savings.html',
-          image_url: 'assets/aistudio/restaurant_ad866c9e.jpg',
+          image_url: 'assets/shimogy/restaurant_ad866c9e.jpg',
           image_alt: 'Active Ugandan hospitality venture supported by SHIMOGY Investment Group',
           sort_order: 3,
           is_active: 1
@@ -189,7 +331,7 @@
           role: 'Verified Client',
           location: 'Kampala, Uganda',
           quote: 'Shimogy Investment Group has helped me work toward my financial goals through structured investment opportunities and fair lending terms.',
-          photo_url: 'assets/aistudio/josephine_a1a0850e.jpg',
+          photo_url: 'assets/shimogy/josephine_a1a0850e.jpg',
           photo_alt: 'Portrait of SHIMOGY client Nansikombi Josephine outdoors in Kampala',
           sort_order: 1,
           is_active: 1
@@ -200,7 +342,7 @@
           role: 'Verified Client',
           location: 'Mbarara, Uganda',
           quote: 'I save with Shimogy Investment Group from Mbarara. The structured savings cycles helped me build consistent saving habits.',
-          photo_url: 'assets/aistudio/Namala_406c7774.jpg',
+          photo_url: 'assets/shimogy/Namala_406c7774.jpg',
           photo_alt: 'Portrait of SHIMOGY client Namala Florence at a local retail outlet',
           sort_order: 2,
           is_active: 1
@@ -211,7 +353,7 @@
           role: 'Verified Investor',
           location: 'Kawempe, Kampala',
           quote: 'Transparency is what sets SHIMOGY apart. My client dashboard reflects every contribution clearly, and I have reinvested across multiple cycles.',
-          photo_url: 'assets/aistudio/patrick_ebf0c1be.jpg',
+          photo_url: 'assets/shimogy/patrick_ebf0c1be.jpg',
           photo_alt: 'Portrait of SHIMOGY investor Mbabali Patrick',
           sort_order: 3,
           is_active: 1
@@ -227,7 +369,7 @@
           risk: 'Low',
           risk_level: 1,
           description: 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.',
-          image_url: 'assets/aistudio/saloon_90076cb0.jpg',
+          image_url: 'assets/shimogy/saloon_90076cb0.jpg',
           image_alt: "Modern men's hair salon interior with barber stations and mirrors",
           slots_left: 5,
           status: 'available',
@@ -242,7 +384,7 @@
           risk: 'Low',
           risk_level: 1,
           description: 'Structured agricultural cycle supporting managed poultry production and regional supply.',
-          image_url: 'assets/aistudio/poultry_4e5861c3.jpg',
+          image_url: 'assets/shimogy/poultry_4e5861c3.jpg',
           image_alt: 'Managed poultry farm housing healthy laying hens in Uganda',
           slots_left: 3,
           status: 'available',
@@ -257,7 +399,7 @@
           risk: 'Medium',
           risk_level: 2,
           description: 'Working capital allocation for established catering and dining operations in Kampala.',
-          image_url: 'assets/aistudio/restaurant_ad866c9e.jpg',
+          image_url: 'assets/shimogy/restaurant_ad866c9e.jpg',
           image_alt: 'Prepared dining tables at an outdoor restaurant venue',
           slots_left: 4,
           status: 'available',
@@ -272,7 +414,7 @@
           risk: 'Medium',
           risk_level: 2,
           description: 'Inventory expansion for high-turnover fresh produce and household grocery retail.',
-          image_url: 'assets/aistudio/grocery_3e5981e4.PNG',
+          image_url: 'assets/shimogy/grocery_3e5981e4.jpg',
           image_alt: 'Fresh produce and grocery retail store display shelves',
           slots_left: 2,
           status: 'available',
@@ -287,7 +429,7 @@
           risk: 'High',
           risk_level: 3,
           description: 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.',
-          image_url: 'assets/aistudio/transport_459a1a5e.jpg',
+          image_url: 'assets/shimogy/transport_459a1a5e.jpg',
           image_alt: 'Commercial passenger transport vehicles operating in Kampala',
           slots_left: 1,
           status: 'available',
@@ -302,7 +444,7 @@
           risk: 'Low',
           risk_level: 1,
           description: 'Materials supply and project financing for vetted residential and commercial construction contracts.',
-          image_url: 'assets/aistudio/partnership_65dac3a6.jpg',
+          image_url: 'assets/shimogy/partnership_65dac3a6.jpg',
           image_alt: 'Project partnership agreement for commercial development',
           slots_left: 2,
           status: 'available',
@@ -316,7 +458,7 @@
           contribution: 3000,
           payout_duration: 'Weekly',
           description: 'Accessible entry-level weekly contribution cycle designed for steady community saving.',
-          image_url: 'assets/aistudio/partnership_65dac3a6.jpg',
+          image_url: 'assets/shimogy/partnership_65dac3a6.jpg',
           image_alt: 'Kawempe Savers community savings cycle partnership',
           status: 'Active'
         },
@@ -326,7 +468,7 @@
           contribution: 5000,
           payout_duration: 'Weekly',
           description: 'Weekly group savings cycle helping clients accumulate capital for personal projects.',
-          image_url: 'assets/aistudio/graph_ddbd7244.jpg',
+          image_url: 'assets/shimogy/graph_ddbd7244.jpg',
           image_alt: 'Weekly Builders financial planning and savings progress chart',
           status: 'Active'
         },
@@ -336,7 +478,7 @@
           contribution: 10000,
           payout_duration: 'Weekly',
           description: 'Mid-tier rotational savings circle tailored for small business owners and traders.',
-          image_url: 'assets/aistudio/grocery_3e5981e4.PNG',
+          image_url: 'assets/shimogy/grocery_3e5981e4.jpg',
           image_alt: 'Bwaise United small business traders savings group',
           status: 'Active'
         },
@@ -346,7 +488,7 @@
           contribution: 50000,
           payout_duration: 'Monthly',
           description: 'Monthly structured contribution cycle for larger target payouts and business expansion.',
-          image_url: 'assets/aistudio/restaurant_ad866c9e.jpg',
+          image_url: 'assets/shimogy/restaurant_ad866c9e.jpg',
           image_alt: 'Kampala Trust monthly savings circle',
           status: 'Active'
         }
@@ -358,7 +500,7 @@
           category: 'news',
           excerpt: 'Clients can now view active investments, fixed accounts, loans, and cycle schedules in real time.',
           detail: 'Our upgraded portal connects directly to our central operations database, ensuring every newly recorded investment plan, Fixed Account deposit, loan approval, and cycle payout schedule appears promptly in your client dashboard.',
-          image_url: 'assets/aistudio/graph_ddbd7244.jpg',
+          image_url: 'assets/shimogy/graph_ddbd7244.jpg',
           image_alt: 'Portfolio growth and digital client tracking dashboard overview',
           published_date: '2026-11-10',
           status: 'published'
@@ -369,7 +511,7 @@
           category: 'tip',
           excerpt: 'Earn 7% annual interest on Fixed Accounts and qualify for up to 85% fixed equivalency loans.',
           detail: 'Clients holding an active Fixed Account benefit from 7% annual interest paid at the end of the fixed duration with zero monthly fees, plus eligibility for a client loan up to 85% of their fixed deposit balance.',
-          image_url: 'assets/aistudio/partnership_65dac3a6.jpg',
+          image_url: 'assets/shimogy/partnership_65dac3a6.jpg',
           image_alt: 'Fixed account savings and client financing partnership',
           published_date: '2026-11-02',
           status: 'published'
@@ -380,7 +522,7 @@
           category: 'event',
           excerpt: 'Operations Team has verified new slots across Poultry Farm and Restaurant Enterprise cycles.',
           detail: 'Our Kawempe operations team conducts physical site checks before opening new investment slots. Interested clients can submit a slot request online and finalize verification directly with our office.',
-          image_url: 'assets/aistudio/poultry_4e5861c3.jpg',
+          image_url: 'assets/shimogy/poultry_4e5861c3.jpg',
           image_alt: 'Poultry farm operation monitored by SHIMOGY operations team',
           published_date: '2026-10-24',
           status: 'published'
@@ -391,7 +533,7 @@
           category: 'story',
           excerpt: 'How families in Kampala are using structured savings to prepare for school fees and household goals.',
           detail: 'With verified parent or legal guardian consent, families can build disciplined savings habits for education and long-term milestones while maintaining full transparency through our Kawempe office.',
-          image_url: 'assets/aistudio/Namala_406c7774.jpg',
+          image_url: 'assets/shimogy/Namala_406c7774.jpg',
           image_alt: 'SHIMOGY client Namala Florence sharing her savings journey',
           published_date: '2026-10-12',
           status: 'published'
@@ -407,7 +549,7 @@
           balance: 750000,
           total_invested: 500000,
           status: 'active',
-          pass: '9416',
+          passHash: hashLocalPassword('9416'),
           age_verified: 1,
           guardian_name: ''
         }
@@ -485,6 +627,54 @@
     if (!Array.isArray(db.cycleExitRequests)) db.cycleExitRequests = [];
     if (!Array.isArray(db.clientNotifications)) db.clientNotifications = [];
     if (!Array.isArray(db.passwordChanges)) db.passwordChanges = [];
+    if (db.settings && typeof db.settings.logo_url === 'string') {
+      db.settings.logo_url = migrateAssetPathStr(db.settings.logo_url);
+    }
+    if (Array.isArray(db.admins)) {
+      db.admins.forEach(function (adm) {
+        if (typeof adm.pass === 'string') {
+          var legacyPass = adm.pass;
+          delete adm.pass;
+          if (!adm.passHash) {
+            adm.passHash = legacyPass && legacyPass !== 'shimogy123' ? hashLocalPassword(legacyPass) : '';
+          }
+        }
+        if (adm.passHash === undefined) adm.passHash = '';
+      });
+    }
+    if (Array.isArray(db.members)) {
+      db.members.forEach(function (mem) {
+        if (typeof mem.pass === 'string') {
+          if (!mem.passHash && mem.pass) mem.passHash = hashLocalPassword(mem.pass);
+          delete mem.pass;
+        }
+      });
+    }
+    if (Array.isArray(db.heroSlides)) {
+      db.heroSlides.forEach(function (sl) {
+        if (sl.image_url) sl.image_url = migrateAssetPathStr(sl.image_url);
+      });
+    }
+    if (Array.isArray(db.testimonials)) {
+      db.testimonials.forEach(function (t) {
+        if (t.photo_url) t.photo_url = migrateAssetPathStr(t.photo_url);
+      });
+    }
+    if (Array.isArray(db.plans)) {
+      db.plans.forEach(function (p) {
+        if (p.image_url) p.image_url = migrateAssetPathStr(p.image_url);
+      });
+    }
+    if (Array.isArray(db.publicCycles)) {
+      db.publicCycles.forEach(function (c) {
+        if (c.image_url) c.image_url = migrateAssetPathStr(c.image_url);
+      });
+    }
+    if (Array.isArray(db.updates)) {
+      db.updates.forEach(function (u) {
+        if (u.image_url) u.image_url = migrateAssetPathStr(u.image_url);
+      });
+    }
     if (Array.isArray(db.investments)) {
       db.investments.forEach(function (inv) {
         if (!inv.returns_date) inv.returns_date = computeReturnsDate(inv.created_at || todayISO(), inv.duration || '60 Days');
@@ -543,7 +733,7 @@
   }
 
   function makeToken(prefix) {
-    return prefix + '_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    return prefix + '_' + randomHex(20);
   }
 
   function getSession(db, headers) {
@@ -572,6 +762,7 @@
   function sanitizeMember(m) {
     var copy = Object.assign({}, m);
     delete copy.pass;
+    delete copy.passHash;
     delete copy.password_hash;
     delete copy.pg_pass_hash;
     return copy;
@@ -629,6 +820,10 @@
     }
 
     if (pathOnly === '/api/member/pwa-test' && method === 'POST') {
+      var ptSess = getSession(db, headers);
+      if (!ptSess || ptSess.role !== 'member') {
+        return jsonResp(401, { error: 'Authentication required.' });
+      }
       return jsonResp(200, { success: true, delivered: 1 });
     }
 
@@ -695,7 +890,7 @@
         var matchesId = rawIdent.indexOf('@') !== -1
           ? String(m.email || '').trim().toLowerCase() === rawIdent.toLowerCase()
           : (normalizePhone(m.phone) === norm || m.phone === rawIdent);
-        return matchesId && m.pass === rawPass;
+        return matchesId && verifyLocalPassword(rawPass, m.passHash || '');
       });
       if (!mem) {
         return jsonResp(401, { error: 'Invalid phone/email or password.' });
@@ -878,16 +1073,18 @@
       var cpSess = getSession(db, headers);
       if (!cpSess || cpSess.role !== 'member') return jsonResp(401, { error: 'Authentication required.' });
       var cpMem = db.members.find(function (m) { return m.id === cpSess.user_id; });
-      if (!cpMem || cpMem.pass !== String(body.currentPassword || '')) {
+      if (!cpMem || !verifyLocalPassword(String(body.currentPassword || ''), cpMem.passHash || '')) {
         return jsonResp(400, { error: 'Current password is incorrect.' });
       }
       if (!body.newPassword || String(body.newPassword).length < 4) {
         return jsonResp(400, { error: 'New password must be at least 4 characters.' });
       }
       var cpTs = nowISO();
-      cpMem.pass = String(body.newPassword);
+      cpMem.passHash = hashLocalPassword(String(body.newPassword));
+      delete cpMem.pass;
       cpMem.password_updated_at = cpTs;
       cpMem.password_changed_by = 'Client';
+      revokeOtherSessions(db, 'member', cpMem.id, cpSess.token);
       db.passwordChanges.unshift({
         id: nextId(db),
         member_id: cpMem.id,
@@ -903,10 +1100,47 @@
       return jsonResp(200, { success: true });
     }
 
+    if (pathOnly === '/api/admin/setup-status' && method === 'GET') {
+      var needsSetup = (db.admins || []).every(function (a) { return !a.passHash; });
+      return jsonResp(200, { needsSetup: needsSetup });
+    }
+
+    if (pathOnly === '/api/admin/setup-claim' && method === 'POST') {
+      var unclaimed = (db.admins || []).every(function (a) { return !a.passHash; });
+      if (!unclaimed) {
+        return jsonResp(403, { error: 'Initial admin account has already been configured. Sign in with your password.' });
+      }
+      var claimEmail = String(body.email || '').trim().toLowerCase();
+      var claimPass = String(body.password || '');
+      if (!claimEmail || claimEmail.indexOf('@') === -1) {
+        return jsonResp(400, { error: 'A valid administrator email address is required.' });
+      }
+      if (claimPass.length < 8) {
+        return jsonResp(400, { error: 'Initial administrator password must be at least 8 characters.' });
+      }
+      var targetAdm = db.admins.find(function (a) { return a.email.toLowerCase() === claimEmail; });
+      if (targetAdm) {
+        targetAdm.passHash = hashLocalPassword(claimPass);
+        delete targetAdm.pass;
+      } else {
+        targetAdm = {
+          id: nextId(db),
+          email: claimEmail,
+          name: 'SHIMOGY Administrator',
+          passHash: hashLocalPassword(claimPass)
+        };
+        db.admins.push(targetAdm);
+      }
+      var claimTok = makeToken('adm');
+      db.sessions[claimTok] = { token: claimTok, role: 'admin', user_id: targetAdm.id, identifier: targetAdm.email };
+      saveDb(db);
+      return jsonResp(200, { token: claimTok, admin: { id: targetAdm.id, email: targetAdm.email, name: targetAdm.name } });
+    }
+
     if (pathOnly === '/api/admin/login' && method === 'POST') {
       var emailIn = String(body.email || '').trim().toLowerCase();
       var adm = db.admins.find(function (a) { return a.email.toLowerCase() === emailIn; });
-      if (!adm || adm.pass !== String(body.password || '')) {
+      if (!adm || !verifyLocalPassword(String(body.password || ''), adm.passHash || '')) {
         return jsonResp(401, { error: 'Invalid admin email or password.' });
       }
       var aTok = makeToken('adm');
@@ -926,16 +1160,67 @@
       return jsonResp(200, { admin: curAdm ? { id: curAdm.id, email: curAdm.email, name: curAdm.name } : null });
     }
 
+    if (pathOnly === '/api/admin/admins' && method === 'GET') {
+      return jsonResp(200, {
+        admins: (db.admins || []).map(function (a) {
+          return { id: a.id, email: a.email, name: a.name, created_at: a.created_at || todayISO() };
+        })
+      });
+    }
+
+    if (pathOnly === '/api/admin/admins' && method === 'POST') {
+      var newAdmEmail = String(body.email || '').trim().toLowerCase();
+      var newAdmName = String(body.name || 'SHIMOGY Administrator').trim();
+      var newAdmPass = String(body.password || '');
+      if (!newAdmEmail || newAdmEmail.indexOf('@') === -1) {
+        return jsonResp(400, { error: 'Valid administrator email is required.' });
+      }
+      if (newAdmPass.length < 8) {
+        return jsonResp(400, { error: 'Administrator password must be at least 8 characters.' });
+      }
+      if (db.admins.some(function (a) { return a.email.toLowerCase() === newAdmEmail; })) {
+        return jsonResp(409, { error: 'An administrator with that email already exists.' });
+      }
+      var createdAdm = {
+        id: nextId(db),
+        email: newAdmEmail,
+        name: newAdmName,
+        passHash: hashLocalPassword(newAdmPass),
+        created_at: nowISO()
+      };
+      db.admins.push(createdAdm);
+      saveDb(db);
+      return jsonResp(201, { id: createdAdm.id, email: createdAdm.email, name: createdAdm.name });
+    }
+
+    var mAdmDel = pathOnly.match(/^\/api\/admin\/admins\/(\d+)$/);
+    if (mAdmDel && method === 'DELETE') {
+      var targetAdmId = Number(mAdmDel[1]);
+      if (targetAdmId === aSess.user_id) {
+        return jsonResp(400, { error: 'You cannot delete the currently signed-in administrator account.' });
+      }
+      if ((db.admins || []).length <= 1) {
+        return jsonResp(400, { error: 'At least one administrator account must remain active.' });
+      }
+      db.admins = db.admins.filter(function (a) { return a.id !== targetAdmId; });
+      saveDb(db);
+      return jsonResp(200, { success: true });
+    }
+
     if (pathOnly === '/api/admin/change-password' && method === 'POST') {
       var editAdm = db.admins.find(function (a) { return a.id === aSess.user_id; });
-      if (editAdm) {
-        if (body.newEmail) editAdm.email = String(body.newEmail).trim().toLowerCase();
-        if (body.newPassword) {
-          if (String(body.newPassword).length < 6) return jsonResp(400, { error: 'Password must be at least 6 characters.' });
-          editAdm.pass = String(body.newPassword);
-        }
-        saveDb(db);
+      if (!editAdm) return jsonResp(404, { error: 'Administrator not found.' });
+      if (!verifyLocalPassword(String(body.currentPassword || ''), editAdm.passHash || '')) {
+        return jsonResp(400, { error: 'Current password is incorrect.' });
       }
+      if (body.newEmail) editAdm.email = String(body.newEmail).trim().toLowerCase();
+      if (body.newPassword) {
+        if (String(body.newPassword).length < 8) return jsonResp(400, { error: 'New password must be at least 8 characters.' });
+        editAdm.passHash = hashLocalPassword(String(body.newPassword));
+        delete editAdm.pass;
+      }
+      revokeOtherSessions(db, 'admin', editAdm.id, aSess.token);
+      saveDb(db);
       return jsonResp(200, { success: true });
     }
 
@@ -973,7 +1258,17 @@
 
     if (pathOnly === '/api/admin/settings' && method === 'PUT') {
       Object.keys(body).forEach(function (k) {
-        db.settings[k] = String(body[k] === undefined || body[k] === null ? '' : body[k]);
+        if (!ALLOWED_SETTING_KEYS[k]) return;
+        var valStr = String(body[k] === undefined || body[k] === null ? '' : body[k]);
+        if (k === 'logo_url') {
+          db.settings[k] = sanitizeUrl(valStr, 'assets/shimogy/logo2_be71428a.jpg', true);
+        } else if (k.indexOf('social_') === 0) {
+          db.settings[k] = sanitizeUrl(valStr, '', false);
+        } else if (k === 'quick_updates_ticker') {
+          db.settings[k] = valStr.trim().slice(0, 1000);
+        } else {
+          db.settings[k] = valStr;
+        }
       });
       saveDb(db);
       return jsonResp(200, { success: true });
@@ -983,7 +1278,11 @@
       if (!body.dataUrl || typeof body.dataUrl !== 'string') {
         return jsonResp(400, { error: 'Valid image file is required.' });
       }
-      return jsonResp(200, { id: Date.now(), url: body.dataUrl });
+      var safeUpload = sanitizeUrl(body.dataUrl, '', true);
+      if (!safeUpload || safeUpload.indexOf('data:image/') !== 0 || body.dataUrl.length > 7 * 1024 * 1024) {
+        return jsonResp(400, { error: 'Only PNG, JPEG, WEBP, or GIF images up to 5 MB are supported.' });
+      }
+      return jsonResp(200, { id: Date.now(), url: safeUpload });
     }
 
     // Hero Slides CRUD
@@ -995,8 +1294,8 @@
         title: String(body.title || ''),
         subtitle: String(body.subtitle || ''),
         cta_text: String(body.cta_text || 'Explore Plans'),
-        cta_link: String(body.cta_link || 'investments.html'),
-        image_url: String(body.image_url || 'assets/aistudio/partnership_65dac3a6.jpg'),
+        cta_link: sanitizeUrl(String(body.cta_link || 'investments.html'), 'investments.html', false),
+        image_url: sanitizeUrl(String(body.image_url || 'assets/shimogy/partnership_65dac3a6.jpg'), 'assets/shimogy/partnership_65dac3a6.jpg', true),
         image_alt: String(body.image_alt || body.title || ''),
         sort_order: Number(body.sort_order || 1),
         is_active: 1
@@ -1010,7 +1309,16 @@
       var hId = Number(mHero[1]);
       if (method === 'PUT') {
         var hItem = db.heroSlides.find(function (x) { return x.id === hId; });
-        if (hItem) Object.assign(hItem, body, { id: hId });
+        if (hItem) {
+          hItem.badge_text = String(body.badge_text !== undefined ? body.badge_text : hItem.badge_text);
+          hItem.title = String(body.title !== undefined ? body.title : hItem.title);
+          hItem.subtitle = String(body.subtitle !== undefined ? body.subtitle : hItem.subtitle);
+          hItem.cta_text = String(body.cta_text !== undefined ? body.cta_text : hItem.cta_text);
+          hItem.cta_link = sanitizeUrl(String(body.cta_link !== undefined ? body.cta_link : hItem.cta_link), 'investments.html', false);
+          hItem.image_url = sanitizeUrl(String(body.image_url !== undefined ? body.image_url : hItem.image_url), 'assets/shimogy/partnership_65dac3a6.jpg', true);
+          hItem.image_alt = String(body.image_alt !== undefined ? body.image_alt : hItem.image_alt);
+          hItem.sort_order = Number(body.sort_order !== undefined ? body.sort_order : hItem.sort_order);
+        }
         saveDb(db);
         return jsonResp(200, { success: true });
       }
@@ -1030,7 +1338,7 @@
         role: String(body.role || 'Verified Client'),
         location: String(body.location || 'Kampala, Uganda'),
         quote: String(body.quote || ''),
-        photo_url: String(body.photo_url || 'assets/aistudio/josephine_a1a0850e.jpg'),
+        photo_url: sanitizeUrl(String(body.photo_url || 'assets/shimogy/josephine_a1a0850e.jpg'), 'assets/shimogy/josephine_a1a0850e.jpg', true),
         photo_alt: String(body.photo_alt || ''),
         sort_order: Number(body.sort_order || 1),
         is_active: 1
@@ -1044,7 +1352,15 @@
       var tId = Number(mTest[1]);
       if (method === 'PUT') {
         var tItem = db.testimonials.find(function (x) { return x.id === tId; });
-        if (tItem) Object.assign(tItem, body, { id: tId });
+        if (tItem) {
+          tItem.client_name = String(body.client_name !== undefined ? body.client_name : tItem.client_name);
+          tItem.role = String(body.role !== undefined ? body.role : tItem.role);
+          tItem.location = String(body.location !== undefined ? body.location : tItem.location);
+          tItem.quote = String(body.quote !== undefined ? body.quote : tItem.quote);
+          tItem.photo_url = sanitizeUrl(String(body.photo_url !== undefined ? body.photo_url : tItem.photo_url), 'assets/shimogy/josephine_a1a0850e.jpg', true);
+          tItem.photo_alt = String(body.photo_alt !== undefined ? body.photo_alt : tItem.photo_alt);
+          tItem.sort_order = Number(body.sort_order !== undefined ? body.sort_order : tItem.sort_order);
+        }
         saveDb(db);
         return jsonResp(200, { success: true });
       }
@@ -1067,7 +1383,7 @@
         risk: String(body.risk || 'Low'),
         risk_level: body.risk === 'High' ? 3 : body.risk === 'Medium' ? 2 : 1,
         description: String(body.description || ''),
-        image_url: String(body.image_url || 'assets/aistudio/graph_ddbd7244.jpg'),
+        image_url: sanitizeUrl(String(body.image_url || 'assets/shimogy/graph_ddbd7244.jpg'), 'assets/shimogy/graph_ddbd7244.jpg', true),
         image_alt: String(body.image_alt || body.name || ''),
         slots_left: Number(body.slots_left || 0),
         status: String(body.status || 'available'),
@@ -1082,7 +1398,20 @@
       var pId = Number(mPlan[1]);
       if (method === 'PUT') {
         var pItem = db.plans.find(function (x) { return x.id === pId; });
-        if (pItem) Object.assign(pItem, body, { id: pId });
+        if (pItem) {
+          pItem.name = String(body.name !== undefined ? body.name : pItem.name);
+          pItem.price = Math.max(0, Number(body.price !== undefined ? body.price : pItem.price));
+          pItem.expected_return = Math.max(0, Number(body.expected_return !== undefined ? body.expected_return : pItem.expected_return));
+          pItem.duration = String(body.duration !== undefined ? body.duration : pItem.duration);
+          pItem.risk = String(body.risk !== undefined ? body.risk : pItem.risk);
+          pItem.risk_level = pItem.risk === 'High' ? 3 : pItem.risk === 'Medium' ? 2 : 1;
+          pItem.description = String(body.description !== undefined ? body.description : pItem.description);
+          pItem.image_url = sanitizeUrl(String(body.image_url !== undefined ? body.image_url : pItem.image_url), 'assets/shimogy/graph_ddbd7244.jpg', true);
+          pItem.image_alt = String(body.image_alt !== undefined ? body.image_alt : pItem.image_alt);
+          pItem.slots_left = Math.max(0, Number(body.slots_left !== undefined ? body.slots_left : pItem.slots_left));
+          pItem.status = String(body.status !== undefined ? body.status : pItem.status);
+          pItem.badge = String(body.badge !== undefined ? body.badge : pItem.badge);
+        }
         saveDb(db);
         return jsonResp(200, { success: true });
       }
@@ -1102,7 +1431,7 @@
         contribution: Number(body.contribution || 0),
         payout_duration: String(body.payout_duration || 'Monthly'),
         description: String(body.description || ''),
-        image_url: String(body.image_url || 'assets/aistudio/partnership_65dac3a6.jpg'),
+        image_url: sanitizeUrl(String(body.image_url || 'assets/shimogy/partnership_65dac3a6.jpg'), 'assets/shimogy/partnership_65dac3a6.jpg', true),
         image_alt: String(body.image_alt || body.name || ''),
         status: 'Active'
       });
@@ -1115,7 +1444,15 @@
       var cId = Number(mCycle[1]);
       if (method === 'PUT') {
         var cItem = db.publicCycles.find(function (x) { return x.id === cId; });
-        if (cItem) Object.assign(cItem, body, { id: cId, status: 'Active' });
+        if (cItem) {
+          cItem.name = String(body.name !== undefined ? body.name : cItem.name);
+          cItem.contribution = Math.max(0, Number(body.contribution !== undefined ? body.contribution : cItem.contribution));
+          cItem.payout_duration = String(body.payout_duration !== undefined ? body.payout_duration : cItem.payout_duration);
+          cItem.description = String(body.description !== undefined ? body.description : cItem.description);
+          cItem.image_url = sanitizeUrl(String(body.image_url !== undefined ? body.image_url : cItem.image_url), 'assets/shimogy/partnership_65dac3a6.jpg', true);
+          cItem.image_alt = String(body.image_alt !== undefined ? body.image_alt : cItem.image_alt);
+          cItem.status = 'Active';
+        }
         saveDb(db);
         return jsonResp(200, { success: true });
       }
@@ -1135,7 +1472,7 @@
         category: String(body.category || 'news'),
         excerpt: String(body.excerpt || ''),
         detail: String(body.detail || ''),
-        image_url: String(body.image_url || 'assets/aistudio/graph_ddbd7244.jpg'),
+        image_url: sanitizeUrl(String(body.image_url || 'assets/shimogy/graph_ddbd7244.jpg'), 'assets/shimogy/graph_ddbd7244.jpg', true),
         image_alt: String(body.image_alt || body.title || ''),
         published_date: String(body.published_date || todayISO()),
         status: 'published'
@@ -1192,7 +1529,7 @@
         balance: Math.max(0, Number(body.balance || 0)),
         total_invested: Math.max(0, Number(body.total_invested || 0)),
         status: 'active',
-        pass: String(body.password || '1234'),
+        passHash: hashLocalPassword(String(body.password || randomHex(6))),
         password_updated_at: createTs,
         password_changed_by: 'Admin'
       };
@@ -1280,9 +1617,11 @@
           existingMem.status = String(body.status || existingMem.status || 'active');
           if (body.password && String(body.password).trim()) {
             var rstTs = nowISO();
-            existingMem.pass = String(body.password).trim();
+            existingMem.passHash = hashLocalPassword(String(body.password).trim());
+            delete existingMem.pass;
             existingMem.password_updated_at = rstTs;
             existingMem.password_changed_by = 'Admin';
+            revokeOtherSessions(db, 'member', memId, '');
             db.passwordChanges.unshift({
               id: nextId(db),
               member_id: memId,
@@ -1479,7 +1818,7 @@
 
     if (pathOnly === '/api/admin/pwa/broadcast' && method === 'POST') {
       var bTitle = String(body.title || '').trim();
-      var bMsg = String(body.message || '').trim();
+      var bMsg = String(body.body !== undefined ? body.body : (body.message || '')).trim();
       if (!bTitle || !bMsg) return jsonResp(400, { error: 'Notification title and message are required.' });
       db.updates.unshift({
         id: nextId(db),
@@ -1487,7 +1826,7 @@
         category: 'news',
         excerpt: bMsg.slice(0, 220),
         detail: bMsg,
-        image_url: '/assets/aistudio/graph_ddbd7244.jpg',
+        image_url: '/assets/shimogy/graph_ddbd7244.jpg',
         image_alt: bTitle,
         published_date: todayISO(),
         status: 'published'

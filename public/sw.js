@@ -1,7 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var CACHE_VERSION = 'shimogy-pwa-v1';
+var APP_VERSION = '2.0.0';
+var CACHE_VERSION = 'shimogy-pwa-v2';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -13,20 +14,26 @@ var SHELL_ASSETS = [
   './about.html',
   './dashboard.html',
   './css/style.css',
-  './js/firebase-bridge.js',
   './js/supabase-bridge.js',
   './js/standalone-db.js',
   './js/site.js',
   './js/pwa.js',
   './js/dashboard.js',
-  './js/chart.umd.min.js',
   './manifest.webmanifest',
-  './pwa-192x192.png',
-  './pwa-512x512.png',
-  './pwa-maskable-512x512.png',
-  './apple-touch-icon.png',
-  './assets/aistudio/logo2_be71428a.jpg'
+  './pwa-192x192.png?v=2',
+  './pwa-512x512.png?v=2',
+  './pwa-maskable-512x512.png?v=2',
+  './pwa-badge-96x96.png?v=2',
+  './apple-touch-icon.png?v=2',
+  './assets/shimogy/logo2_be71428a.jpg',
+  './assets/shimogy/shimogy_app_logo.jpg'
 ];
+
+self.addEventListener('message', function (event) {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -45,17 +52,48 @@ self.addEventListener('install', function (event) {
 });
 
 self.addEventListener('activate', function (event) {
+  var hadPreviousCache = false;
   event.waitUntil(
     caches.keys().then(function (keys) {
+      var staleKeys = keys.filter(function (k) {
+        return k !== CACHE_VERSION;
+      });
+      hadPreviousCache = staleKeys.length > 0;
       return Promise.all(
-        keys.filter(function (k) {
-          return k !== CACHE_VERSION;
-        }).map(function (k) {
+        staleKeys.map(function (k) {
           return caches.delete(k);
         })
       );
     }).then(function () {
       return self.clients.claim();
+    }).then(function () {
+      if (!hadPreviousCache) return undefined;
+      var notifyClients = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clients) {
+        clients.forEach(function (client) {
+          try {
+            client.postMessage({
+              type: 'SHIMOGY_APP_UPDATED',
+              version: APP_VERSION,
+              title: 'SHIMOGY App Update Available',
+              message: 'SHIMOGY v2.0 is ready with the new SIG logo and faster mobile speed. Tap Refresh to apply.'
+            });
+          } catch (_e) {}
+        });
+      }).catch(function () {});
+
+      var notifyDevice = Promise.resolve();
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && self.registration && typeof self.registration.showNotification === 'function') {
+        notifyDevice = self.registration.showNotification('SHIMOGY App Update Ready (v2.0)', {
+          body: 'Tap to open the updated SHIMOGY app with our new SIG logo and faster mobile performance.',
+          icon: './pwa-192x192.png?v=2',
+          badge: './pwa-badge-96x96.png?v=2',
+          tag: 'shimogy-app-update-v2',
+          renotify: true,
+          vibrate: [140, 70, 140],
+          data: { url: './index.html?updated=2' }
+        }).catch(function () {});
+      }
+      return Promise.all([notifyClients, notifyDevice]);
     })
   );
 });
@@ -151,8 +189,8 @@ self.addEventListener('push', function (event) {
     body: 'You have a new SHIMOGY update or account reminder.',
     url: './dashboard.html',
     tag: 'shimogy-push',
-    icon: './pwa-192x192.png',
-    badge: './pwa-192x192.png'
+    icon: './pwa-192x192.png?v=2',
+    badge: './pwa-badge-96x96.png?v=2'
   };
 
   if (event.data) {
@@ -172,8 +210,8 @@ self.addEventListener('push', function (event) {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: payload.icon || './pwa-192x192.png',
-      badge: payload.badge || './pwa-192x192.png',
+      icon: './pwa-192x192.png?v=2',
+      badge: './pwa-badge-96x96.png?v=2',
       tag: payload.tag || 'shimogy-push',
       renotify: true,
       vibrate: [180, 90, 180],
@@ -185,11 +223,15 @@ self.addEventListener('push', function (event) {
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   var rawUrl = (event.notification && event.notification.data && event.notification.data.url) || './index.html';
-  var targetUrl;
+  var fallbackUrl = new URL('./index.html', self.registration.scope || self.location.origin).href;
+  var targetUrl = fallbackUrl;
   try {
-    targetUrl = new URL(rawUrl, self.registration.scope || self.location.origin).href;
+    var parsed = new URL(String(rawUrl || './index.html'), self.registration.scope || self.location.origin);
+    if (parsed.origin === self.location.origin && (parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+      targetUrl = parsed.href;
+    }
   } catch (_e) {
-    targetUrl = self.registration.scope || '/';
+    targetUrl = fallbackUrl;
   }
 
   event.waitUntil(

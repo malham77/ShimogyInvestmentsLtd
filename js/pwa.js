@@ -2,6 +2,8 @@
 (function () {
   'use strict';
 
+  var APP_VERSION = '2.0.0';
+  var APP_VERSION_KEY = 'shimogy_pwa_app_version';
   var SEEN_FEED_KEY = 'shimogy_pwa_seen_feed_v1';
   var NOTIFIED_IDS_KEY = 'shimogy_pwa_notified_ids_v1';
   var LOAN_OS_ALERT_PREFIX = 'shimogy_loan_os_alert_';
@@ -12,6 +14,7 @@
   var isIOS = false;
   var pollTimer = null;
   var broadcastChannel = null;
+  var updatePromptShown = false;
 
   try {
     if (typeof BroadcastChannel === 'function') {
@@ -84,7 +87,7 @@
     return stack;
   }
 
-  function showInAppAlert(title, message, href, actionLabel) {
+  function showInAppAlert(title, message, href, actionLabel, onAction) {
     var stack = getToastStack();
     if (!stack) return;
     while (stack.children.length >= 3) {
@@ -92,12 +95,15 @@
     }
     var card = document.createElement('div');
     card.className = 'pwa-toast-card';
-    var ctaHtml = href
-      ? '<a href="' + escapeHtml(href) + '" class="pwa-toast-link">' + escapeHtml(actionLabel || 'Open') + '</a>'
-      : '';
+    var ctaHtml = '';
+    if (typeof onAction === 'function') {
+      ctaHtml = '<button type="button" class="pwa-toast-action-btn">' + escapeHtml(actionLabel || 'Update App') + '</button>';
+    } else if (href) {
+      ctaHtml = '<a href="' + escapeHtml(href) + '" class="pwa-toast-link">' + escapeHtml(actionLabel || 'Open') + '</a>';
+    }
     card.innerHTML =
       '<div class="pwa-toast-head">' +
-        '<span class="pwa-toast-dot" aria-hidden="true"></span>' +
+        '<img src="pwa-192x192.png?v=2" alt="SHIMOGY logo" class="pwa-toast-logo" width="32" height="32" />' +
         '<strong>' + escapeHtml(title) + '</strong>' +
         '<button type="button" class="pwa-toast-close" aria-label="Dismiss notification">&times;</button>' +
       '</div>' +
@@ -110,10 +116,18 @@
         if (card.parentNode) card.parentNode.removeChild(card);
       });
     }
+    if (typeof onAction === 'function') {
+      var actBtn = card.querySelector('.pwa-toast-action-btn');
+      if (actBtn) {
+        actBtn.addEventListener('click', function () {
+          onAction();
+        });
+      }
+    }
     stack.appendChild(card);
     setTimeout(function () {
       if (card.parentNode) card.parentNode.removeChild(card);
-    }, 9500);
+    }, typeof onAction === 'function' ? 16000 : 9500);
   }
 
   function showDeviceNotification(title, body, url, tag) {
@@ -122,8 +136,8 @@
     }
     var opts = {
       body: String(body || ''),
-      icon: './pwa-192x192.png',
-      badge: './pwa-192x192.png',
+      icon: './pwa-192x192.png?v=2',
+      badge: './pwa-badge-96x96.png?v=2',
       tag: String(tag || 'shimogy-alert'),
       renotify: true,
       vibrate: [160, 80, 160],
@@ -204,7 +218,7 @@
           '<button type="button" id="closePwaGuideBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">' +
-          '<img src="pwa-192x192.png" alt="SHIMOGY app icon" width="52" height="52" style="border-radius:12px;border:1px solid var(--border-light);background:#F7F7F7;" />' +
+          '<img src="pwa-192x192.png?v=2" alt="SHIMOGY app icon" width="52" height="52" style="border-radius:12px;border:1px solid var(--border-light);background:#FFFFFF;" />' +
           '<div>' +
             '<div style="font-weight:700;color:var(--text-heading);">SHIMOGY Investment Group</div>' +
             '<div style="font-size:0.84rem;color:var(--text-muted);">Fast home-screen launch, offline viewing &amp; real-time alerts</div>' +
@@ -570,13 +584,74 @@
     } catch (_e) {}
   }
 
+  function notifyAppUpdateReady(titleOverride, messageOverride) {
+    if (updatePromptShown) return;
+    updatePromptShown = true;
+    var title = titleOverride || 'App Update Available (v' + APP_VERSION + ')';
+    var msg = messageOverride || 'SHIMOGY v2.0 is ready with the new SIG app logo and faster mobile speed. Tap Refresh App to update.';
+    showInAppAlert(title, msg, '', 'Refresh App', function () {
+      try { localStorage.setItem(APP_VERSION_KEY, APP_VERSION); } catch (_e) {}
+      if (swRegistration && swRegistration.waiting) {
+        try { swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_e) {}
+      }
+      window.location.reload();
+    });
+    showDeviceNotification(title, msg, './index.html?updated=2', 'shimogy-app-update-' + APP_VERSION);
+  }
+
+  function checkReturningUserUpdate() {
+    var prevVersion = '';
+    var hadPriorSession = false;
+    try {
+      prevVersion = localStorage.getItem(APP_VERSION_KEY) || '';
+      hadPriorSession = Boolean(prevVersion || localStorage.getItem(SEEN_FEED_KEY) || localStorage.getItem('shimogy_member_token') || isInstalled);
+      if (prevVersion === APP_VERSION) return;
+      localStorage.setItem(APP_VERSION_KEY, APP_VERSION);
+    } catch (_e) {}
+    if (hadPriorSession && prevVersion !== APP_VERSION) {
+      notifyAppUpdateReady('SHIMOGY App Updated to v2.0', 'Your SHIMOGY app now includes the new SIG app logo and mobile performance upgrades. Tap Refresh App to apply.');
+    }
+  }
+
   function registerServiceWorker() {
     if (!isHttpOrigin() || !('serviceWorker' in navigator)) {
       return Promise.resolve(null);
     }
+    navigator.serviceWorker.addEventListener('message', function (event) {
+      if (event && event.data && event.data.type === 'SHIMOGY_APP_UPDATED') {
+        try { localStorage.setItem(APP_VERSION_KEY, String(event.data.version || APP_VERSION)); } catch (_e) {}
+        notifyAppUpdateReady(event.data.title, event.data.message);
+      }
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (updatePromptShown) return;
+      try {
+        if (localStorage.getItem(APP_VERSION_KEY) !== APP_VERSION) {
+          localStorage.setItem(APP_VERSION_KEY, APP_VERSION);
+          notifyAppUpdateReady();
+        }
+      } catch (_e) {}
+    });
+
     return navigator.serviceWorker.register('./sw.js', { scope: './' })
       .then(function (reg) {
         swRegistration = reg;
+        if (reg && typeof reg.update === 'function') {
+          reg.update().catch(function () {});
+        }
+        reg.addEventListener('updatefound', function () {
+          var newWorker = reg.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', function () {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              try { localStorage.setItem(APP_VERSION_KEY, APP_VERSION); } catch (_e) {}
+              notifyAppUpdateReady();
+            }
+          });
+        });
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          notifyAppUpdateReady();
+        }
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           syncPushSubscription();
         }
@@ -592,6 +667,7 @@
     bindInstallButtons();
     syncOfflineIndicator();
     registerServiceWorker();
+    checkReturningUserUpdate();
 
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
@@ -603,6 +679,7 @@
       isInstalled = true;
       deferredPrompt = null;
       syncInstallButtons();
+      try { localStorage.setItem(APP_VERSION_KEY, APP_VERSION); } catch (_e) {}
       showInAppAlert('SHIMOGY App Installed', 'You can now open SHIMOGY directly from your home screen or desktop.', '', '');
     });
 
