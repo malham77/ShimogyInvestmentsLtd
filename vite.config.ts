@@ -14,7 +14,7 @@ export default defineConfig(() => {
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'prepare-universal-static-dist',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
@@ -25,6 +25,39 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const htmlPages = [
+            'index.html',
+            'investments.html',
+            'cycles.html',
+            'savings.html',
+            'loans.html',
+            'updates.html',
+            'about.html',
+            'dashboard.html',
+            'admin.html',
+            'privacy.html',
+            'terms.html',
+            'refund.html',
+            'cookies.html',
+          ];
+          for (const page of htmlPages) {
+            const srcFile = path.resolve(__dirname, page);
+            if (fs.existsSync(srcFile)) {
+              fs.copyFileSync(srcFile, path.resolve(distDir, page));
+            }
+          }
+          const distAssetsRoot = path.resolve(distDir, 'assets');
+          if (fs.existsSync(distAssetsRoot)) {
+            for (const entry of fs.readdirSync(distAssetsRoot)) {
+              if (/-[A-Za-z0-9_-]{6,}\.(html|css|jpg|jpeg|png|webmanifest)$/i.test(entry)) {
+                fs.rmSync(path.resolve(distAssetsRoot, entry), {force: true});
+              }
+            }
+          }
+          const distUploads = path.resolve(distDir, 'uploads');
+          if (fs.existsSync(distUploads) && fs.readdirSync(distUploads).length === 0) {
+            fs.rmSync(distUploads, {recursive: true, force: true});
           }
         },
       },

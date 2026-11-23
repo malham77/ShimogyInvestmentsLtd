@@ -2155,6 +2155,8 @@
       });
   }
 
+  var staticHostDetected = false;
+
   var shimogyFetch = function (input, init) {
     var url = typeof input === 'string' ? input : (input && input.url) || '';
     var isApi = url.indexOf('/api/') === 0 && url.indexOf('/api/media/') !== 0;
@@ -2171,12 +2173,19 @@
     var body = parseJsonBody(init);
     var token = getBearerToken(init && init.headers);
 
-    // If explicitly carrying a Supabase Auth JWT, try Express first (when present) and fall back seamlessly to Supabase PostgREST
-    if (nativeFetch && window.location.protocol !== 'file:') {
+    if (token.indexOf('cloud_') === 0 && window.ShimogyCloud) {
+      return tryCloudOrLocal(url, init, pathOnly, method, body, token, window.ShimogyCloud);
+    }
+
+    // Try Express backend first when available; once a static host (Netlify, Vercel, GitHub Pages, cPanel) returns non-JSON 404/405, go straight to live Supabase
+    if (nativeFetch && window.location.protocol !== 'file:' && !staticHostDetected) {
       return fetchWithRetry(input, init, 0)
         .then(function (outcome) {
           var res = outcome.res;
           if (!outcome.isJson || res.status === 404 || res.status === 405 || res.status >= 502) {
+            if (!outcome.isJson && (res.status === 404 || res.status === 405)) {
+              staticHostDetected = true;
+            }
             return fallbackStaticServices(input, init, url, pathOnly, method, body, token);
           }
           return res;
@@ -2184,10 +2193,6 @@
         .catch(function () {
           return fallbackStaticServices(input, init, url, pathOnly, method, body, token);
         });
-    }
-
-    if (token.indexOf('cloud_') === 0 && window.ShimogyCloud) {
-      return tryCloudOrLocal(url, init, pathOnly, method, body, token, window.ShimogyCloud);
     }
 
     return fallbackStaticServices(input, init, url, pathOnly, method, body, token);

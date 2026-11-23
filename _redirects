@@ -1,0 +1,14 @@
+/admin       /admin.html        200
+/dashboard   /dashboard.html    200
+/portal      /dashboard.html    200
+/invest      /investments.html  200
+/investments /investments.html  200
+/cycles      /cycles.html       200
+/savings     /savings.html      200
+/loans       /loans.html        200
+/updates     /updates.html      200
+/about       /about.html        200
+/privacy     /privacy.html      200
+/terms       /terms.html        200
+/refund      /refund.html       200
+/cookies     /cookies.html      200

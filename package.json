@@ -20,7 +20,6 @@
     "@types/pg": "^8.23.1",
     "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.1.1",
-    "better-sqlite3": "^13.2.0",
     "chart.js": "^4.6.1",
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",
@@ -34,6 +33,9 @@
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
     "web-push": "^4.0.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^13.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
