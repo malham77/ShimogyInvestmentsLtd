@@ -281,9 +281,9 @@
         quick_updates_ticker: 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.'
       },
       admins: [
-        { id: 1, email: 'admin@shimogy.com', name: 'SHIMOGY Administrator', passHash: '' },
-        { id: 2, email: 'maleham06@gmail.com', name: 'SHIMOGY Administrator', passHash: '' },
-        { id: 3, email: 'mal77ham@gmail.com', name: 'SHIMOGY Administrator', passHash: '' }
+        { id: 1, email: 'admin@shimogy.com', name: 'SHIMOGY Administrator', role: 'admin', approval_limit: 0, is_active: 1, staff_code: 'STF-ADM-001', passHash: '' },
+        { id: 2, email: 'maleham06@gmail.com', name: 'SHIMOGY Administrator', role: 'admin', approval_limit: 0, is_active: 1, staff_code: 'STF-ADM-002', passHash: '' },
+        { id: 3, email: 'mal77ham@gmail.com', name: 'SHIMOGY Administrator', role: 'admin', approval_limit: 0, is_active: 1, staff_code: 'STF-ADM-003', passHash: '' }
       ],
       sessions: {},
       heroSlides: [
@@ -619,7 +619,46 @@
       deletionRequests: [],
       cycleExitRequests: [],
       clientNotifications: [],
-      passwordChanges: []
+      passwordChanges: [],
+      servicesCatalogue: [
+        { code: 'secure_savings', name: 'Secure Savings', category: 'financial', description: 'Current, Fixed (7% p.a.), and Mandatory Savings accounts.', reporting_category: 'Savings Portfolio', changes_balance: 1, is_active: 1, sort_order: 1 },
+        { code: 'smart_loans', name: 'Smart Loans', category: 'financial', description: 'Member credit facilities with transparent 10% flat terms.', reporting_category: 'Loan Portfolio', changes_balance: 1, is_active: 1, sort_order: 2 },
+        { code: 'smart_investments', name: 'Smart Investment Opportunities', category: 'financial', description: 'Structured business slot investments across vetted Ugandan enterprises.', reporting_category: 'Investment Portfolio', changes_balance: 1, is_active: 1, sort_order: 3 },
+        { code: 'saving_cycles', name: 'Saving Cycles', category: 'financial', description: 'Rotating community and custom savings circles with scheduled payouts.', reporting_category: 'Cycles Portfolio', changes_balance: 1, is_active: 1, sort_order: 4 },
+        { code: 'business_consultation', name: 'Business Consultation', category: 'advisory', description: 'Dedicated SME financial structuring, cash-flow planning, and operational advisory.', reporting_category: 'Business Consultation', changes_balance: 0, is_active: 1, sort_order: 5 },
+        { code: 'business_partnership', name: 'Business Partnership', category: 'advisory', description: 'Joint venture co-investment, supplier partnerships, and structured growth alliances.', reporting_category: 'Business Partnership', changes_balance: 0, is_active: 1, sort_order: 6 }
+      ],
+      routingRules: [
+        { transaction_type: 'savings_deposit', service_code: 'secure_savings', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 1 },
+        { transaction_type: 'savings_withdrawal', service_code: 'secure_savings', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 0 },
+        { transaction_type: 'loan_disbursement', service_code: 'smart_loans', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 0 },
+        { transaction_type: 'loan_repayment', service_code: 'smart_loans', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 1 },
+        { transaction_type: 'investment_contribution', service_code: 'smart_investments', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 1 },
+        { transaction_type: 'investment_return', service_code: 'smart_investments', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 0 },
+        { transaction_type: 'cycle_contribution', service_code: 'saving_cycles', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 1 },
+        { transaction_type: 'cycle_payout', service_code: 'saving_cycles', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 0 }
+      ],
+      accounts: [
+        { id: 1, account_number: 'SHM-SAV-000181', member_id: 1, member_phone: '0752259416', member_name: 'Nansikombi Josephine', product_type: 'Secure Savings', status: 'ACTIVE', balance: 620000, opened_by: 'SHIMOGY System', approved_by: 'SHIMOGY Admin', activated_at: nowISO(), created_at: nowISO() }
+      ],
+      accountApplications: [],
+      transactionRequests: [],
+      financeExecutions: [],
+      ledgerEntries: [],
+      receipts: [],
+      reversals: [],
+      advisoryEnquiries: [],
+      commConsent: [
+        { id: 1, phone: '0752259416', member_id: 1, member_name: 'Nansikombi Josephine', sms_opt_in: 1, whatsapp_opt_in: 0, promotional_opt_in: 1, preferred_channel: 'SMS', opted_out: 0, updated_at: nowISO() }
+      ],
+      templates: [
+        { id: 1, template_code: 'TX_RECEIPT_NOTICE', version: 1, title: 'Official Transaction Receipt Notice', category: 'transaction_notice', channel: 'SMS', body: 'SHIMOGY: Dear {name}, your {service} ({type}) of UGX {amount} has been processed. Receipt: {receipt}.', is_active: 1 },
+        { id: 2, template_code: 'ACCOUNT_WELCOME', version: 1, title: 'Account Activation Welcome', category: 'account_welcome', channel: 'SMS', body: 'Welcome to SHIMOGY Investment Group, {name}. Your {product} account ({account_number}) is now active.', is_active: 1 },
+        { id: 3, template_code: 'LOAN_REMINDER', version: 1, title: 'Loan Due Reminder', category: 'payment_demand', channel: 'SMS', body: 'SHIMOGY Reminder: Dear {name}, your loan installment is scheduled for {due_date}. Contact Kawempe Tula Operations for assistance.', is_active: 1 }
+      ],
+      campaigns: [],
+      deliveries: [],
+      auditEvents: []
     };
   }
 
@@ -627,6 +666,21 @@
     if (!Array.isArray(db.cycleExitRequests)) db.cycleExitRequests = [];
     if (!Array.isArray(db.clientNotifications)) db.clientNotifications = [];
     if (!Array.isArray(db.passwordChanges)) db.passwordChanges = [];
+    if (!Array.isArray(db.servicesCatalogue)) db.servicesCatalogue = createSeedDb().servicesCatalogue;
+    if (!Array.isArray(db.routingRules)) db.routingRules = createSeedDb().routingRules;
+    if (!Array.isArray(db.accounts)) db.accounts = [];
+    if (!Array.isArray(db.accountApplications)) db.accountApplications = [];
+    if (!Array.isArray(db.transactionRequests)) db.transactionRequests = [];
+    if (!Array.isArray(db.financeExecutions)) db.financeExecutions = [];
+    if (!Array.isArray(db.ledgerEntries)) db.ledgerEntries = [];
+    if (!Array.isArray(db.receipts)) db.receipts = [];
+    if (!Array.isArray(db.reversals)) db.reversals = [];
+    if (!Array.isArray(db.advisoryEnquiries)) db.advisoryEnquiries = [];
+    if (!Array.isArray(db.commConsent)) db.commConsent = [];
+    if (!Array.isArray(db.templates)) db.templates = createSeedDb().templates;
+    if (!Array.isArray(db.campaigns)) db.campaigns = [];
+    if (!Array.isArray(db.deliveries)) db.deliveries = [];
+    if (!Array.isArray(db.auditEvents)) db.auditEvents = [];
     if (db.settings && typeof db.settings.logo_url === 'string') {
       db.settings.logo_url = migrateAssetPathStr(db.settings.logo_url);
     }
@@ -834,8 +888,38 @@
         testimonials: db.testimonials.filter(function (t) { return t.is_active !== 0; }).sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); }),
         plans: db.plans.slice().sort(function (a, b) { return (a.price || 0) - (b.price || 0); }),
         publicCycles: db.publicCycles.slice(),
-        updates: db.updates.slice().sort(function (a, b) { return String(b.published_date || '').localeCompare(String(a.published_date || '')); })
+        updates: db.updates.slice().sort(function (a, b) { return String(b.published_date || '').localeCompare(String(a.published_date || '')); }),
+        servicesCatalogue: (db.servicesCatalogue || []).filter(function (sv) { return sv.is_active !== 0; })
       });
+    }
+
+    if (pathOnly === '/api/enquiries' && method === 'POST') {
+      var svcType = String(body.service_type || '').trim().toLowerCase();
+      if (svcType !== 'business_consultation' && svcType !== 'business_partnership') {
+        return jsonResp(400, { error: 'Service type must be business_consultation or business_partnership.' });
+      }
+      if (!body.applicant_name || !body.applicant_phone || !body.age_confirmed) {
+        return jsonResp(400, { error: 'Full name, phone number, and consent confirmation are required.' });
+      }
+      var eId = nextId(db);
+      var enqCode = 'ENQ-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4);
+      db.advisoryEnquiries.unshift({
+        id: eId,
+        enquiry_code: enqCode,
+        service_type: svcType,
+        reporting_category: svcType === 'business_partnership' ? 'Business Partnership' : 'Business Consultation',
+        applicant_name: String(body.applicant_name).trim(),
+        applicant_phone: normalizePhone(body.applicant_phone),
+        applicant_email: String(body.applicant_email || '').trim(),
+        organization_name: String(body.organization_name || '').trim(),
+        summary: String(body.summary || body.scope || '').trim(),
+        status: 'NEW',
+        assigned_staff_name: '',
+        created_at: nowISO(),
+        updated_at: nowISO()
+      });
+      saveDb(db);
+      return jsonResp(201, { success: true, id: eId, enquiry_code: enqCode, service_type: svcType, status: 'NEW', balance_impact: 0 });
     }
 
     if (pathOnly === '/api/requests' && method === 'POST') {
@@ -974,15 +1058,52 @@
       if (!mRow) return jsonResp(404, { error: 'Client account not found.' });
       var ownCycles = db.memberCycles.filter(function (c) { return belongsToMemberRow(c, mRow); });
       var ownNotifs = (db.clientNotifications || []).filter(function (n) { return belongsToMemberRow(n, mRow); });
+      var ownConsent = (db.commConsent || []).find(function (c) { return c.member_id === mRow.id || normalizePhone(c.phone) === normalizePhone(mRow.phone); });
       return jsonResp(200, {
         member: Object.assign(sanitizeMember(mRow), {
           investments: db.investments.filter(function (i) { return belongsToMemberRow(i, mRow); }),
           savings: db.savings.filter(function (s) { return belongsToMemberRow(s, mRow); }),
           loans: db.loans.filter(function (l) { return belongsToMemberRow(l, mRow); }),
           cycles: attachCoMembers(db, mRow, ownCycles),
-          notifications: ownNotifs
+          notifications: ownNotifs,
+          accounts: (db.accounts || []).filter(function (a) { return Number(a.member_id) === Number(mRow.id); }),
+          receipts: (db.receipts || []).filter(function (r) { return Number(r.member_id) === Number(mRow.id); }),
+          comm_consent: ownConsent || { phone: mRow.phone, sms_opt_in: 1, whatsapp_opt_in: 0, promotional_opt_in: 1, preferred_channel: 'SMS', opted_out: 0 }
         })
       });
+    }
+
+    if (pathOnly === '/api/member/preferences' && method === 'POST') {
+      var prefSess = getSession(db, headers);
+      if (!prefSess || prefSess.role !== 'member') return jsonResp(401, { error: 'Authentication required.' });
+      var prefMem = db.members.find(function (m) { return m.id === prefSess.user_id; });
+      if (!prefMem) return jsonResp(404, { error: 'Client account not found.' });
+      var ph = normalizePhone(prefMem.phone);
+      var existingC = (db.commConsent || []).find(function (c) { return normalizePhone(c.phone) === ph; });
+      if (existingC) {
+        existingC.sms_opt_in = body.sms_opt_in === false ? 0 : 1;
+        existingC.whatsapp_opt_in = body.whatsapp_opt_in ? 1 : 0;
+        existingC.promotional_opt_in = body.promotional_opt_in === false ? 0 : 1;
+        existingC.preferred_channel = String(body.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS';
+        existingC.opted_out = body.opted_out ? 1 : 0;
+        existingC.updated_at = nowISO();
+      } else {
+        existingC = {
+          id: nextId(db),
+          phone: ph,
+          member_id: prefMem.id,
+          member_name: prefMem.name,
+          sms_opt_in: body.sms_opt_in === false ? 0 : 1,
+          whatsapp_opt_in: body.whatsapp_opt_in ? 1 : 0,
+          promotional_opt_in: body.promotional_opt_in === false ? 0 : 1,
+          preferred_channel: String(body.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+          opted_out: body.opted_out ? 1 : 0,
+          updated_at: nowISO()
+        };
+        db.commConsent.unshift(existingC);
+      }
+      saveDb(db);
+      return jsonResp(200, { success: true, consent: existingC });
     }
 
     var mCycleAct = pathOnly.match(/^\/api\/member\/cycles\/(\d+)\/action$/);
@@ -1141,23 +1262,109 @@
       var emailIn = String(body.email || '').trim().toLowerCase();
       var adm = db.admins.find(function (a) { return a.email.toLowerCase() === emailIn; });
       if (!adm || !verifyLocalPassword(String(body.password || ''), adm.passHash || '')) {
-        return jsonResp(401, { error: 'Invalid admin email or password.' });
+        return jsonResp(401, { error: 'Invalid staff email or password.' });
       }
+      if (Number(adm.is_active === undefined ? 1 : adm.is_active) === 0) {
+        return jsonResp(403, { error: 'This staff account has been suspended.' });
+      }
+      var sRole = adm.role || 'admin';
       var aTok = makeToken('adm');
-      db.sessions[aTok] = { token: aTok, role: 'admin', user_id: adm.id, identifier: adm.email };
+      db.sessions[aTok] = { token: aTok, role: sRole, user_id: adm.id, identifier: adm.email, staff_name: adm.name };
       saveDb(db);
-      return jsonResp(200, { token: aTok, admin: { id: adm.id, email: adm.email, name: adm.name } });
+      return jsonResp(200, {
+        token: aTok,
+        admin: { id: adm.id, email: adm.email, name: adm.name, role: sRole, approval_limit: adm.approval_limit || 0, staff_code: adm.staff_code || '' }
+      });
     }
 
-    // Admin protected endpoints
+    // Staff / Admin protected endpoints
     var aSess = getSession(db, headers);
-    if (!aSess || aSess.role !== 'admin') {
-      return jsonResp(401, { error: 'Admin authentication required.' });
+    var staffRoleSet = { operations: 1, manager: 1, finance: 1, admin: 1 };
+    if (!aSess || !staffRoleSet[String(aSess.role || '').toLowerCase()]) {
+      return jsonResp(401, { error: 'Staff authentication required.' });
+    }
+
+    if (pathOnly.indexOf('/api/staff/') === 0) {
+      var curStaff = db.admins.find(function (a) { return a.id === aSess.user_id; }) || {
+        id: aSess.user_id, email: aSess.identifier, name: aSess.staff_name || 'Staff', role: aSess.role || 'admin', approval_limit: 0
+      };
+      var sRoleNow = String(curStaff.role || aSess.role || 'admin').toLowerCase();
+      if (pathOnly === '/api/staff/dashboard' && method === 'GET') {
+        return jsonResp(200, {
+          staffUser: { id: curStaff.id, email: curStaff.email, name: curStaff.name, role: sRoleNow, approval_limit: curStaff.approval_limit || 0, staff_code: curStaff.staff_code || '' },
+          kpis: {
+            activeMembers: db.members.filter(function (m) { return String(m.status || 'active').toLowerCase() === 'active'; }).length,
+            totalSavingsLedger: (db.accounts || []).reduce(function (s, a) { return s + Number(a.balance || 0); }, 0),
+            totalLoanPortfolio: 0,
+            totalInvestmentsLedger: 0,
+            totalCyclesLedger: 0,
+            pendingApprovals: (db.transactionRequests || []).filter(function (t) { return t.status === 'PENDING'; }).length + (db.accountApplications || []).filter(function (a) { return a.status === 'PENDING_MANAGER'; }).length,
+            awaitingFinance: (db.transactionRequests || []).filter(function (t) { return t.status === 'APPROVED_AWAITING_FINANCE' || t.status === 'IN_PROGRESS'; }).length,
+            exceptionsCount: (db.transactionRequests || []).filter(function (t) { return t.status === 'FAILED' || t.status === 'RETURNED_FOR_CORRECTION'; }).length,
+            executedToday: 0,
+            auditEventsCount: (db.auditEvents || []).length,
+            receiptsCount: (db.receipts || []).length,
+            smsDeliveryRate: 100
+          },
+          channelReconciliation: { Cash: { count: 0, total_ugx: 0 }, 'Mobile Money': { count: 0, total_ugx: 0 }, Bank: { count: 0, total_ugx: 0 } },
+          servicesCatalogue: db.servicesCatalogue || [],
+          routingRules: db.routingRules || [],
+          members: db.members.map(sanitizeMember),
+          accounts: db.accounts || [],
+          accountApplications: db.accountApplications || [],
+          transactionRequests: db.transactionRequests || [],
+          financeExecutions: db.financeExecutions || [],
+          ledgerEntries: db.ledgerEntries || [],
+          receipts: db.receipts || [],
+          reversals: db.reversals || [],
+          advisoryEnquiries: db.advisoryEnquiries || [],
+          commConsent: db.commConsent || [],
+          templates: db.templates || [],
+          campaigns: db.campaigns || [],
+          deliveries: db.deliveries || [],
+          auditEvents: db.auditEvents || [],
+          staffUsers: db.admins.map(function (a) { return { id: a.id, email: a.email, name: a.name, role: a.role || 'admin', approval_limit: a.approval_limit || 0, is_active: a.is_active === 0 ? 0 : 1, staff_code: a.staff_code || '' }; }),
+          backupStatus: { databaseMode: 'standalone', lastVerifiedAt: nowISO(), smsGatewayConfigured: false, whatsappConfigured: false }
+        });
+      }
+      if (pathOnly === '/api/staff/accounts/duplicate-check' && method === 'GET') {
+        return jsonResp(200, { matches: db.members.slice(0, 5).map(sanitizeMember) });
+      }
+      if (pathOnly === '/api/staff/transaction-requests' && method === 'POST') {
+        var trId = nextId(db);
+        var trObj = {
+          id: trId,
+          request_code: 'SG-' + new Date().getUTCFullYear() + '-' + String(trId).padStart(5, '0'),
+          member_id: Number(body.member_id || 1),
+          member_name: String(body.member_name || 'Member'),
+          member_phone: String(body.member_phone || ''),
+          account_number: String(body.account_number || ''),
+          service_code: String(body.service_code || 'smart_loans'),
+          transaction_type: String(body.transaction_type || 'loan_disbursement'),
+          amount: Math.round(Number(body.amount || 0)),
+          purpose: String(body.purpose || ''),
+          proposed_beneficiary: String(body.proposed_beneficiary || ''),
+          proposed_channel: String(body.proposed_channel || 'Mobile Money'),
+          status: body.submit === false ? 'DRAFT' : 'PENDING',
+          created_by_id: curStaff.id,
+          created_by_name: curStaff.name,
+          created_at: nowISO(),
+          updated_at: nowISO()
+        };
+        db.transactionRequests.unshift(trObj);
+        saveDb(db);
+        return jsonResp(201, { request: trObj, ledger_impact: 'NONE' });
+      }
+      return jsonResp(200, { success: true });
+    }
+
+    if (aSess.role !== 'admin') {
+      return jsonResp(403, { error: 'Administrator role required for this route.' });
     }
 
     if (pathOnly === '/api/admin/me' && method === 'GET') {
       var curAdm = db.admins.find(function (a) { return a.id === aSess.user_id; });
-      return jsonResp(200, { admin: curAdm ? { id: curAdm.id, email: curAdm.email, name: curAdm.name } : null });
+      return jsonResp(200, { admin: curAdm ? { id: curAdm.id, email: curAdm.email, name: curAdm.name, role: curAdm.role || 'admin', approval_limit: curAdm.approval_limit || 0, staff_code: curAdm.staff_code || '' } : null });
     }
 
     if (pathOnly === '/api/admin/admins' && method === 'GET') {

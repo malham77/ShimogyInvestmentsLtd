@@ -11,6 +11,26 @@
     databaseMode: 'sqlite',
     supabaseUrl: 'https://ihgfsvkcpgxklotjmokl.supabase.co',
     currentAdminEmail: '',
+    staffUser: null,
+    kpis: {},
+    channelReconciliation: {},
+    servicesCatalogue: [],
+    routingRules: [],
+    accounts: [],
+    accountApplications: [],
+    transactionRequests: [],
+    financeExecutions: [],
+    ledgerEntries: [],
+    receipts: [],
+    reversals: [],
+    advisoryEnquiries: [],
+    commConsent: [],
+    templates: [],
+    campaigns: [],
+    deliveries: [],
+    auditEvents: [],
+    staffUsers: [],
+    backupStatus: null,
     settings: {},
     members: [],
     investments: [],
@@ -212,11 +232,54 @@
     if (backdrop) backdrop.classList.remove('open');
   }
 
+  function isRolePermitted(rolesAttr, role) {
+    if (!rolesAttr) return true;
+    var list = String(rolesAttr).split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
+    return list.indexOf(String(role || '').toLowerCase()) !== -1;
+  }
+
+  function applyRoleAccess() {
+    var user = state.staffUser || { role: 'admin', name: 'Administrator', staff_code: 'ADM-001', approval_limit: 0 };
+    var role = String(user.role || 'operations').toLowerCase();
+    var idBar = document.getElementById('staffIdentityBar');
+    if (idBar) {
+      idBar.innerHTML =
+        '<span class="role-tag role-' + site.escapeHtml(role) + '">' + site.escapeHtml(role) + '</span>' +
+        '<span>' + site.escapeHtml(user.name || user.email || '') + ' (' + site.escapeHtml(user.staff_code || 'STAFF') + ')</span>';
+    }
+
+    document.querySelectorAll('[data-roles]').forEach(function (el) {
+      var allowed = isRolePermitted(el.getAttribute('data-roles'), role);
+      if (el.tagName === 'OPTION') {
+        el.disabled = !allowed;
+        el.hidden = !allowed;
+      } else {
+        el.style.display = allowed ? '' : 'none';
+      }
+    });
+
+    var expSelect = document.getElementById('expTypeSelect');
+    if (expSelect && expSelect.selectedOptions && expSelect.selectedOptions[0] && expSelect.selectedOptions[0].disabled) {
+      expSelect.value = 'ledger';
+    }
+
+    var activePanel = document.querySelector('.tab-panel.active');
+    if (activePanel && activePanel.hasAttribute('data-roles') && !isRolePermitted(activePanel.getAttribute('data-roles'), role)) {
+      switchTab('tab-overview', 'Dashboard Overview');
+    }
+  }
+
   // Sidebar & Tabs Navigation
   function switchTab(tabId, labelText) {
+    var role = state.staffUser ? String(state.staffUser.role || '').toLowerCase() : 'admin';
+    var target = document.getElementById(tabId);
+    if (target && target.hasAttribute('data-roles') && !isRolePermitted(target.getAttribute('data-roles'), role)) {
+      tabId = 'tab-overview';
+      target = document.getElementById('tab-overview');
+      labelText = 'Dashboard Overview';
+    }
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
     document.querySelectorAll('.sidebar-link').forEach(function (l) { l.classList.remove('active'); });
-    var target = document.getElementById(tabId);
     if (target) {
       target.classList.add('active');
       if (site && typeof site.observeReveals === 'function') {
@@ -228,7 +291,7 @@
       activeBtn.classList.add('active');
       document.getElementById('activeTabTitle').textContent = labelText || activeBtn.textContent.trim();
     }
-    if (tabId === 'tab-overview') {
+    if (tabId === 'tab-overview' && role === 'admin') {
       requestAnimationFrame(function () {
         if (adminPieChart && typeof adminPieChart.resize === 'function') adminPieChart.resize();
         if (adminBarChart && typeof adminBarChart.resize === 'function') adminBarChart.resize();
@@ -1271,46 +1334,81 @@
   }
 
   function loadOverview(isInteractiveLogin) {
-    apiFetch('/api/admin/overview')
-      .then(function (data) {
-        state = Object.assign(state, data);
+    apiFetch('/api/staff/dashboard')
+      .then(function (staffData) {
+        state.staffUser = staffData.staffUser || { role: 'operations', name: 'Staff', staff_code: 'STF' };
+        state.kpis = staffData.kpis || {};
+        state.channelReconciliation = staffData.channelReconciliation || {};
+        state.servicesCatalogue = staffData.servicesCatalogue || [];
+        state.routingRules = staffData.routingRules || [];
+        state.members = staffData.members || [];
+        state.accounts = staffData.accounts || [];
+        state.accountApplications = staffData.accountApplications || [];
+        state.transactionRequests = staffData.transactionRequests || [];
+        state.financeExecutions = staffData.financeExecutions || [];
+        state.ledgerEntries = staffData.ledgerEntries || [];
+        state.receipts = staffData.receipts || [];
+        state.reversals = staffData.reversals || [];
+        state.advisoryEnquiries = staffData.advisoryEnquiries || [];
+        state.commConsent = staffData.commConsent || [];
+        state.templates = staffData.templates || [];
+        state.campaigns = staffData.campaigns || [];
+        state.deliveries = staffData.deliveries || [];
+        state.auditEvents = staffData.auditEvents || [];
+        state.staffUsers = staffData.staffUsers || [];
+        state.backupStatus = staffData.backupStatus || null;
+
         document.getElementById('adminLoginView').style.display = 'none';
         document.getElementById('adminWorkspaceView').style.display = 'flex';
-        renderOverview();
-        renderSettings();
-        renderHeroSlides();
-        renderTestimonials();
-        renderPlans();
-        renderPublicCycles();
-        renderUpdates();
-        renderMembers(document.getElementById('memberSearchInput').value);
-        renderPasswordChanges();
-        renderAdminLoans();
-        renderCycleExitRequests();
-        renderRequests();
-        renderDeletionRequests();
+
+        applyRoleAccess();
+        if (typeof window._renderShimogyV2All === 'function') {
+          window._renderShimogyV2All();
+        }
+
         if (site && typeof site.observeReveals === 'function') {
           site.observeReveals(document.getElementById('adminMain'));
         }
         if (window.ShimogyPWA && typeof window.ShimogyPWA.emitLiveRefreshHint === 'function') {
-          window.ShimogyPWA.emitLiveRefreshHint('admin-sync');
+          window.ShimogyPWA.emitLiveRefreshHint('staff-sync');
         }
-        return apiFetch('/api/admin/me');
-      })
-      .then(function (me) {
-        if (me && me.admin) {
-          state.currentAdminEmail = me.admin.email || '';
-          var secEmailEl = document.getElementById('secAdminEmail');
-          if (secEmailEl) {
-            secEmailEl.value = state.currentAdminEmail;
-            delete secEmailEl.dataset.userEdited;
-          }
-          var secNoteEl = document.getElementById('secCurrentAdminNote');
-          if (secNoteEl) {
-            secNoteEl.textContent = 'Currently signed in as: ' + (state.currentAdminEmail || 'Administrator');
-          }
+
+        if (String(state.staffUser.role || '').toLowerCase() === 'admin') {
+          return apiFetch('/api/admin/overview')
+            .then(function (data) {
+              state = Object.assign(state, data);
+              renderOverview();
+              renderSettings();
+              renderHeroSlides();
+              renderTestimonials();
+              renderPlans();
+              renderPublicCycles();
+              renderUpdates();
+              renderMembers((document.getElementById('memberSearchInput') || {}).value || '');
+              renderPasswordChanges();
+              renderAdminLoans();
+              renderCycleExitRequests();
+              renderRequests();
+              renderDeletionRequests();
+              return apiFetch('/api/admin/me');
+            })
+            .then(function (me) {
+              if (me && me.admin) {
+                state.currentAdminEmail = me.admin.email || '';
+                var secEmailEl = document.getElementById('secAdminEmail');
+                if (secEmailEl) {
+                  secEmailEl.value = state.currentAdminEmail;
+                  delete secEmailEl.dataset.userEdited;
+                }
+                var secNoteEl = document.getElementById('secCurrentAdminNote');
+                if (secNoteEl) {
+                  secNoteEl.textContent = 'Currently signed in as: ' + (state.currentAdminEmail || 'Administrator');
+                }
+              }
+              return loadAuthorizedAdmins();
+            });
         }
-        return loadAuthorizedAdmins();
+        return null;
       })
       .catch(function (err) {
         if (!err || err.status === 401 || !isInteractiveLogin) {
@@ -2093,6 +2191,1273 @@
       }
     }
   });
+
+  // --- V2.0 SMART RECEIPT, MAKER-CHECKER & MULTI-ROLE OPERATIONS MODULE ---
+  var activeReceiptPayload = null;
+
+  function statusTagHtml(status) {
+    var s = String(status || '').toUpperCase();
+    var cls = 'status-pending';
+    if (s === 'EXECUTED_POSTED' || s === 'ISSUED' || s === 'ACTIVE' || s === 'COMPLETED' || s === 'SENT') cls = 'status-active';
+    else if (s === 'REJECTED' || s === 'EXECUTION_FAILED' || s === 'FAILED' || s === 'BLOCKED_OPT_OUT' || s === 'REVERSED') cls = 'status-danger';
+    return '<span class="role-tag ' + cls + '">' + site.escapeHtml(s || '--') + '</span>';
+  }
+
+  function renderV2Overview() {
+    var u = state.staffUser || {};
+    var k = state.kpis || {};
+    var role = String(u.role || 'operations').toLowerCase();
+    var titleEl = document.getElementById('staffWelcomeTitle');
+    var metaEl = document.getElementById('staffWelcomeMeta');
+    if (titleEl) titleEl.textContent = 'Welcome, ' + (u.name || 'Staff Officer');
+    if (metaEl) {
+      var limitText = Number(u.approval_limit || 0) > 0 ? site.formatUGX(u.approval_limit) : 'Unlimited';
+      metaEl.textContent = 'Role: ' + role.toUpperCase() + ' · Staff Code: ' + (u.staff_code || '--') + ' · Approval Limit: ' + limitText;
+    }
+
+    var map = {
+      v2KpiTxSubmitted: k.tx_submitted || 0,
+      v2KpiTxApproved: k.tx_approved_pending || 0,
+      v2KpiTxPosted: k.tx_posted || 0,
+      v2KpiAppsPending: k.accounts_pending || 0,
+      v2KpiEnquiriesNew: k.enquiries_new || 0
+    };
+    Object.keys(map).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = String(map[id]);
+    });
+
+    var quickWrap = document.getElementById('staffQuickNavActions');
+    if (quickWrap) {
+      var btns = [];
+      if (role === 'operations' || role === 'admin') {
+        btns.push('<button type="button" class="btn btn-primary btn-sm v2-jump-btn" data-tab="tab-tx-initiate">Initiate Transaction</button>');
+        btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-open-account">Open Account</button>');
+      }
+      if (role === 'manager' || role === 'admin') {
+        btns.push('<button type="button" class="btn btn-accent btn-sm v2-jump-btn" data-tab="tab-manager-queue">Manager Queue (' + (k.tx_submitted || 0) + ')</button>');
+      }
+      if (role === 'finance' || role === 'admin') {
+        btns.push('<button type="button" class="btn btn-primary btn-sm v2-jump-btn" data-tab="tab-finance-queue">Finance Execution (' + (k.tx_approved_pending || 0) + ')</button>');
+      }
+      btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-ledger-receipts">Receipts &amp; Ledger</button>');
+      quickWrap.innerHTML = btns.join('');
+      quickWrap.querySelectorAll('.v2-jump-btn').forEach(function (b) {
+        b.addEventListener('click', function () {
+          switchTab(b.getAttribute('data-tab'), b.textContent.replace(/\s*\(\d+\)$/, ''));
+        });
+      });
+    }
+
+    var recGrid = document.getElementById('channelReconcileGrid');
+    if (recGrid) {
+      var cr = state.channelReconciliation || {};
+      var channels = [
+        { key: 'CASH', title: 'Cash Desk (Kampala)' },
+        { key: 'MOMO', title: 'Mobile Money (MTN / Airtel)' },
+        { key: 'BANK', title: 'Bank Transfers' }
+      ];
+      recGrid.innerHTML = channels.map(function (c) {
+        var row = cr[c.key] || {};
+        return (
+          '<div class="channel-reconcile-card">' +
+            '<h4>' + site.escapeHtml(c.title) + '</h4>' +
+            '<div class="channel-reconcile-metrics">' +
+              '<div><span>Approved Pending (' + Number(row.pending_count || 0) + ')</span><strong>' + site.formatUGX(row.pending_amount || 0) + '</strong></div>' +
+              '<div><span>Executed Posted (' + Number(row.posted_count || 0) + ')</span><strong>' + site.formatUGX(row.posted_amount || 0) + '</strong></div>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+  }
+
+  function updateTxSummaryCard() {
+    var memSel = document.getElementById('txMemberSelect');
+    var accSel = document.getElementById('txAccountSelect');
+    var srvSel = document.getElementById('txServiceSelect');
+    var typeSel = document.getElementById('txTypeSelect');
+    var chanSel = document.getElementById('txChannelSelect');
+    var amtEl = document.getElementById('txAmountInput');
+    var benEl = document.getElementById('txBeneficiaryInput');
+
+    if (document.getElementById('txSumMember')) {
+      document.getElementById('txSumMember').textContent = (memSel && memSel.selectedOptions[0]) ? memSel.selectedOptions[0].textContent : '--';
+    }
+    if (document.getElementById('txSumAccount')) {
+      document.getElementById('txSumAccount').textContent = (accSel && accSel.value) ? accSel.selectedOptions[0].textContent : 'General Profile';
+    }
+    if (document.getElementById('txSumService')) {
+      document.getElementById('txSumService').textContent = (srvSel && srvSel.selectedOptions[0]) ? srvSel.selectedOptions[0].textContent : '--';
+    }
+    if (document.getElementById('txSumChannel')) {
+      document.getElementById('txSumChannel').textContent = (typeSel ? typeSel.value : '') + ' · ' + (chanSel ? chanSel.value : '');
+    }
+    if (document.getElementById('txSumAmount')) {
+      document.getElementById('txSumAmount').textContent = site.formatUGX(Number((amtEl && amtEl.value) || 0));
+    }
+    if (document.getElementById('txSumBeneficiary')) {
+      document.getElementById('txSumBeneficiary').textContent = (benEl && benEl.value.trim()) || '--';
+    }
+  }
+
+  function populateTxAccountDropdown(memberId, presetAccountId) {
+    var accSel = document.getElementById('txAccountSelect');
+    if (!accSel) return;
+    var accs = (state.accounts || []).filter(function (a) {
+      return !memberId || String(a.member_id) === String(memberId);
+    });
+    accSel.innerHTML = '<option value="">-- General Member Profile --</option>' + accs.map(function (a) {
+      return '<option value="' + site.escapeHtml(a.id) + '" data-num="' + site.escapeHtml(a.account_number) + '">' +
+        site.escapeHtml(a.account_number + ' (' + a.product_type + ' · ' + site.formatUGX(a.balance || 0) + ')') + '</option>';
+    }).join('');
+    if (presetAccountId) accSel.value = String(presetAccountId);
+    updateTxSummaryCard();
+  }
+
+  function renderTxInitiate() {
+    var memSel = document.getElementById('txMemberSelect');
+    var srvSel = document.getElementById('txServiceSelect');
+    if (memSel) {
+      var prevMem = memSel.value;
+      memSel.innerHTML = (state.members || []).map(function (m) {
+        return '<option value="' + site.escapeHtml(m.id) + '">' + site.escapeHtml(m.name + ' (' + m.phone + ')') + '</option>';
+      }).join('') || '<option value="">No registered clients yet</option>';
+      if (prevMem && state.members.some(function (m) { return String(m.id) === String(prevMem); })) {
+        memSel.value = prevMem;
+      }
+      populateTxAccountDropdown(memSel.value);
+    }
+    if (srvSel) {
+      var prevSrv = srvSel.value;
+      srvSel.innerHTML = (state.servicesCatalogue || []).filter(function (s) { return s.is_active !== false; }).map(function (s) {
+        return '<option value="' + site.escapeHtml(s.code) + '">' + site.escapeHtml(s.name + ' [' + s.reporting_category + ']') + '</option>';
+      }).join('');
+      if (prevSrv) srvSel.value = prevSrv;
+    }
+    updateTxSummaryCard();
+
+    var tbody = document.getElementById('txMyRequestsBody');
+    if (!tbody) return;
+    var rows = state.transactionRequests || [];
+    tbody.innerHTML = rows.map(function (r) {
+      var canEdit = (r.status === 'DRAFT' || r.status === 'RETURNED_FOR_CORRECTION');
+      var actionBtns = [];
+      if (canEdit) {
+        actionBtns.push('<button type="button" class="btn btn-outline btn-sm tx-edit-btn" data-id="' + site.escapeHtml(r.id) + '">Edit / Resubmit</button>');
+      }
+      if (r.receipt_number) {
+        actionBtns.push('<button type="button" class="btn btn-primary btn-sm v2-open-receipt-btn" data-receipt="' + site.escapeHtml(r.receipt_number) + '">Receipt ' + site.escapeHtml(r.receipt_number) + '</button>');
+      }
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.request_code || ('REQ-' + r.id)) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.member_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.account_number || r.member_phone || '') + '</div></td>' +
+          '<td>' + site.escapeHtml(r.service_code) + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type) + '</div></td>' +
+          '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.proposed_channel) + '</td>' +
+          '<td>' + statusTagHtml(r.status) + '</td>' +
+          '<td>' + (r.return_reason ? '<div style="font-size:0.78rem;color:var(--warning-text);margin-bottom:4px;">' + site.escapeHtml(r.return_reason) + '</div>' : '') + '<div class="table-actions">' + (actionBtns.join('') || '--') + '</div></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="7">No transaction requests created yet.</td></tr>';
+
+    tbody.querySelectorAll('.tx-edit-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var req = (state.transactionRequests || []).find(function (x) { return String(x.id) === String(btn.getAttribute('data-id')); });
+        if (!req) return;
+        document.getElementById('txEditId').value = req.id;
+        document.getElementById('txFormTitle').textContent = 'Edit / Resubmit ' + (req.request_code || ('#' + req.id));
+        document.getElementById('txMemberSelect').value = String(req.member_id || '');
+        populateTxAccountDropdown(req.member_id, req.account_id);
+        document.getElementById('txServiceSelect').value = req.service_code || 'secure_savings';
+        document.getElementById('txTypeSelect').value = req.transaction_type || 'DEPOSIT';
+        document.getElementById('txAmountInput').value = req.amount || '';
+        document.getElementById('txChannelSelect').value = req.proposed_channel || 'CASH';
+        document.getElementById('txBeneficiaryInput').value = req.proposed_beneficiary || '';
+        document.getElementById('txIntakeRefInput').value = req.intake_reference || '';
+        document.getElementById('txPurposeInput').value = req.purpose || '';
+        document.getElementById('txDocsInput').value = req.supporting_docs || '';
+        document.getElementById('txCancelEditBtn').style.display = 'inline-flex';
+        updateTxSummaryCard();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    tbody.querySelectorAll('.v2-open-receipt-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openReceiptModal(btn.getAttribute('data-receipt'));
+      });
+    });
+  }
+
+  function submitTxRequest(isSubmit) {
+    var editId = document.getElementById('txEditId').value;
+    var accSel = document.getElementById('txAccountSelect');
+    var accOpt = accSel && accSel.selectedOptions ? accSel.selectedOptions[0] : null;
+    var payload = {
+      member_id: Number(document.getElementById('txMemberSelect').value),
+      account_id: accSel && accSel.value ? Number(accSel.value) : null,
+      account_number: accOpt ? (accOpt.getAttribute('data-num') || '') : '',
+      service_code: document.getElementById('txServiceSelect').value,
+      transaction_type: document.getElementById('txTypeSelect').value,
+      amount: Math.round(Number(document.getElementById('txAmountInput').value)),
+      purpose: document.getElementById('txPurposeInput').value.trim(),
+      proposed_beneficiary: document.getElementById('txBeneficiaryInput').value.trim(),
+      proposed_channel: document.getElementById('txChannelSelect').value,
+      supporting_docs: document.getElementById('txDocsInput').value.trim(),
+      intake_reference: document.getElementById('txIntakeRefInput').value.trim(),
+      submit: !!isSubmit
+    };
+
+    var url = editId ? '/api/staff/transaction-requests/' + encodeURIComponent(editId) : '/api/staff/transaction-requests';
+    var method = editId ? 'PUT' : 'POST';
+    apiFetch(url, { method: method, body: JSON.stringify(payload) })
+      .then(function (res) {
+        var r = res.request || {};
+        showToast(
+          (isSubmit ? 'Submitted ' : 'Saved draft ') + (r.request_code || '') + '. Ledger impact: NONE until Finance Execution.',
+          false
+        );
+        document.getElementById('txRequestForm').reset();
+        document.getElementById('txEditId').value = '';
+        document.getElementById('txFormTitle').textContent = 'Initiate Transaction Request';
+        document.getElementById('txCancelEditBtn').style.display = 'none';
+        loadOverview();
+      })
+      .catch(function (err) { showToast(err.message, true); });
+  }
+
+  function renderOpenAccount() {
+    var memSel = document.getElementById('oaMemberSelect');
+    if (memSel) {
+      var prev = memSel.value;
+      memSel.innerHTML = '<option value="">-- Register New Client Profile --</option>' + (state.members || []).map(function (m) {
+        return '<option value="' + site.escapeHtml(m.id) + '">' + site.escapeHtml(m.name + ' (' + m.phone + ')') + '</option>';
+      }).join('');
+      if (prev) memSel.value = prev;
+    }
+
+    var tbody = document.getElementById('oaApplicationsBody');
+    if (!tbody) return;
+    var role = state.staffUser ? String(state.staffUser.role || '').toLowerCase() : '';
+    var apps = state.accountApplications || [];
+    tbody.innerHTML = apps.map(function (a) {
+      var btns = [];
+      if ((a.status === 'DRAFT' || a.status === 'RETURNED_FOR_CORRECTION') && (role === 'operations' || role === 'admin')) {
+        btns.push('<button type="button" class="btn btn-outline btn-sm oa-edit-btn" data-id="' + site.escapeHtml(a.id) + '">Edit</button>');
+      }
+      if (a.status === 'PENDING_MANAGER_APPROVAL' && (role === 'manager' || role === 'admin')) {
+        btns.push('<button type="button" class="btn btn-accent btn-sm oa-review-btn" data-decision="approve" data-id="' + site.escapeHtml(a.id) + '">Approve</button>');
+        btns.push('<button type="button" class="btn btn-outline btn-sm oa-review-btn" data-decision="return" data-id="' + site.escapeHtml(a.id) + '">Return</button>');
+        btns.push('<button type="button" class="btn btn-danger btn-sm oa-review-btn" data-decision="reject" data-id="' + site.escapeHtml(a.id) + '">Reject</button>');
+      }
+      if (a.status === 'APPROVED_PENDING_SETUP' && (role === 'operations' || role === 'manager' || role === 'admin')) {
+        btns.push('<button type="button" class="btn btn-primary btn-sm oa-activate-btn" data-id="' + site.escapeHtml(a.id) + '">Activate (UGX 0)</button>');
+      }
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(a.application_code || ('APP-' + a.id)) + '</strong></td>' +
+          '<td>' + site.escapeHtml(a.full_legal_name) + '</td>' +
+          '<td>' + site.escapeHtml(a.primary_phone) + '<div style="font-size:0.78rem;color:var(--text-muted);">NIN: ' + site.escapeHtml(a.national_id || '--') + '</div></td>' +
+          '<td>' + site.escapeHtml(a.product_type) + '</td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(a.generated_account_number || '--') + '</td>' +
+          '<td>' + statusTagHtml(a.status) + (a.rejection_reason ? '<div style="font-size:0.76rem;color:var(--warning-text);margin-top:4px;">' + site.escapeHtml(a.rejection_reason) + '</div>' : '') + '</td>' +
+          '<td><div class="table-actions">' + (btns.join('') || '--') + '</div></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="7">No account applications recorded.</td></tr>';
+
+    tbody.querySelectorAll('.oa-edit-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var a = apps.find(function (x) { return String(x.id) === String(btn.getAttribute('data-id')); });
+        if (!a) return;
+        document.getElementById('oaEditAppId').value = a.id;
+        document.getElementById('oaMemberSelect').value = a.member_id ? String(a.member_id) : '';
+        document.getElementById('oaProductType').value = a.product_type || 'Secure Savings';
+        document.getElementById('oaFullName').value = a.full_legal_name || '';
+        document.getElementById('oaPhone').value = a.primary_phone || '';
+        document.getElementById('oaAltContact').value = a.alternative_contact || '';
+        document.getElementById('oaNationalId').value = a.national_id || '';
+        document.getElementById('oaAddress').value = a.address_location || '';
+        document.getElementById('oaOccupation').value = a.occupation || '';
+        document.getElementById('oaKycId').checked = !!a.kyc_id_captured;
+        document.getElementById('oaKycDetails').checked = !!a.kyc_details_checked;
+        document.getElementById('oaTerms').checked = !!a.terms_accepted;
+        document.getElementById('oaCommPref').checked = !!a.comm_pref_recorded;
+        document.getElementById('oaPrefChannel').value = a.preferred_channel || 'SMS';
+        document.getElementById('oaSmsOptIn').checked = a.sms_opt_in !== false;
+        document.getElementById('oaWaOptIn').checked = !!a.whatsapp_opt_in;
+        document.getElementById('oaCancelEditBtn').style.display = 'inline-flex';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    tbody.querySelectorAll('.oa-review-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var appId = btn.getAttribute('data-id');
+        var decision = btn.getAttribute('data-decision');
+        var reason = '';
+        if (decision === 'return' || decision === 'reject') {
+          reason = 'Reviewed in Operations Console (' + decision.toUpperCase() + ')';
+        }
+        apiFetch('/api/staff/account-applications/' + encodeURIComponent(appId) + '/review', {
+          method: 'POST',
+          body: JSON.stringify({ decision: decision, reason: reason })
+        })
+          .then(function (res) {
+            var gen = res && res.application && res.application.generated_account_number;
+            showToast('Account application ' + decision + (gen ? ' — Generated Account # ' + gen : '') + '.', false);
+            loadOverview();
+          })
+          .catch(function (err) { showToast(err.message, true); });
+      });
+    });
+
+    tbody.querySelectorAll('.oa-activate-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var appId = btn.getAttribute('data-id');
+        btn.disabled = true;
+        apiFetch('/api/staff/account-applications/' + encodeURIComponent(appId) + '/activate', {
+          method: 'POST',
+          body: JSON.stringify({})
+        })
+          .then(function (res) {
+            var acc = res && res.account;
+            var sms = res && res.welcomeNotification;
+            showToast(
+              'Activated account ' + ((acc && acc.account_number) || '') + ' at UGX 0. Welcome SMS (' + ((sms && sms.status) || 'SENT') + ', password-free) queued.',
+              false
+            );
+            loadOverview();
+          })
+          .catch(function (err) {
+            btn.disabled = false;
+            showToast(err.message, true);
+          });
+      });
+    });
+  }
+
+  function submitAccountApp(isSubmit) {
+    var editId = document.getElementById('oaEditAppId').value;
+    var memVal = document.getElementById('oaMemberSelect').value;
+    var payload = {
+      member_id: memVal ? Number(memVal) : null,
+      product_type: document.getElementById('oaProductType').value,
+      full_legal_name: document.getElementById('oaFullName').value.trim(),
+      primary_phone: document.getElementById('oaPhone').value.trim(),
+      alternative_contact: document.getElementById('oaAltContact').value.trim(),
+      national_id: document.getElementById('oaNationalId').value.trim(),
+      address_location: document.getElementById('oaAddress').value.trim(),
+      occupation: document.getElementById('oaOccupation').value.trim(),
+      kyc_id_captured: document.getElementById('oaKycId').checked,
+      kyc_details_checked: document.getElementById('oaKycDetails').checked,
+      terms_accepted: document.getElementById('oaTerms').checked,
+      comm_pref_recorded: document.getElementById('oaCommPref').checked,
+      preferred_channel: document.getElementById('oaPrefChannel').value,
+      sms_opt_in: document.getElementById('oaSmsOptIn').checked,
+      whatsapp_opt_in: document.getElementById('oaWaOptIn').checked,
+      submit: !!isSubmit
+    };
+    var url = editId ? '/api/staff/account-applications/' + encodeURIComponent(editId) : '/api/staff/account-applications';
+    var method = editId ? 'PUT' : 'POST';
+    apiFetch(url, { method: method, body: JSON.stringify(payload) })
+      .then(function (res) {
+        showToast('Account application ' + ((res.application && res.application.application_code) || '') + (isSubmit ? ' submitted for Manager approval.' : ' saved as draft.'), false);
+        document.getElementById('openAccountForm').reset();
+        document.getElementById('oaEditAppId').value = '';
+        document.getElementById('oaCancelEditBtn').style.display = 'none';
+        loadOverview();
+      })
+      .catch(function (err) { showToast(err.message, true); });
+  }
+
+  function renderManagerQueue() {
+    var tbody = document.getElementById('mgrQueueBody');
+    if (!tbody) return;
+    var queue = (state.transactionRequests || []).filter(function (r) {
+      return r.status === 'SUBMITTED' || r.status === 'RETURNED_FOR_CORRECTION';
+    });
+    tbody.innerHTML = queue.map(function (r) {
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.request_code || ('REQ-' + r.id)) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.maker_name || 'Operations') + '</td>' +
+          '<td>' + site.escapeHtml(r.member_name) + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.account_number || r.member_phone || '') + '</div></td>' +
+          '<td>' + site.escapeHtml(r.service_code) + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type) + '</div></td>' +
+          '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.proposed_channel + ' · ' + r.proposed_beneficiary) + '</td>' +
+          '<td>' + statusTagHtml(r.status) + '</td>' +
+          '<td><button type="button" class="btn btn-primary btn-sm mgr-open-review-btn" data-id="' + site.escapeHtml(r.id) + '">Review</button></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="8">No pending transaction requests in Manager Approvals Queue.</td></tr>';
+
+    tbody.querySelectorAll('.mgr-open-review-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var req = (state.transactionRequests || []).find(function (x) { return String(x.id) === String(btn.getAttribute('data-id')); });
+        if (!req) return;
+        var panel = document.getElementById('mgrDecisionPanel');
+        document.getElementById('mgrDecRequestId').value = req.id;
+        document.getElementById('mgrDecTitle').textContent = 'Review ' + (req.request_code || ('#' + req.id));
+        document.getElementById('mgrDecReason').value = '';
+        var overrideInput = document.getElementById('mgrOverrideReason');
+        if (overrideInput) overrideInput.value = '';
+        var isSelfMaker = state.staffUser && String(req.maker_id) === String(state.staffUser.id);
+        var isAdmin = state.staffUser && String(state.staffUser.role || '').toLowerCase() === 'admin';
+        var ovWrap = document.getElementById('mgrOverrideWrap');
+        if (ovWrap) ovWrap.style.display = (isSelfMaker && isAdmin) ? 'block' : 'none';
+        document.getElementById('mgrDecSummary').innerHTML =
+          '<strong>Client:</strong> ' + site.escapeHtml(req.member_name) + ' (' + site.escapeHtml(req.account_number || req.member_phone) + ')<br>' +
+          '<strong>Amount:</strong> ' + site.formatUGX(req.amount) + ' · <strong>Channel:</strong> ' + site.escapeHtml(req.proposed_channel) + ' · <strong>Beneficiary:</strong> ' + site.escapeHtml(req.proposed_beneficiary) + '<br>' +
+          '<strong>Purpose:</strong> ' + site.escapeHtml(req.purpose || '--') + '<br>' +
+          '<strong>Maker:</strong> ' + site.escapeHtml(req.maker_name || '--') +
+          (isSelfMaker ? ' <span style="color:var(--danger-text);font-weight:700;">(Self-approval blocked by Maker-Checker unless Admin override is logged)</span>' : '');
+        panel.style.display = 'block';
+        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
+  function submitManagerDecision(decision) {
+    var reqId = document.getElementById('mgrDecRequestId').value;
+    var reason = document.getElementById('mgrDecReason').value.trim();
+    var overrideReason = (document.getElementById('mgrOverrideReason') && document.getElementById('mgrOverrideReason').value.trim()) || '';
+    if ((decision === 'return' || decision === 'reject') && reason.length < 3) {
+      showToast('Please enter a review reason before returning or rejecting.', true);
+      return;
+    }
+    apiFetch('/api/staff/transaction-requests/' + encodeURIComponent(reqId) + '/decision', {
+      method: 'POST',
+      body: JSON.stringify({ decision: decision, reason: reason, override_reason: overrideReason })
+    })
+      .then(function () {
+        document.getElementById('mgrDecisionPanel').style.display = 'none';
+        showToast(
+          decision === 'approve'
+            ? 'Approved and queued for Finance Execution (Receipt NOT issued yet; ledger unchanged).'
+            : 'Transaction request marked ' + decision.toUpperCase() + '.',
+          false
+        );
+        loadOverview();
+      })
+      .catch(function (err) { showToast(err.message, true); });
+  }
+
+  function updateFinanceChecklist(req) {
+    var list = document.getElementById('finValidationChecklist');
+    if (!list || !req) return;
+    var chan = document.getElementById('finActualChannel').value;
+    var txId = document.getElementById('finProviderTxId').value.trim();
+    var evKey = document.getElementById('finEvidenceKey').value.trim();
+    var actAmt = Math.round(Number(document.getElementById('finActualAmount').value || 0));
+    var actBen = document.getElementById('finActualBeneficiary').value.trim().toLowerCase();
+    var expBen = String(req.proposed_beneficiary || '').trim().toLowerCase();
+
+    var amtMatch = actAmt === Math.round(Number(req.amount || 0)) && actAmt > 0;
+    var benMatch = actBen && actBen === expBen;
+    var proofOk = chan === 'CASH' ? !!evKey : !!txId;
+
+    list.innerHTML =
+      '<li class="' + (amtMatch ? 'ok' : 'warn') + '">' + (amtMatch ? 'Amount matches approved amount (' + site.formatUGX(req.amount) + ')' : 'Amount differs from approved ' + site.formatUGX(req.amount) + ' — triggers re-approval!') + '</li>' +
+      '<li class="' + (benMatch ? 'ok' : 'warn') + '">' + (benMatch ? 'Beneficiary matches approved payee' : 'Beneficiary mismatch triggers re-approval!') + '</li>' +
+      '<li class="' + (proofOk ? 'ok' : 'warn') + '">' + (proofOk ? (chan === 'CASH' ? 'Cash evidence slip recorded' : 'External provider transaction ID supplied') : (chan === 'CASH' ? 'Enter Cash Evidence Key to post CASH' : 'Enter unique Provider Transaction ID for ' + chan)) + '</li>';
+  }
+
+  function renderFinanceQueue() {
+    var tbody = document.getElementById('finQueueBody');
+    if (!tbody) return;
+    var queue = (state.transactionRequests || []).filter(function (r) {
+      return r.status === 'APPROVED_PENDING_EXECUTION' || r.status === 'EXECUTION_IN_PROGRESS';
+    });
+    tbody.innerHTML = queue.map(function (r) {
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.request_code || ('REQ-' + r.id)) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.member_name) + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.account_number || r.member_phone || '') + '</div></td>' +
+          '<td>' + site.escapeHtml(r.service_code) + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type) + '</div></td>' +
+          '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.proposed_channel + ' · ' + r.proposed_beneficiary) + '</td>' +
+          '<td>' + statusTagHtml(r.status) + '</td>' +
+          '<td><button type="button" class="btn btn-primary btn-sm fin-select-btn" data-id="' + site.escapeHtml(r.id) + '">Verify &amp; Execute</button></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="7">No approved transactions awaiting Finance execution.</td></tr>';
+
+    tbody.querySelectorAll('.fin-select-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var req = (state.transactionRequests || []).find(function (x) { return String(x.id) === String(btn.getAttribute('data-id')); });
+        if (!req) return;
+        var panel = document.getElementById('finExecutePanel');
+        panel._activeReq = req;
+        var idem = 'idem-' + req.id + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        document.getElementById('finExecRequestId').value = req.id;
+        document.getElementById('finIdempotencyKey').value = idem;
+        document.getElementById('finExecTitle').textContent = 'Execute ' + (req.request_code || ('#' + req.id));
+        document.getElementById('finActualChannel').value = req.proposed_channel || 'CASH';
+        document.getElementById('finProviderInput').value = req.proposed_channel === 'CASH' ? 'Kampala Cash Desk' : (req.proposed_channel === 'MOMO' ? 'MTN MoMo' : 'Bank Transfer');
+        document.getElementById('finProviderTxId').value = '';
+        document.getElementById('finEvidenceKey').value = req.intake_reference || '';
+        document.getElementById('finActualAmount').value = req.amount;
+        document.getElementById('finActualBeneficiary').value = req.proposed_beneficiary || '';
+        document.getElementById('finExecNotes').value = '';
+        document.getElementById('finCheckExpectedAmt').textContent = site.formatUGX(req.amount);
+        document.getElementById('finCheckExpectedBen').textContent = req.proposed_beneficiary || '--';
+        document.getElementById('finCheckIdem').textContent = idem;
+
+        var ovWrap = document.getElementById('finOverrideWrap');
+        if (ovWrap) {
+          var isAdmin = state.staffUser && String(state.staffUser.role || '').toLowerCase() === 'admin';
+          var selfRel = state.staffUser && (String(req.maker_id) === String(state.staffUser.id) || String(req.approver_id) === String(state.staffUser.id));
+          ovWrap.style.display = (isAdmin && selfRel) ? 'block' : 'none';
+        }
+
+        updateFinanceChecklist(req);
+        panel.style.display = 'block';
+        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
+  function runFinanceAction(action) {
+    var reqId = Number(document.getElementById('finExecRequestId').value);
+    if (!reqId) return;
+    var payload = {
+      request_id: reqId,
+      action: action,
+      idempotency_key: document.getElementById('finIdempotencyKey').value,
+      actual_channel: document.getElementById('finActualChannel').value,
+      provider: document.getElementById('finProviderInput').value.trim(),
+      provider_tx_id: document.getElementById('finProviderTxId').value.trim(),
+      actual_amount: Math.round(Number(document.getElementById('finActualAmount').value || 0)),
+      actual_beneficiary: document.getElementById('finActualBeneficiary').value.trim(),
+      evidence_key: document.getElementById('finEvidenceKey').value.trim(),
+      notes: document.getElementById('finExecNotes').value.trim(),
+      failure_reason: document.getElementById('finExecNotes').value.trim(),
+      include_whatsapp: !!(document.getElementById('finIncludeWhatsapp') && document.getElementById('finIncludeWhatsapp').checked),
+      override_reason: (document.getElementById('finOverrideReason') && document.getElementById('finOverrideReason').value.trim()) || ''
+    };
+
+    apiFetch('/api/staff/finance-executions', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        if (action === 'confirm' && res && res.receipt) {
+          document.getElementById('finExecutePanel').style.display = 'none';
+          showToast('Posted & Receipt ' + res.receipt.receipt_number + ' issued!', false);
+          openReceiptModal(res.receipt.receipt_number, res);
+          loadOverview();
+          return;
+        }
+        if (action === 'fail') {
+          document.getElementById('finExecutePanel').style.display = 'none';
+          showToast('Marked EXECUTION_FAILED. Zero ledger entry or receipt created.', false);
+          loadOverview();
+          return;
+        }
+        showToast('Marked EXECUTION_IN_PROGRESS.', false);
+        loadOverview();
+      })
+      .catch(function (err) {
+        showToast(err.message, true);
+        if (err.status === 409) {
+          document.getElementById('finExecutePanel').style.display = 'none';
+          loadOverview();
+        }
+      });
+  }
+
+  function renderReceiptHtml(receipt, execution, ledger, notification) {
+    var notifNote = '';
+    if (notification) {
+      notifNote = '<div class="no-ledger-impact-callout"><strong>Receipt Notification Dispatch:</strong> ' +
+        site.escapeHtml((notification.channel || 'SMS') + ' — ' + (notification.status || 'LOGGED')) + '</div>';
+    }
+    return (
+      '<div class="receipt-sheet">' +
+        '<div class="receipt-sheet-header">' +
+          '<div>' +
+            '<h4 class="receipt-sheet-title">SHIMOGY Investment Group Ltd</h4>' +
+            '<div style="font-size:0.82rem;color:var(--text-muted);">Kawempe Tula, Kampala, Uganda · Official Transaction Receipt</div>' +
+          '</div>' +
+          '<div class="receipt-number-badge">' + site.escapeHtml(receipt.receipt_number || '') + '</div>' +
+        '</div>' +
+        '<div class="receipt-amount-banner">' +
+          '<span>Confirmed Posted Amount</span>' +
+          '<strong>' + site.formatUGX(receipt.amount || 0) + '</strong>' +
+        '</div>' +
+        '<div class="receipt-grid">' +
+          '<div><span class="receipt-field-label">Client Name</span><span class="receipt-field-value">' + site.escapeHtml(receipt.member_name || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Account Number</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(receipt.account_number || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Service Category</span><span class="receipt-field-value">' + site.escapeHtml(receipt.service_name || receipt.service_code || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Transaction Type</span><span class="receipt-field-value">' + site.escapeHtml(receipt.transaction_type || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Payment Channel &amp; Provider</span><span class="receipt-field-value">' + site.escapeHtml((receipt.channel || '--') + ' · ' + (receipt.provider || '--')) + '</span></div>' +
+          '<div><span class="receipt-field-label">Provider Reference / Slip</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(receipt.payment_reference || (execution && execution.provider_tx_id) || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Issued Timestamp</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(String(receipt.issued_at || '').replace('T', ' ').slice(0, 19)) + '</span></div>' +
+          '<div><span class="receipt-field-label">Issued &amp; Verified By</span><span class="receipt-field-value">' + site.escapeHtml(receipt.issued_by_name || '--') + '</span></div>' +
+          (ledger ? '<div><span class="receipt-field-label">Ledger Entry Ref</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(ledger.entry_code || '--') + '</span></div>' : '') +
+          '<div><span class="receipt-field-label">Receipt Status</span><span class="receipt-field-value">' + site.escapeHtml(receipt.status || 'ISSUED') + '</span></div>' +
+        '</div>' +
+        notifNote +
+      '</div>'
+    );
+  }
+
+  function openReceiptModal(receiptNumber, preloaded) {
+    var modal = document.getElementById('receiptModal');
+    var bodyEl = document.getElementById('receiptModalBody');
+    if (!modal || !bodyEl) return;
+
+    var renderAndShow = function (payload) {
+      activeReceiptPayload = payload;
+      bodyEl.innerHTML = renderReceiptHtml(payload.receipt || {}, payload.execution, payload.ledger, payload.notificationDelivery);
+      site.openModal(modal);
+    };
+
+    if (preloaded && preloaded.receipt) {
+      renderAndShow(preloaded);
+      return;
+    }
+
+    bodyEl.innerHTML = '<p style="color:var(--text-muted);">Loading official receipt ' + site.escapeHtml(receiptNumber) + '...</p>';
+    site.openModal(modal);
+    apiFetch('/api/staff/receipts/' + encodeURIComponent(receiptNumber))
+      .then(renderAndShow)
+      .catch(function (err) {
+        bodyEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Receipt not found.') + '</div>';
+      });
+  }
+
+  function renderLedgerAndReceipts() {
+    var recBody = document.getElementById('v2ReceiptsTableBody');
+    if (recBody) {
+      recBody.innerHTML = (state.receipts || []).map(function (r) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num"><strong>' + site.escapeHtml(r.receipt_number) + '</strong></td>' +
+            '<td>' + site.escapeHtml(r.member_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.account_number || r.member_phone || '') + '</div></td>' +
+            '<td>' + site.escapeHtml(r.service_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type || '') + '</div></td>' +
+            '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount) + '</strong></td>' +
+            '<td>' + site.escapeHtml((r.channel || '') + ' · ' + (r.payment_reference || '--')) + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+            '<td><button type="button" class="btn btn-outline btn-sm v2-open-receipt-btn" data-receipt="' + site.escapeHtml(r.receipt_number) + '">View / Print</button></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="7">No official receipts issued yet.</td></tr>';
+
+      recBody.querySelectorAll('.v2-open-receipt-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () { openReceiptModal(btn.getAttribute('data-receipt')); });
+      });
+    }
+
+    var ledBody = document.getElementById('v2LedgerTableBody');
+    if (ledBody) {
+      ledBody.innerHTML = (state.ledgerEntries || []).map(function (l) {
+        var isCredit = String(l.direction).toUpperCase() === 'CREDIT';
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">' + site.escapeHtml(l.entry_code || ('LED-' + l.id)) + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(l.account_number || ('MEM-' + l.member_id)) + '</td>' +
+            '<td>' + site.escapeHtml(l.transaction_type) + '</td>' +
+            '<td>' + site.escapeHtml(l.service_code) + '</td>' +
+            '<td class="tabular-nums">' + (isCredit ? site.formatUGX(l.amount) : '--') + '</td>' +
+            '<td class="tabular-nums">' + (!isCredit ? site.formatUGX(l.amount) : '--') + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(l.receipt_number || '--') + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(l.posted_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="8">No ledger entries posted yet.</td></tr>';
+    }
+
+    var revSel = document.getElementById('revRequestSelect');
+    if (revSel) {
+      var postedReqs = (state.transactionRequests || []).filter(function (r) { return r.status === 'EXECUTED_POSTED'; });
+      revSel.innerHTML = postedReqs.map(function (r) {
+        return '<option value="' + site.escapeHtml(r.id) + '">' + site.escapeHtml((r.request_code || r.id) + ' — ' + r.member_name + ' (' + site.formatUGX(r.amount) + ')') + '</option>';
+      }).join('') || '<option value="">No executed requests available to reverse</option>';
+    }
+
+    var revBody = document.getElementById('v2ReversalsTableBody');
+    if (revBody) {
+      revBody.innerHTML = (state.reversals || []).map(function (rv) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num"><strong>' + site.escapeHtml(rv.reversal_code) + '</strong></td>' +
+            '<td class="font-mono-num">#' + site.escapeHtml(rv.original_request_id) + '</td>' +
+            '<td class="font-mono-num">#' + site.escapeHtml(rv.original_ledger_entry_id) + '</td>' +
+            '<td class="font-mono-num">#' + site.escapeHtml(rv.counter_ledger_entry_id) + '</td>' +
+            '<td>' + site.escapeHtml(rv.reason) + '</td>' +
+            '<td>' + site.escapeHtml(rv.reversed_by_name || '--') + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(rv.created_at || '').slice(0, 10)) + '</td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="7">No ledger reversals recorded.</td></tr>';
+    }
+  }
+
+  function renderAdvisoryPipeline() {
+    var tbody = document.getElementById('v2EnquiriesTableBody');
+    var assignSel = document.getElementById('enqEditAssigned');
+    if (assignSel) {
+      assignSel.innerHTML = '<option value="">-- Unassigned --</option>' + (state.staffUsers || []).map(function (u) {
+        return '<option value="' + site.escapeHtml(u.id) + '">' + site.escapeHtml(u.name + ' (' + u.role + ')') + '</option>';
+      }).join('');
+    }
+    if (!tbody) return;
+    var filterVal = (document.getElementById('enqFilterType') && document.getElementById('enqFilterType').value) || 'all';
+    var list = (state.advisoryEnquiries || []).filter(function (e) {
+      return filterVal === 'all' || e.service_type === filterVal;
+    });
+
+    tbody.innerHTML = list.map(function (e) {
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(e.enquiry_code) + '</strong></td>' +
+          '<td>' + site.escapeHtml(e.reporting_category) + '</td>' +
+          '<td><strong>' + site.escapeHtml(e.applicant_name) + '</strong><div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml((e.applicant_phone || '') + (e.organization_name ? ' · ' + e.organization_name : '')) + '</div></td>' +
+          '<td>' + site.escapeHtml(e.summary || '') + '</td>' +
+          '<td>' + site.escapeHtml(e.assigned_staff_name || 'Unassigned') + (e.fee_request_id ? ' · Fee Req #' + site.escapeHtml(e.fee_request_id) : '') + '</td>' +
+          '<td>' + statusTagHtml(e.status) + '</td>' +
+          '<td><button type="button" class="btn btn-outline btn-sm enq-manage-btn" data-id="' + site.escapeHtml(e.id) + '">Manage</button></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="7">No consultation or partnership enquiries matching filter.</td></tr>';
+
+    tbody.querySelectorAll('.enq-manage-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var e = (state.advisoryEnquiries || []).find(function (x) { return String(x.id) === String(btn.getAttribute('data-id')); });
+        if (!e) return;
+        document.getElementById('enqEditId').value = e.id;
+        document.getElementById('enqUpdateTitle').textContent = 'Manage Enquiry ' + e.enquiry_code + ' (' + e.reporting_category + ')';
+        document.getElementById('enqEditStatus').value = e.status || 'NEW';
+        document.getElementById('enqEditAssigned').value = e.assigned_staff_id ? String(e.assigned_staff_id) : '';
+        document.getElementById('enqEditFeeReqId').value = e.fee_request_id || '';
+        document.getElementById('enqEditNotes').value = e.notes || '';
+        document.getElementById('enqUpdatePanel').style.display = 'block';
+        document.getElementById('enqUpdatePanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
+  function renderCommsModule() {
+    var role = state.staffUser ? String(state.staffUser.role || '').toLowerCase() : '';
+    var campBody = document.getElementById('commsCampaignsBody');
+    if (campBody) {
+      campBody.innerHTML = (state.campaigns || []).map(function (c) {
+        var btns = [];
+        if (c.status === 'DRAFT' || c.status === 'PENDING_MANAGER_APPROVAL') {
+          btns.push('<button type="button" class="btn btn-outline btn-sm camp-test-btn" data-id="' + site.escapeHtml(c.id) + '">Test Send</button>');
+          if (role === 'manager' || role === 'admin') {
+            btns.push('<button type="button" class="btn btn-accent btn-sm camp-approve-btn" data-id="' + site.escapeHtml(c.id) + '">Approve</button>');
+          }
+        }
+        if (c.status === 'APPROVED' && (role === 'manager' || role === 'admin')) {
+          btns.push('<button type="button" class="btn btn-primary btn-sm camp-exec-btn" data-id="' + site.escapeHtml(c.id) + '">Execute Bulk Send</button>');
+        }
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">' + site.escapeHtml(c.campaign_code) + '</td>' +
+            '<td><strong>' + site.escapeHtml(c.title) + '</strong></td>' +
+            '<td>' + site.escapeHtml(c.channel + ' · ' + c.category) + '</td>' +
+            '<td class="tabular-nums">' + Number(c.recipient_count || 0) + ' (Sent: ' + Number(c.sent_count || 0) + ')</td>' +
+            '<td>' + statusTagHtml(c.status) + '</td>' +
+            '<td><div class="table-actions">' + (btns.join('') || '--') + '</div></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="6">No bulk campaigns created yet.</td></tr>';
+
+      campBody.querySelectorAll('.camp-test-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var testPhone = (document.getElementById('csPhone') && document.getElementById('csPhone').value.trim()) || '0752259416';
+          apiFetch('/api/staff/comms/campaigns', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'test_send', campaign_id: Number(btn.getAttribute('data-id')), test_phone: testPhone })
+          }).then(function () { showToast('Test message logged for ' + testPhone + '.', false); loadOverview(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+
+      campBody.querySelectorAll('.camp-approve-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          apiFetch('/api/staff/comms/campaigns', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'approve', campaign_id: Number(btn.getAttribute('data-id')) })
+          }).then(function () { showToast('Campaign approved for bulk dispatch.', false); loadOverview(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+
+      campBody.querySelectorAll('.camp-exec-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          apiFetch('/api/staff/comms/campaigns', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'execute', campaign_id: Number(btn.getAttribute('data-id')) })
+          }).then(function (res) {
+            showToast('Bulk campaign executed: ' + Number(res.sent || 0) + ' dispatched, ' + Number(res.blockedOptOut || 0) + ' skipped (opt-out).', false);
+            loadOverview();
+          }).catch(function (err) { btn.disabled = false; showToast(err.message, true); });
+        });
+      });
+    }
+
+    var tplBody = document.getElementById('commsTemplatesBody');
+    if (tplBody) {
+      tplBody.innerHTML = (state.templates || []).map(function (t) {
+        return '<tr><td class="font-mono-num">' + site.escapeHtml(t.template_code) + '</td><td class="tabular-nums">v' + site.escapeHtml(t.version) + '</td><td>' + site.escapeHtml(t.channel) + '</td><td>' + site.escapeHtml(t.title) + '</td><td>' + site.escapeHtml(t.body) + '</td></tr>';
+      }).join('') || '<tr><td colspan="5">No templates created yet.</td></tr>';
+    }
+
+    var delBody = document.getElementById('commsDeliveriesBody');
+    if (delBody) {
+      delBody.innerHTML = (state.deliveries || []).slice(0, 60).map(function (d) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">#' + site.escapeHtml(d.id) + '</td>' +
+            '<td>' + site.escapeHtml(d.channel) + '</td>' +
+            '<td>' + site.escapeHtml((d.recipient_name ? d.recipient_name + ' · ' : '') + d.recipient_phone) + '</td>' +
+            '<td>' + site.escapeHtml(d.category) + '</td>' +
+            '<td>' + site.escapeHtml(d.body) + '</td>' +
+            '<td>' + statusTagHtml(d.status) + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(d.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="7">No notification deliveries logged yet.</td></tr>';
+    }
+  }
+
+  function renderGovernance() {
+    var bEl = document.getElementById('govBackupStatusText');
+    if (bEl && state.backupStatus) {
+      bEl.textContent = 'Backup Status: ' + (state.backupStatus.status || 'VERIFIED') + ' · Last Verified: ' + String(state.backupStatus.last_verified_at || '--').slice(0, 19).replace('T', ' ');
+    }
+
+    var suBody = document.getElementById('govStaffUsersBody');
+    if (suBody) {
+      suBody.innerHTML = (state.staffUsers || []).map(function (u) {
+        var nextState = !u.is_active;
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">' + site.escapeHtml(u.staff_code || '--') + '</td>' +
+            '<td><strong>' + site.escapeHtml(u.name) + '</strong></td>' +
+            '<td>' + site.escapeHtml(u.email) + '</td>' +
+            '<td><span class="role-tag role-' + site.escapeHtml(String(u.role).toLowerCase()) + '">' + site.escapeHtml(u.role) + '</span></td>' +
+            '<td class="tabular-nums">' + (Number(u.approval_limit || 0) > 0 ? site.formatUGX(u.approval_limit) : 'Unlimited') + '</td>' +
+            '<td>' + statusTagHtml(u.is_active ? 'ACTIVE' : 'DISABLED') + '</td>' +
+            '<td><button type="button" class="btn btn-outline btn-sm gov-toggle-user-btn" data-id="' + site.escapeHtml(u.id) + '" data-active="' + (nextState ? '1' : '0') + '">' + (u.is_active ? 'Disable' : 'Enable') + '</button></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="7">Staff list restricted to Admin role.</td></tr>';
+
+      suBody.querySelectorAll('.gov-toggle-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), {
+            method: 'PUT',
+            body: JSON.stringify({ is_active: btn.getAttribute('data-active') === '1' })
+          }).then(function () { showToast('Staff account status updated.', false); loadOverview(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+    }
+
+    var srvBody = document.getElementById('govServicesBody');
+    if (srvBody) {
+      srvBody.innerHTML = (state.servicesCatalogue || []).map(function (s) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">' + site.escapeHtml(s.code) + '</td>' +
+            '<td><strong>' + site.escapeHtml(s.name) + '</strong></td>' +
+            '<td>' + site.escapeHtml(s.reporting_category) + '</td>' +
+            '<td>' + (s.has_balance_impact ? 'Finance Execution Only' : 'Zero Balance Impact') + '</td>' +
+            '<td>' + statusTagHtml(s.is_active ? 'ACTIVE' : 'INACTIVE') + '</td>' +
+            '<td><button type="button" class="btn btn-outline btn-sm gov-toggle-srv-btn" data-code="' + site.escapeHtml(s.code) + '" data-active="' + (s.is_active ? '0' : '1') + '">' + (s.is_active ? 'Deactivate' : 'Activate') + '</button></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="6">No service entries.</td></tr>';
+
+      srvBody.querySelectorAll('.gov-toggle-srv-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          apiFetch('/api/staff/services/' + encodeURIComponent(btn.getAttribute('data-code')), {
+            method: 'PUT',
+            body: JSON.stringify({ is_active: btn.getAttribute('data-active') === '1' })
+          }).then(function () { showToast('Service catalogue status updated.', false); loadOverview(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+    }
+
+    var rtBody = document.getElementById('govRoutingBody');
+    if (rtBody) {
+      rtBody.innerHTML = (state.routingRules || []).map(function (r) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num"><strong>' + site.escapeHtml(r.transaction_type) + '</strong></td>' +
+            '<td>' + (r.requires_manager_approval ? 'Required' : 'Bypass') + '</td>' +
+            '<td>' + (r.requires_finance_execution ? 'Required' : 'Bypass') + '</td>' +
+            '<td>' + (r.allow_teller_intake_ref ? 'Allowed' : 'Disabled') + '</td>' +
+            '<td><button type="button" class="btn btn-outline btn-sm gov-toggle-intake-btn" data-type="' + site.escapeHtml(r.transaction_type) + '" data-intake="' + (r.allow_teller_intake_ref ? '0' : '1') + '" data-mgr="' + (r.requires_manager_approval ? '1' : '0') + '" data-fin="' + (r.requires_finance_execution ? '1' : '0') + '">Toggle Intake Ref</button></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="5">No routing rules loaded.</td></tr>';
+
+      rtBody.querySelectorAll('.gov-toggle-intake-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          apiFetch('/api/staff/routing/' + encodeURIComponent(btn.getAttribute('data-type')), {
+            method: 'PUT',
+            body: JSON.stringify({
+              requires_manager_approval: btn.getAttribute('data-mgr') === '1',
+              requires_finance_execution: btn.getAttribute('data-fin') === '1',
+              allow_teller_intake_ref: btn.getAttribute('data-intake') === '1'
+            })
+          }).then(function () { showToast('Routing rule updated.', false); loadOverview(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+    }
+
+    var audBody = document.getElementById('govAuditEventsBody');
+    if (audBody) {
+      audBody.innerHTML = (state.auditEvents || []).slice(0, 80).map(function (ev) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(ev.created_at || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+            '<td>' + site.escapeHtml(ev.actor_email || '--') + '</td>' +
+            '<td>' + site.escapeHtml(ev.actor_role || '--') + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(ev.action_type) + '</td>' +
+            '<td>' + site.escapeHtml((ev.entity_type || '') + ' #' + (ev.entity_id || '')) + '</td>' +
+            '<td>' + site.escapeHtml(ev.summary || '') + '</td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="6">Audit trail visible to Manager and Admin roles.</td></tr>';
+    }
+  }
+
+  window._renderShimogyV2All = function () {
+    renderV2Overview();
+    renderTxInitiate();
+    renderOpenAccount();
+    renderManagerQueue();
+    renderFinanceQueue();
+    renderLedgerAndReceipts();
+    renderAdvisoryPipeline();
+    renderCommsModule();
+    renderGovernance();
+  };
+
+  function bindV2Events() {
+    var txMem = document.getElementById('txMemberSelect');
+    if (txMem) txMem.addEventListener('change', function () { populateTxAccountDropdown(txMem.value); });
+    ['txAccountSelect', 'txServiceSelect', 'txTypeSelect', 'txChannelSelect', 'txAmountInput', 'txBeneficiaryInput'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', updateTxSummaryCard);
+        el.addEventListener('change', updateTxSummaryCard);
+      }
+    });
+    var txForm = document.getElementById('txRequestForm');
+    if (txForm) txForm.addEventListener('submit', function (e) { e.preventDefault(); submitTxRequest(true); });
+    var txDraftBtn = document.getElementById('txSaveDraftBtn');
+    if (txDraftBtn) txDraftBtn.addEventListener('click', function () { submitTxRequest(false); });
+    var txCancelBtn = document.getElementById('txCancelEditBtn');
+    if (txCancelBtn) txCancelBtn.addEventListener('click', function () {
+      txForm.reset();
+      document.getElementById('txEditId').value = '';
+      document.getElementById('txFormTitle').textContent = 'Initiate Transaction Request';
+      txCancelBtn.style.display = 'none';
+      updateTxSummaryCard();
+    });
+
+    var oaDupBtn = document.getElementById('oaDupSearchBtn');
+    if (oaDupBtn) oaDupBtn.addEventListener('click', function () {
+      var q = (document.getElementById('oaDupSearchInput') && document.getElementById('oaDupSearchInput').value.trim()) || '';
+      var box = document.getElementById('oaDupResults');
+      if (q.length < 2) {
+        if (box) { box.style.display = 'block'; box.textContent = 'Enter at least 2 characters to check for duplicates.'; }
+        return;
+      }
+      apiFetch('/api/staff/accounts/duplicate-check?q=' + encodeURIComponent(q))
+        .then(function (res) {
+          var matches = (res && res.matches) || [];
+          if (!box) return;
+          box.style.display = 'block';
+          if (!matches.length) {
+            box.innerHTML = '<strong>Clear:</strong> No existing client profile or account matches "' + site.escapeHtml(q) + '".';
+          } else {
+            box.innerHTML = '<strong>Potential Duplicate Matches (' + matches.length + '):</strong><ul style="margin:6px 0 0 18px;">' +
+              matches.map(function (m) {
+                return '<li>' + site.escapeHtml((m.name || m.full_legal_name || '') + ' · ' + (m.phone || m.primary_phone || '') + (m.national_id ? ' · NIN ' + m.national_id : '') + (m.account_number ? ' · ' + m.account_number : '')) + '</li>';
+              }).join('') + '</ul>';
+          }
+        })
+        .catch(function (err) { showToast(err.message, true); });
+    });
+
+    var oaMemSel = document.getElementById('oaMemberSelect');
+    if (oaMemSel) oaMemSel.addEventListener('change', function () {
+      var m = (state.members || []).find(function (x) { return String(x.id) === String(oaMemSel.value); });
+      if (m) {
+        document.getElementById('oaFullName').value = m.name || '';
+        document.getElementById('oaPhone').value = m.phone || '';
+      }
+    });
+    var oaForm = document.getElementById('openAccountForm');
+    if (oaForm) oaForm.addEventListener('submit', function (e) { e.preventDefault(); submitAccountApp(true); });
+    var oaDraftBtn = document.getElementById('oaSaveDraftBtn');
+    if (oaDraftBtn) oaDraftBtn.addEventListener('click', function () { submitAccountApp(false); });
+    var oaCancelBtn = document.getElementById('oaCancelEditBtn');
+    if (oaCancelBtn) oaCancelBtn.addEventListener('click', function () {
+      oaForm.reset();
+      document.getElementById('oaEditAppId').value = '';
+      oaCancelBtn.style.display = 'none';
+    });
+
+    var mgrApp = document.getElementById('mgrApproveBtn');
+    if (mgrApp) mgrApp.addEventListener('click', function () { submitManagerDecision('approve'); });
+    var mgrRet = document.getElementById('mgrReturnBtn');
+    if (mgrRet) mgrRet.addEventListener('click', function () { submitManagerDecision('return'); });
+    var mgrRej = document.getElementById('mgrRejectBtn');
+    if (mgrRej) mgrRej.addEventListener('click', function () { submitManagerDecision('reject'); });
+    var mgrClose = document.getElementById('mgrClosePanelBtn');
+    if (mgrClose) mgrClose.addEventListener('click', function () { document.getElementById('mgrDecisionPanel').style.display = 'none'; });
+
+    var finPanel = document.getElementById('finExecutePanel');
+    ['finActualChannel', 'finProviderTxId', 'finEvidenceKey', 'finActualAmount', 'finActualBeneficiary'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', function () { if (finPanel && finPanel._activeReq) updateFinanceChecklist(finPanel._activeReq); });
+        el.addEventListener('change', function () { if (finPanel && finPanel._activeReq) updateFinanceChecklist(finPanel._activeReq); });
+      }
+    });
+    var finForm = document.getElementById('finExecuteForm');
+    if (finForm) finForm.addEventListener('submit', function (e) { e.preventDefault(); runFinanceAction('confirm'); });
+    var finStart = document.getElementById('finStartBtn');
+    if (finStart) finStart.addEventListener('click', function () { runFinanceAction('start'); });
+    var finFail = document.getElementById('finFailBtn');
+    if (finFail) finFail.addEventListener('click', function () { runFinanceAction('fail'); });
+    var finCancel = document.getElementById('finCancelPanelBtn');
+    if (finCancel) finCancel.addEventListener('click', function () { finPanel.style.display = 'none'; });
+
+    var recLookupBtn = document.getElementById('receiptLookupBtn');
+    if (recLookupBtn) recLookupBtn.addEventListener('click', function () {
+      var q = (document.getElementById('receiptLookupInput') && document.getElementById('receiptLookupInput').value.trim()) || '';
+      if (!q) return;
+      var match = (state.receipts || []).find(function (r) {
+        return String(r.receipt_number).toLowerCase() === q.toLowerCase() || String(r.member_name || '').toLowerCase().indexOf(q.toLowerCase()) !== -1;
+      });
+      openReceiptModal(match ? match.receipt_number : q);
+    });
+
+    var closeRecBtn = document.getElementById('closeReceiptModalBtn');
+    if (closeRecBtn) closeRecBtn.addEventListener('click', function () { site.closeModal(document.getElementById('receiptModal')); });
+    var printRecBtn = document.getElementById('printReceiptBtn');
+    if (printRecBtn) printRecBtn.addEventListener('click', function () {
+      document.body.classList.add('printing-receipt');
+      window.print();
+      setTimeout(function () { document.body.classList.remove('printing-receipt'); }, 600);
+    });
+    var dlRecBtn = document.getElementById('downloadReceiptJsonBtn');
+    if (dlRecBtn) dlRecBtn.addEventListener('click', function () {
+      if (!activeReceiptPayload || !activeReceiptPayload.receipt) return;
+      var blob = new Blob([JSON.stringify(activeReceiptPayload, null, 2)], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = (activeReceiptPayload.receipt.receipt_number || 'receipt') + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    });
+
+    var revForm = document.getElementById('adminReversalForm');
+    if (revForm) revForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var reqId = Number(document.getElementById('revRequestSelect').value);
+      var reason = document.getElementById('revReasonInput').value.trim();
+      if (!reqId) return;
+      apiFetch('/api/staff/reversals', {
+        method: 'POST',
+        body: JSON.stringify({ request_id: reqId, reason: reason })
+      }).then(function (res) {
+        revForm.reset();
+        showToast('Reversal ' + ((res.reversal && res.reversal.reversal_code) || '') + ' posted.', false);
+        loadOverview();
+      }).catch(function (err) { showToast(err.message, true); });
+    });
+
+    var enqFilter = document.getElementById('enqFilterType');
+    if (enqFilter) enqFilter.addEventListener('change', renderAdvisoryPipeline);
+    var enqCancel = document.getElementById('enqCancelBtn');
+    if (enqCancel) enqCancel.addEventListener('click', function () { document.getElementById('enqUpdatePanel').style.display = 'none'; });
+    var enqForm = document.getElementById('enqUpdateForm');
+    if (enqForm) enqForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var id = document.getElementById('enqEditId').value;
+      var assigned = document.getElementById('enqEditAssigned').value;
+      var feeReq = document.getElementById('enqEditFeeReqId').value;
+      apiFetch('/api/staff/enquiries/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: document.getElementById('enqEditStatus').value,
+          assigned_staff_id: assigned ? Number(assigned) : null,
+          fee_request_id: feeReq ? Number(feeReq) : null,
+          notes: document.getElementById('enqEditNotes').value.trim()
+        })
+      }).then(function () {
+        document.getElementById('enqUpdatePanel').style.display = 'none';
+        showToast('Enquiry pipeline updated (Balance impact: UGX 0).', false);
+        loadOverview();
+      }).catch(function (err) { showToast(err.message, true); });
+    });
+
+    var csForm = document.getElementById('commsSingleForm');
+    if (csForm) csForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      apiFetch('/api/staff/comms/send-single', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient_phone: document.getElementById('csPhone').value.trim(),
+          recipient_name: document.getElementById('csName').value.trim(),
+          category: document.getElementById('csCategory').value,
+          channel: document.getElementById('csChannel').value,
+          body: document.getElementById('csBody').value.trim()
+        })
+      }).then(function (res) {
+        csForm.reset();
+        showToast('Message dispatched (' + ((res.delivery && res.delivery.status) || 'SENT') + ').', false);
+        loadOverview();
+      }).catch(function (err) { showToast(err.message, true); });
+    });
+
+    var ccForm = document.getElementById('commsConsentForm');
+    if (ccForm) ccForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      apiFetch('/api/staff/comms/consent', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: document.getElementById('ccPhone').value.trim(),
+          member_name: document.getElementById('ccName').value.trim(),
+          preferred_channel: document.getElementById('ccChannel').value,
+          sms_opt_in: document.getElementById('ccSmsOpt').checked,
+          whatsapp_opt_in: document.getElementById('ccWaOpt').checked,
+          promotional_opt_in: document.getElementById('ccPromoOpt').checked,
+          opted_out: document.getElementById('ccOptOut').checked
+        })
+      }).then(function () { showToast('Client communication preferences saved.', false); loadOverview(); })
+        .catch(function (err) { showToast(err.message, true); });
+    });
+
+    var sendCampaignReq = function (action) {
+      return apiFetch('/api/staff/comms/campaigns', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: action,
+          title: document.getElementById('campTitle').value.trim(),
+          category: document.getElementById('campCategory').value,
+          channel: document.getElementById('campChannel').value,
+          body: document.getElementById('campBody').value.trim(),
+          segment_filter: { product: document.getElementById('campFilterProduct').value.trim(), channel: document.getElementById('campChannel').value }
+        })
+      });
+    };
+    var campPrevBtn = document.getElementById('campPreviewBtn');
+    if (campPrevBtn) campPrevBtn.addEventListener('click', function () {
+      sendCampaignReq('preview').then(function (res) {
+        var box = document.getElementById('campPreviewBox');
+        if (box) {
+          box.style.display = 'block';
+          box.textContent = 'Audience Preview: ' + Number(res.eligibleCount || 0) + ' eligible recipients (opted-out excluded automatically).';
+        }
+      }).catch(function (err) { showToast(err.message, true); });
+    });
+    var campForm = document.getElementById('commsCampaignForm');
+    if (campForm) campForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      sendCampaignReq('create').then(function () {
+        campForm.reset();
+        var box = document.getElementById('campPreviewBox');
+        if (box) box.style.display = 'none';
+        showToast('Draft campaign saved.', false);
+        loadOverview();
+      }).catch(function (err) { showToast(err.message, true); });
+    });
+
+    var tplForm = document.getElementById('commsTemplateForm');
+    if (tplForm) tplForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      apiFetch('/api/staff/comms/templates', {
+        method: 'POST',
+        body: JSON.stringify({
+          template_code: document.getElementById('tplCode').value.trim(),
+          title: document.getElementById('tplTitle').value.trim(),
+          channel: document.getElementById('tplChannel').value,
+          category: document.getElementById('tplCategory').value.trim(),
+          body: document.getElementById('tplBody').value.trim()
+        })
+      }).then(function () { tplForm.reset(); showToast('Template version saved.', false); loadOverview(); })
+        .catch(function (err) { showToast(err.message, true); });
+    });
+
+    var suForm = document.getElementById('staffUserCreateForm');
+    if (suForm) suForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      apiFetch('/api/staff/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('suName').value.trim(),
+          email: document.getElementById('suEmail').value.trim(),
+          role: document.getElementById('suRole').value,
+          password: document.getElementById('suPassword').value,
+          approval_limit: Number(document.getElementById('suApprovalLimit').value || 0)
+        })
+      }).then(function () { suForm.reset(); showToast('Staff user created.', false); loadOverview(); })
+        .catch(function (err) { showToast(err.message, true); });
+    });
+
+    var verifyBkpBtn = document.getElementById('verifyBackupBtn');
+    if (verifyBkpBtn) verifyBkpBtn.addEventListener('click', function () {
+      apiFetch('/api/staff/backups/verify', { method: 'POST', body: JSON.stringify({}) })
+        .then(function () { showToast('System backup integrity verified and logged.', false); loadOverview(); })
+        .catch(function (err) { showToast(err.message, true); });
+    });
+
+    var dlExpBtn = document.getElementById('downloadReportExportBtn');
+    if (dlExpBtn) dlExpBtn.addEventListener('click', function () {
+      var type = document.getElementById('expTypeSelect').value;
+      var format = document.getElementById('expFormatSelect').value;
+      var token = getToken();
+      if (!token) { showToast('Please sign in again to export reports.', true); return; }
+      dlExpBtn.disabled = true;
+      site.apiFetch('/api/staff/reports/export?type=' + encodeURIComponent(type) + '&format=' + encodeURIComponent(format), {
+        headers: { Authorization: 'Bearer ' + token }
+      })
+        .then(function (r) {
+          if (!r.ok) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+              throw new Error(d.error || 'Export denied (' + r.status + ').');
+            });
+          }
+          return r.blob();
+        })
+        .then(function (blob) {
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = 'shimogy_' + type + '_' + new Date().toISOString().slice(0, 10) + '.' + format;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          showToast('Report ' + type + '.' + format + ' downloaded.', false);
+        })
+        .catch(function (err) { showToast(err.message, true); })
+        .finally(function () { dlExpBtn.disabled = false; });
+    });
+  }
+
+  bindV2Events();
 
   // Set default date for update form
   var dateEl = document.getElementById('updDate');

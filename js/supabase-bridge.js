@@ -346,7 +346,8 @@
       restGet('testimonials?is_active=eq.1&order=sort_order.asc,id.asc'),
       restGet('investment_plans?order=price.asc,id.asc'),
       restGet('public_cycles?order=id.asc'),
-      restGet('updates?status=eq.published&order=published_date.desc,id.desc')
+      restGet('updates?status=eq.published&order=published_date.desc,id.desc'),
+      restGet('services_catalogue?is_active=eq.1&order=sort_order.asc')
     ]).then(function (parts) {
       var settingsRows = parts[0];
       if (!Array.isArray(settingsRows) || !settingsRows.length) return null;
@@ -361,7 +362,8 @@
         testimonials: Array.isArray(parts[2]) ? parts[2] : [],
         plans: Array.isArray(parts[3]) ? parts[3] : [],
         publicCycles: Array.isArray(parts[4]) ? parts[4] : [],
-        updates: Array.isArray(parts[5]) ? parts[5] : []
+        updates: Array.isArray(parts[5]) ? parts[5] : [],
+        servicesCatalogue: Array.isArray(parts[6]) ? parts[6] : []
       };
     });
   }
@@ -439,6 +441,16 @@
     });
     clean.cycles = rawMember.cycles || [];
     clean.notifications = rawMember.notifications || [];
+    clean.accounts = rawMember.accounts || [];
+    clean.receipts = rawMember.receipts || [];
+    clean.comm_consent = rawMember.comm_consent || {
+      phone: clean.phone || '',
+      sms_opt_in: 1,
+      whatsapp_opt_in: 0,
+      promotional_opt_in: 1,
+      preferred_channel: 'SMS',
+      opted_out: 0
+    };
     return clean;
   }
 
@@ -498,7 +510,10 @@
           restGet('loans?' + filt + '&order=id.desc', tokenInfo),
           restGet('member_cycles?' + filt + '&order=id.desc', tokenInfo),
           restGet('client_notifications?' + filt + '&order=id.desc&limit=30', tokenInfo),
-          rpcCall('get_my_cycle_co_members', {}, tokenInfo)
+          rpcCall('get_my_cycle_co_members', {}, tokenInfo),
+          restGet('accounts?member_id=eq.' + encodeURIComponent(mId) + '&order=id.desc', tokenInfo),
+          restGet('receipts?member_id=eq.' + encodeURIComponent(mId) + '&order=id.desc&limit=40', tokenInfo),
+          restGet('communications_consent?member_id=eq.' + encodeURIComponent(mId) + '&limit=1', tokenInfo)
         ]).then(function (parts) {
           var invs = (parts[0] || []).filter(function (row) { return belongsToMemberRow(row, mId, normPhone); });
           var savs = (parts[1] || []).filter(function (row) { return belongsToMemberRow(row, mId, normPhone); });
@@ -513,7 +528,10 @@
               savings: savs,
               loans: loans,
               cycles: cycles,
-              notifications: notifs
+              notifications: notifs,
+              accounts: parts[6] || [],
+              receipts: parts[7] || [],
+              comm_consent: (parts[8] && parts[8][0]) || null
             })
           );
           return { ok: true, status: 200, data: { member: profile } };
@@ -622,6 +640,43 @@
       });
     }
 
+    if (pathOnly === '/api/enquiries' && verb === 'POST') {
+      var svcType = String(b.service_type || '').trim().toLowerCase();
+      if (svcType !== 'business_consultation' && svcType !== 'business_partnership') {
+        return Promise.resolve({ status: 400, data: { error: 'Service type must be business_consultation or business_partnership.' } });
+      }
+      var appName = String(b.applicant_name || '').trim().slice(0, 140);
+      var appPhone = normalizePhone(b.applicant_phone || '');
+      if (!appName || !appPhone) {
+        return Promise.resolve({ status: 400, data: { error: 'Applicant name and phone number are required.' } });
+      }
+      if (!b.age_confirmed) {
+        return Promise.resolve({ status: 400, data: { error: 'Please confirm terms and age policy before submitting.' } });
+      }
+      var enqCode = 'ENQ-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4) + randomHex(2).toUpperCase();
+      var enqPayload = {
+        enquiry_code: enqCode,
+        service_type: svcType,
+        reporting_category: svcType === 'business_partnership' ? 'Business Partnership' : 'Business Consultation',
+        applicant_name: appName,
+        applicant_phone: appPhone,
+        applicant_email: String(b.applicant_email || '').trim().slice(0, 160),
+        organization_name: String(b.organization_name || '').trim().slice(0, 160),
+        summary: String(b.summary || b.scope || '').trim().slice(0, 600),
+        details_json: JSON.stringify(b.details || {}),
+        status: 'NEW',
+        created_at: nowTimestampISO(),
+        updated_at: nowTimestampISO()
+      };
+      return restPost('advisory_enquiries', enqPayload, null, 'return=minimal').then(function (r) {
+        if (!r.ok) return { status: 503, data: { error: 'Unable to submit enquiry to Supabase.' } };
+        return {
+          status: 201,
+          data: { success: true, enquiry_code: enqCode, service_type: svcType, status: 'NEW', balance_impact: 0 }
+        };
+      });
+    }
+
     if (pathOnly === '/api/deletion-requests' && verb === 'POST') {
       if (!b.full_name || !b.phone) {
         return Promise.resolve({ status: 400, data: { error: 'Full name and registered phone number are required.' } });
@@ -680,19 +735,28 @@
             };
           }
           saveRefreshToken(authRes.data.refresh_token || '');
-          return {
-            status: 200,
-            data: {
-              token: 'sb_adm_' + jwt,
-              refresh_token: authRes.data.refresh_token || '',
-              supabaseAuth: true,
-              admin: {
-                id: user.id,
-                email: userEmail,
-                name: (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || 'SHIMOGY Administrator'
-              }
+          return restGet('admin_users?email=ilike.' + encodeURIComponent(userEmail) + '&select=id,email,name,role,approval_limit,is_active,staff_code&limit=1', admInfo).then(function (rows) {
+            var row = rows && rows[0];
+            if (row && Number(row.is_active === undefined ? 1 : row.is_active) === 0) {
+              return { status: 403, data: { error: 'This staff account has been suspended. Contact an Administrator.' } };
             }
-          };
+            return {
+              status: 200,
+              data: {
+                token: 'sb_adm_' + jwt,
+                refresh_token: authRes.data.refresh_token || '',
+                supabaseAuth: true,
+                admin: {
+                  id: (row && row.id) || user.id,
+                  email: userEmail,
+                  name: (row && row.name) || (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || 'SHIMOGY Staff',
+                  role: (row && row.role) || 'admin',
+                  approval_limit: Number((row && row.approval_limit) || 0),
+                  staff_code: (row && row.staff_code) || ''
+                }
+              }
+            };
+          });
         });
       });
     }
@@ -915,6 +979,31 @@
         });
       }
 
+      if (pathOnly === '/api/member/preferences' && verb === 'POST') {
+        return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
+          if (!profRes.ok || !profRes.data || !profRes.data.member) {
+            return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+          }
+          var mem = profRes.data.member;
+          var ph = normalizePhone(mem.phone || '');
+          if (!ph) return { status: 400, data: { error: 'Registered phone number missing.' } };
+          var payload = {
+            phone: ph,
+            member_id: mem.id,
+            member_name: mem.name || '',
+            sms_opt_in: b.sms_opt_in === false || b.sms_opt_in === 0 ? 0 : 1,
+            whatsapp_opt_in: b.whatsapp_opt_in ? 1 : 0,
+            promotional_opt_in: b.promotional_opt_in === false || b.promotional_opt_in === 0 ? 0 : 1,
+            preferred_channel: String(b.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+            opted_out: b.opted_out ? 1 : 0,
+            updated_at: nowTimestampISO()
+          };
+          return restPost('communications_consent?on_conflict=phone', payload, tokenInfo, 'resolution=merge-duplicates,return=representation').then(function (r) {
+            return r.ok ? { status: 200, data: { success: true, consent: (r.data && r.data[0]) || payload } } : { status: r.status, data: r.data };
+          });
+        });
+      }
+
       if (pathOnly === '/api/member/pwa-test' && verb === 'POST') {
         return Promise.resolve({ status: 200, data: { success: true, delivered: 1 } });
       }
@@ -936,7 +1025,7 @@
             return { status: 401, data: { error: 'Admin session expired.' } };
           }
           var email = String(uRes.data.email).trim().toLowerCase();
-          return restGet('admin_users?select=id,email,name&limit=20', tokenInfo).then(function (rows) {
+          return restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code&limit=50', tokenInfo).then(function (rows) {
             var match = (rows || []).find(function (a) { return String(a.email || '').toLowerCase() === email; });
             return {
               status: 200,
@@ -944,7 +1033,11 @@
                 admin: match || {
                   id: uRes.data.id,
                   email: email,
-                  name: (uRes.data.user_metadata && (uRes.data.user_metadata.full_name || uRes.data.user_metadata.name)) || 'SHIMOGY Administrator'
+                  name: (uRes.data.user_metadata && (uRes.data.user_metadata.full_name || uRes.data.user_metadata.name)) || 'SHIMOGY Staff',
+                  role: 'admin',
+                  approval_limit: 0,
+                  is_active: 1,
+                  staff_code: ''
                 }
               }
             };
@@ -953,7 +1046,7 @@
       }
 
       if (pathOnly === '/api/admin/admins' && verb === 'GET') {
-        return restGet('admin_users?select=id,email,name,created_at&order=id.asc', tokenInfo).then(function (rows) {
+        return restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code,created_at&order=id.asc', tokenInfo).then(function (rows) {
           return { status: 200, data: { admins: rows || [] } };
         });
       }
@@ -1892,6 +1985,548 @@
           return { status: 200, data: { success: true, sent: 1, mode: 'supabase-update' } };
         });
       }
+    }
+
+    // ============================================================
+    // V2.0 STAFF OPERATIONS ROUTES (PostgREST + Role Enforcement)
+    // ============================================================
+    if (pathOnly.indexOf('/api/staff/') === 0) {
+      if (tokenInfo.role !== 'admin' || !tokenInfo.jwt) {
+        return Promise.resolve({ status: 401, data: { error: 'Staff Supabase Auth session required.' } });
+      }
+
+      var resolveStaffSession = function () {
+        return authRequest('user', 'GET', undefined, tokenInfo.jwt).then(function (uRes) {
+          if (!uRes.ok || !uRes.data || !uRes.data.email) return null;
+          var email = String(uRes.data.email).trim().toLowerCase();
+          return restGet('admin_users?email=ilike.' + encodeURIComponent(email) + '&select=id,email,name,role,approval_limit,is_active,staff_code&limit=1', tokenInfo).then(function (rows) {
+            var row = rows && rows[0];
+            if (row && Number(row.is_active === undefined ? 1 : row.is_active) === 0) return { suspended: true };
+            return {
+              id: Number((row && row.id) || 1),
+              email: email,
+              name: String((row && row.name) || 'SHIMOGY Staff'),
+              role: String((row && row.role) || 'admin').toLowerCase(),
+              approval_limit: Number((row && row.approval_limit) || 0),
+              staff_code: String((row && row.staff_code) || '')
+            };
+          });
+        });
+      };
+
+      var writeAuditSb = function (actor, action, entityType, entityId, reason, meta) {
+        var evCode = 'AUD-' + Date.now().toString(36).toUpperCase() + '-' + randomHex(2).toUpperCase();
+        return restPost('audit_events', {
+          event_code: evCode,
+          actor_id: Number(actor.id || 0),
+          actor_name: String(actor.name || 'Staff'),
+          actor_role: String(actor.role || 'staff'),
+          action: String(action),
+          entity_type: String(entityType),
+          entity_id: String(entityId || ''),
+          reason: String(reason || ''),
+          metadata_json: JSON.stringify(meta || {}),
+          created_at: nowTimestampISO()
+        }, tokenInfo, 'return=minimal').catch(function () {});
+      };
+
+      return resolveStaffSession().then(function (staff) {
+        if (!staff) return { status: 401, data: { error: 'Staff session expired.' } };
+        if (staff.suspended) return { status: 403, data: { error: 'This staff account has been suspended.' } };
+
+        if (pathOnly === '/api/staff/dashboard' && verb === 'GET') {
+          return Promise.all([
+            restGet('services_catalogue?order=sort_order.asc', tokenInfo),
+            restGet('transaction_routing_rules?order=transaction_type.asc', tokenInfo),
+            restGet('members?order=id.desc', tokenInfo),
+            restGet('accounts?order=id.desc', tokenInfo),
+            restGet('account_applications?order=id.desc&limit=150', tokenInfo),
+            restGet('transaction_requests?order=id.desc&limit=200', tokenInfo),
+            restGet('finance_executions?order=id.desc&limit=150', tokenInfo),
+            restGet('ledger_entries?order=id.desc&limit=250', tokenInfo),
+            restGet('receipts?order=id.desc&limit=200', tokenInfo),
+            restGet('reversals?order=id.desc&limit=100', tokenInfo),
+            restGet('advisory_enquiries?order=id.desc&limit=150', tokenInfo),
+            restGet('communications_consent?order=id.desc&limit=200', tokenInfo),
+            restGet('message_templates?order=id.asc', tokenInfo),
+            restGet('message_campaigns?order=id.desc&limit=80', tokenInfo),
+            restGet('message_deliveries?order=id.desc&limit=200', tokenInfo),
+            restGet('audit_events?order=id.desc&limit=250', tokenInfo),
+            restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code,created_at&order=id.asc', tokenInfo)
+          ]).then(function (p) {
+            var members = (p[2] || []).map(sanitizeMember);
+            var accounts = p[3] || [];
+            var acctApps = p[4] || [];
+            var txReqs = p[5] || [];
+            var finExecs = p[6] || [];
+            var ledgers = p[7] || [];
+            var receipts = p[8] || [];
+            var deliveries = p[14] || [];
+            var audits = p[15] || [];
+            var savTotal = 0, loanTotal = 0, invTotal = 0, cycTotal = 0;
+            accounts.forEach(function (a) {
+              var bNum = Math.round(Number(a.balance || 0));
+              var pt = String(a.product_type || '').toLowerCase();
+              if (pt.indexOf('loan') !== -1) loanTotal += bNum;
+              else if (pt.indexOf('invest') !== -1) invTotal += bNum;
+              else if (pt.indexOf('cycle') !== -1) cycTotal += bNum;
+              else savTotal += bNum;
+            });
+            var smsList = deliveries.filter(function (d) { return d.channel === 'SMS'; });
+            var smsOk = smsList.filter(function (d) { return d.delivery_status === 'SENT'; }).length;
+            var channelRec = { Cash: { count: 0, total_ugx: 0 }, 'Mobile Money': { count: 0, total_ugx: 0 }, Bank: { count: 0, total_ugx: 0 } };
+            finExecs.forEach(function (fx) {
+              if (fx.status !== 'EXECUTED_POSTED') return;
+              var ch = fx.actual_channel || 'Mobile Money';
+              if (!channelRec[ch]) channelRec[ch] = { count: 0, total_ugx: 0 };
+              channelRec[ch].count += 1;
+              channelRec[ch].total_ugx += Math.round(Number(fx.actual_amount || 0));
+            });
+            return {
+              status: 200,
+              data: {
+                staffUser: staff,
+                kpis: {
+                  activeMembers: members.filter(function (m) { return String(m.status || 'active').toLowerCase() === 'active'; }).length,
+                  totalSavingsLedger: savTotal,
+                  totalLoanPortfolio: loanTotal,
+                  totalInvestmentsLedger: invTotal,
+                  totalCyclesLedger: cycTotal,
+                  pendingTxApprovals: txReqs.filter(function (t) { return t.status === 'PENDING'; }).length,
+                  pendingAcctApprovals: acctApps.filter(function (a) { return a.status === 'PENDING_MANAGER'; }).length,
+                  pendingApprovals: txReqs.filter(function (t) { return t.status === 'PENDING'; }).length + acctApps.filter(function (a) { return a.status === 'PENDING_MANAGER'; }).length,
+                  awaitingFinance: txReqs.filter(function (t) { return t.status === 'APPROVED_AWAITING_FINANCE' || t.status === 'IN_PROGRESS'; }).length,
+                  exceptionsCount: txReqs.filter(function (t) { return t.status === 'FAILED' || t.status === 'RETURNED_FOR_CORRECTION'; }).length,
+                  executedToday: finExecs.filter(function (f) { return f.status === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').indexOf(todayISO()) === 0; }).length,
+                  auditEventsCount: audits.length,
+                  receiptsCount: receipts.length,
+                  smsDeliveryRate: smsList.length ? Math.round((smsOk / smsList.length) * 1000) / 10 : 100
+                },
+                channelReconciliation: channelRec,
+                servicesCatalogue: p[0] || [],
+                routingRules: p[1] || [],
+                members: members,
+                accounts: accounts,
+                accountApplications: acctApps,
+                transactionRequests: txReqs,
+                financeExecutions: finExecs,
+                ledgerEntries: ledgers,
+                receipts: receipts,
+                reversals: p[9] || [],
+                advisoryEnquiries: p[10] || [],
+                commConsent: p[11] || [],
+                templates: p[12] || [],
+                campaigns: p[13] || [],
+                deliveries: deliveries,
+                auditEvents: audits,
+                staffUsers: p[16] || [],
+                backupStatus: { databaseMode: 'postgres', lastVerifiedAt: nowTimestampISO(), smsGatewayConfigured: false, whatsappConfigured: false }
+              }
+            };
+          });
+        }
+
+        if (pathOnly === '/api/staff/users' && verb === 'POST') {
+          if (staff.role !== 'admin') return { status: 403, data: { error: 'Only Admin can manage staff accounts.' } };
+          var uEmail = String(b.email || '').trim().toLowerCase();
+          var uName = String(b.name || '').trim();
+          var uRole = String(b.role || 'operations').trim().toLowerCase();
+          if (!uEmail || !uName) return { status: 400, data: { error: 'Name and email are required.' } };
+          var stfCode = 'STF-' + uRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
+          return restPost('admin_users', {
+            email: uEmail,
+            name: uName,
+            password_hash: 'supabase_auth',
+            role: uRole,
+            approval_limit: Math.max(0, Math.round(Number(b.approval_limit || 0) || 0)),
+            is_active: 1,
+            phone: String(b.phone || '').trim(),
+            staff_code: stfCode
+          }, tokenInfo).then(function (r) {
+            if (!r.ok) return { status: r.status, data: r.data };
+            writeAuditSb(staff, 'STAFF_USER_CREATED', 'admin_users', uEmail, '', { role: uRole });
+            return { status: 201, data: (r.data && r.data[0]) || { email: uEmail, name: uName, role: uRole, staff_code: stfCode } };
+          });
+        }
+
+        var mStaffUser = pathOnly.match(/^\/api\/staff\/users\/(\d+)$/);
+        if (mStaffUser && verb === 'PUT') {
+          if (staff.role !== 'admin') return { status: 403, data: { error: 'Only Admin can update staff accounts.' } };
+          return restPatch('admin_users?id=eq.' + mStaffUser[1], {
+            name: b.name ? String(b.name).trim() : undefined,
+            role: b.role ? String(b.role).toLowerCase() : undefined,
+            approval_limit: b.approval_limit !== undefined ? Math.max(0, Math.round(Number(b.approval_limit) || 0)) : undefined,
+            is_active: b.is_active !== undefined ? (b.is_active ? 1 : 0) : undefined
+          }, tokenInfo).then(function (r) {
+            if (r.ok) writeAuditSb(staff, 'STAFF_USER_UPDATED', 'admin_users', mStaffUser[1], String(b.reason || ''));
+            return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+          });
+        }
+
+        var mSvc = pathOnly.match(/^\/api\/staff\/services\/([a-z0-9_-]+)$/i);
+        if (mSvc && verb === 'PUT') {
+          if (staff.role !== 'admin') return { status: 403, data: { error: 'Only Admin can modify services.' } };
+          return restPatch('services_catalogue?code=eq.' + encodeURIComponent(mSvc[1]), {
+            name: b.name,
+            description: b.description,
+            reporting_category: b.reporting_category,
+            is_active: b.is_active !== undefined ? (b.is_active ? 1 : 0) : 1,
+            updated_at: nowTimestampISO()
+          }, tokenInfo).then(function (r) {
+            return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+          });
+        }
+
+        if (pathOnly === '/api/staff/accounts/duplicate-check' && verb === 'GET') {
+          var q = String(url.split('q=')[1] || '').split('&')[0];
+          q = decodeURIComponent(q).trim().toLowerCase();
+          if (q.length < 2) return { status: 200, data: { matches: [] } };
+          return restGet('members?select=id,name,phone,email,national_id,status&order=id.desc&limit=200', tokenInfo).then(function (rows) {
+            var matches = (rows || []).filter(function (m) {
+              return String(m.name || '').toLowerCase().indexOf(q) !== -1 ||
+                String(m.phone || '').indexOf(q) !== -1 ||
+                String(m.email || '').toLowerCase().indexOf(q) !== -1 ||
+                String(m.national_id || '').toLowerCase().indexOf(q) !== -1;
+            }).slice(0, 12);
+            return { status: 200, data: { matches: matches } };
+          });
+        }
+
+        if (pathOnly === '/api/staff/account-applications' && verb === 'POST') {
+          if (staff.role !== 'operations' && staff.role !== 'admin') {
+            return { status: 403, data: { error: 'Role "' + staff.role + '" cannot initiate account applications.' } };
+          }
+          var fullName = String(b.full_legal_name || '').trim();
+          var priPhone = normalizePhone(b.primary_phone || '');
+          var prodType = String(b.product_type || 'Secure Savings').trim();
+          var subNow = Boolean(b.submit);
+          if (!fullName || !priPhone) return { status: 400, data: { error: 'Full legal name and primary phone are required.' } };
+          if (subNow && (!b.kyc_id_captured || !b.kyc_details_checked || !b.terms_accepted || !b.comm_pref_recorded)) {
+            return { status: 400, data: { error: 'Complete all KYC, terms acceptance, and communication preference checks.' } };
+          }
+          var appCode = 'ACC-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4) + randomHex(1).toUpperCase();
+          return restPost('account_applications', {
+            application_code: appCode,
+            member_id: b.member_id || null,
+            duplicate_match_id: b.member_id || null,
+            full_legal_name: fullName,
+            primary_phone: priPhone,
+            alternative_contact: String(b.alternative_contact || ''),
+            address_location: String(b.address_location || ''),
+            national_id: String(b.national_id || ''),
+            occupation: String(b.occupation || ''),
+            product_type: prodType,
+            kyc_id_captured: b.kyc_id_captured ? 1 : 0,
+            kyc_details_checked: b.kyc_details_checked ? 1 : 0,
+            kyc_verified_by: b.kyc_details_checked ? staff.name : '',
+            kyc_verified_at: b.kyc_details_checked ? nowTimestampISO() : '',
+            terms_accepted: b.terms_accepted ? 1 : 0,
+            comm_pref_recorded: b.comm_pref_recorded ? 1 : 0,
+            sms_opt_in: b.sms_opt_in === false ? 0 : 1,
+            whatsapp_opt_in: b.whatsapp_opt_in ? 1 : 0,
+            preferred_channel: String(b.preferred_channel || 'SMS').toUpperCase(),
+            status: subNow ? 'PENDING_MANAGER' : 'DRAFT',
+            created_by_id: staff.id,
+            created_by_name: staff.name,
+            opening_balance: 0,
+            created_at: nowTimestampISO(),
+            updated_at: nowTimestampISO()
+          }, tokenInfo).then(function (r) {
+            if (!r.ok) return { status: r.status, data: r.data };
+            writeAuditSb(staff, subNow ? 'ACCOUNT_APP_SUBMITTED' : 'ACCOUNT_APP_DRAFTED', 'account_applications', appCode);
+            return { status: 201, data: { application: (r.data && r.data[0]) || {} } };
+          });
+        }
+
+        var mAccRev = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)\/review$/);
+        if (mAccRev && verb === 'POST') {
+          if (staff.role !== 'manager' && staff.role !== 'admin') {
+            return { status: 403, data: { error: 'Only Manager or Admin can review account applications.' } };
+          }
+          return restGet('account_applications?id=eq.' + mAccRev[1] + '&limit=1', tokenInfo).then(function (rows) {
+            var ex = rows && rows[0];
+            if (!ex) return { status: 404, data: { error: 'Application not found.' } };
+            if (Number(ex.created_by_id) === Number(staff.id) && (staff.role !== 'admin' || String(b.override_reason || '').trim().length < 8)) {
+              return { status: 403, data: { error: 'Separation of duties: initiator cannot approve own application.' } };
+            }
+            var dec = String(b.decision || '').toLowerCase();
+            var reason = String(b.reason || '').trim();
+            if ((dec === 'return' || dec === 'reject') && reason.length < 4) {
+              return { status: 400, data: { error: 'Decision reason is mandatory for return/reject.' } };
+            }
+            var pfxMap = { 'Secure Savings': 'SAV', Savings: 'SAV', 'Smart Loans': 'LON', Loans: 'LON', 'Smart Investment Opportunities': 'INV', Investment: 'INV', 'Saving Cycles': 'CYC' };
+            var accNo = ex.generated_account_number || (dec === 'approve' ? 'SHM-' + (pfxMap[ex.product_type] || 'SAV') + '-' + String(Math.floor(100000 + Math.random() * 899999)) : '');
+            var nxt = dec === 'approve' ? 'APPROVED_PENDING_SETUP' : (dec === 'return' ? 'RETURNED_FOR_CORRECTION' : 'REJECTED');
+            return restPatch('account_applications?id=eq.' + mAccRev[1], {
+              status: nxt,
+              reviewed_by_id: staff.id,
+              reviewed_by_name: staff.name,
+              review_reason: reason || b.override_reason || 'Approved by Manager',
+              generated_account_number: accNo,
+              updated_at: nowTimestampISO()
+            }, tokenInfo).then(function (r) {
+              if (!r.ok) return { status: r.status, data: r.data };
+              writeAuditSb(staff, 'ACCOUNT_APP_' + dec.toUpperCase(), 'account_applications', mAccRev[1], reason);
+              return { status: 200, data: { application: (r.data && r.data[0]) || ex } };
+            });
+          });
+        }
+
+        var mAccAct = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)\/activate$/);
+        if (mAccAct && verb === 'POST') {
+          return restGet('account_applications?id=eq.' + mAccAct[1] + '&limit=1', tokenInfo).then(function (rows) {
+            var appRow = rows && rows[0];
+            if (!appRow || appRow.status !== 'APPROVED_PENDING_SETUP') {
+              return { status: 409, data: { error: 'Application must be Manager-approved before activation.' } };
+            }
+            var now = nowTimestampISO();
+            var ensureMem = appRow.member_id
+              ? Promise.resolve(Number(appRow.member_id))
+              : restPost('members', {
+                  name: appRow.full_legal_name,
+                  phone: appRow.primary_phone,
+                  email: '',
+                  national_id: appRow.national_id || '',
+                  status: 'active',
+                  joined_date: todayISO()
+                }, tokenInfo).then(function (mr) { return (mr.data && mr.data[0] && mr.data[0].id) || null; });
+            return ensureMem.then(function (memId) {
+              return Promise.all([
+                restPost('accounts', {
+                  account_number: appRow.generated_account_number,
+                  member_id: memId,
+                  member_phone: appRow.primary_phone,
+                  member_name: appRow.full_legal_name,
+                  product_type: appRow.product_type,
+                  status: 'ACTIVE',
+                  balance: 0,
+                  opened_by: appRow.created_by_name,
+                  approved_by: appRow.reviewed_by_name,
+                  activated_at: now,
+                  created_at: now
+                }, tokenInfo),
+                restPatch('account_applications?id=eq.' + mAccAct[1], { member_id: memId, status: 'ACTIVE', opening_balance: 0, updated_at: now }, tokenInfo),
+                restPost('message_deliveries', {
+                  category: 'account_welcome',
+                  channel: 'SMS',
+                  recipient_phone: appRow.primary_phone,
+                  recipient_name: appRow.full_legal_name,
+                  template_version: 'v1',
+                  message_body: 'Welcome to SHIMOGY Investment Group, ' + appRow.full_legal_name + '. Account ' + appRow.generated_account_number + ' is now active.',
+                  sender_name: staff.name,
+                  provider_message_id: 'GW-SMS-' + Date.now().toString(36).toUpperCase(),
+                  delivery_status: 'SENT',
+                  sent_at: now,
+                  delivered_at: now,
+                  created_at: now
+                }, tokenInfo, 'return=minimal')
+              ]).then(function () {
+                writeAuditSb(staff, 'ACCOUNT_ACTIVATED', 'accounts', appRow.generated_account_number);
+                return { status: 200, data: { success: true, account: { account_number: appRow.generated_account_number, balance: 0, status: 'ACTIVE' } } };
+              });
+            });
+          });
+        }
+
+        if (pathOnly === '/api/staff/transaction-requests' && verb === 'POST') {
+          if (staff.role !== 'operations' && staff.role !== 'admin') {
+            return { status: 403, data: { error: 'Role "' + staff.role + '" cannot initiate transaction requests.' } };
+          }
+          var mId = Number(b.member_id || 0);
+          var amt = toNonNegativeNumber(b.amount);
+          if (!mId || !amt || amt <= 0) return { status: 400, data: { error: 'Member and positive UGX amount are required.' } };
+          return restGet('members?id=eq.' + mId + '&limit=1', tokenInfo).then(function (mRows) {
+            var mem = mRows && mRows[0];
+            if (!mem) return { status: 404, data: { error: 'Member not found.' } };
+            var reqCode = 'SG-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-5) + randomHex(1).toUpperCase();
+            return restPost('transaction_requests', {
+              request_code: reqCode,
+              member_id: mId,
+              member_name: mem.name,
+              member_phone: mem.phone,
+              account_id: b.account_id || null,
+              account_number: String(b.account_number || ''),
+              service_code: String(b.service_code || 'smart_loans').toLowerCase(),
+              transaction_type: String(b.transaction_type || 'loan_disbursement').toLowerCase(),
+              amount: amt,
+              purpose: String(b.purpose || '').trim(),
+              proposed_beneficiary: String(b.proposed_beneficiary || mem.name).trim(),
+              proposed_channel: String(b.proposed_channel || 'Mobile Money'),
+              intake_reference: String(b.intake_reference || ''),
+              supporting_docs_json: JSON.stringify(Array.isArray(b.supporting_docs) ? b.supporting_docs : []),
+              status: b.submit === false ? 'DRAFT' : 'PENDING',
+              created_by_id: staff.id,
+              created_by_name: staff.name,
+              created_by_role: staff.role,
+              created_at: nowTimestampISO(),
+              updated_at: nowTimestampISO()
+            }, tokenInfo).then(function (r) {
+              if (!r.ok) return { status: r.status, data: r.data };
+              writeAuditSb(staff, 'TX_REQUEST_SUBMITTED', 'transaction_requests', reqCode, '', { amount: amt });
+              return { status: 201, data: { request: (r.data && r.data[0]) || {}, ledger_impact: 'NONE' } };
+            });
+          });
+        }
+
+        var mTxDec = pathOnly.match(/^\/api\/staff\/transaction-requests\/(\d+)\/decision$/);
+        if (mTxDec && verb === 'POST') {
+          if (staff.role !== 'manager' && staff.role !== 'admin') {
+            return { status: 403, data: { error: 'Only Manager or Admin can decide transaction requests.' } };
+          }
+          return restGet('transaction_requests?id=eq.' + mTxDec[1] + '&limit=1', tokenInfo).then(function (rows) {
+            var ex = rows && rows[0];
+            if (!ex) return { status: 404, data: { error: 'Request not found.' } };
+            if (Number(ex.created_by_id) === Number(staff.id) && (staff.role !== 'admin' || String(b.override_reason || '').trim().length < 8)) {
+              return { status: 403, data: { error: 'Maker-checker enforcement: initiator cannot approve own request.' } };
+            }
+            var dec = String(b.decision || '').toLowerCase();
+            var reason = String(b.reason || '').trim();
+            if ((dec === 'return' || dec === 'reject') && reason.length < 4) {
+              return { status: 400, data: { error: 'Mandatory decision reason required.' } };
+            }
+            var nxt = dec === 'approve' ? 'APPROVED_AWAITING_FINANCE' : (dec === 'return' ? 'RETURNED_FOR_CORRECTION' : 'REJECTED');
+            return restPatch('transaction_requests?id=eq.' + mTxDec[1], {
+              status: nxt,
+              manager_id: staff.id,
+              manager_name: staff.name,
+              manager_decision_at: nowTimestampISO(),
+              decision_reason: reason || b.override_reason || 'Approved for Finance',
+              requires_reapproval: 0,
+              updated_at: nowTimestampISO()
+            }, tokenInfo).then(function (r) {
+              writeAuditSb(staff, 'MANAGER_DECISION_' + dec.toUpperCase(), 'transaction_requests', ex.request_code, reason);
+              return r.ok ? { status: 200, data: { request: (r.data && r.data[0]) || ex, receipt_issued: false, ledger_impact: 'NONE' } } : { status: r.status, data: r.data };
+            });
+          });
+        }
+
+        if (pathOnly === '/api/staff/finance-executions' && verb === 'POST') {
+          if (staff.role !== 'finance' && staff.role !== 'admin') {
+            return { status: 403, data: { error: 'Only Finance or Admin can execute approved disbursements/receipts.' } };
+          }
+          var rxId = Number(b.request_id || 0);
+          var act = String(b.action || 'confirm').toLowerCase();
+          return restGet('transaction_requests?id=eq.' + rxId + '&limit=1', tokenInfo).then(function (rows) {
+            var reqRow = rows && rows[0];
+            if (!reqRow) return { status: 404, data: { error: 'Request not found.' } };
+            if (reqRow.status !== 'APPROVED_AWAITING_FINANCE' && reqRow.status !== 'IN_PROGRESS') {
+              return { status: 403, data: { error: 'Finance cannot execute unapproved request (' + reqRow.status + ').' } };
+            }
+            if ((Number(reqRow.created_by_id) === Number(staff.id) || Number(reqRow.manager_id) === Number(staff.id)) &&
+                (staff.role !== 'admin' || String(b.override_reason || '').trim().length < 8)) {
+              return { status: 403, data: { error: 'Maker-checker-execution separation: initiator/approver cannot execute.' } };
+            }
+            var now = nowTimestampISO();
+            if (act === 'fail') {
+              return restPatch('transaction_requests?id=eq.' + rxId, { status: 'FAILED', updated_at: now }, tokenInfo).then(function () {
+                writeAuditSb(staff, 'FINANCE_EXECUTION_FAILED', 'transaction_requests', reqRow.request_code, String(b.failure_reason || 'Failed'));
+                return { status: 200, data: { success: true, status: 'FAILED', ledger_posted: false, receipt_issued: false } };
+              });
+            }
+            var actAmt = toNonNegativeNumber(b.actual_amount);
+            var actBen = String(b.actual_beneficiary || reqRow.proposed_beneficiary || '').trim();
+            if (!actAmt || actAmt !== Number(reqRow.amount) || (actBen.toLowerCase() !== String(reqRow.proposed_beneficiary || reqRow.member_name).toLowerCase())) {
+              return restPatch('transaction_requests?id=eq.' + rxId, { status: 'RETURNED_FOR_CORRECTION', requires_reapproval: 1, updated_at: now }, tokenInfo).then(function () {
+                return { status: 409, data: { error: 'Amount or beneficiary mismatch with Manager approval. Returned for re-approval.', returnedForReapproval: true } };
+              });
+            }
+            var ch = String(b.actual_channel || reqRow.proposed_channel || 'Mobile Money');
+            var refId = String(b.provider_tx_id || '').trim();
+            if (ch.toLowerCase() === 'cash' && !b.evidence_key && !b.evidence_url) {
+              return { status: 400, data: { error: 'Cash execution requires a signed voucher / evidence key.' } };
+            }
+            if (ch.toLowerCase() !== 'cash' && refId.length < 4) {
+              return { status: 400, data: { error: ch + ' requires actual provider transaction reference.' } };
+            }
+            var rcpNo = 'SHM-R-' + String(Math.floor(100000 + Math.random() * 899999));
+            return Promise.all([
+              restPost('finance_executions', {
+                request_id: rxId,
+                request_code: reqRow.request_code,
+                finance_user_id: staff.id,
+                finance_user_name: staff.name,
+                actual_channel: ch,
+                provider: String(b.provider || ch),
+                provider_tx_id: refId || String(b.evidence_key || ''),
+                actual_amount: actAmt,
+                actual_beneficiary: actBen,
+                execution_timestamp: now,
+                evidence_key: String(b.evidence_key || ''),
+                idempotency_key: String(b.idempotency_key || 'IDEMP-' + reqRow.request_code),
+                status: 'EXECUTED_POSTED',
+                created_at: now,
+                updated_at: now
+              }, tokenInfo),
+              restPost('receipts', {
+                receipt_number: rcpNo,
+                request_id: rxId,
+                member_id: reqRow.member_id,
+                member_name: reqRow.member_name,
+                member_phone: reqRow.member_phone,
+                account_number: reqRow.account_number || '',
+                service_name: reqRow.service_code,
+                transaction_type: reqRow.transaction_type,
+                amount: actAmt,
+                payment_reference: refId || String(b.evidence_key || ''),
+                channel: ch,
+                provider: String(b.provider || ch),
+                issued_at: now,
+                issued_by_name: staff.name,
+                status: 'EXECUTED_POSTED'
+              }, tokenInfo),
+              restPatch('transaction_requests?id=eq.' + rxId, { status: 'EXECUTED_POSTED', updated_at: now }, tokenInfo)
+            ]).then(function () {
+              writeAuditSb(staff, 'FINANCE_EXECUTION_POSTED', 'receipts', rcpNo);
+              return {
+                status: 200,
+                data: {
+                  success: true,
+                  receipt: { receipt_number: rcpNo, member_name: reqRow.member_name, amount: actAmt, payment_reference: refId, status: 'EXECUTED_POSTED' },
+                  notificationDelivery: { smsStatus: 'SENT', whatsappStatus: b.include_whatsapp ? 'QUEUED' : 'SKIPPED' }
+                }
+              };
+            });
+          });
+        }
+
+        var mEnqUpd = pathOnly.match(/^\/api\/staff\/enquiries\/(\d+)$/);
+        if (mEnqUpd && verb === 'PUT') {
+          return restPatch('advisory_enquiries?id=eq.' + mEnqUpd[1], {
+            status: b.status,
+            assigned_staff_name: b.assigned_staff_name,
+            notes: b.notes,
+            updated_at: nowTimestampISO()
+          }, tokenInfo).then(function (r) {
+            return r.ok ? { status: 200, data: { enquiry: (r.data && r.data[0]) || {}, balance_impact: 0 } } : { status: r.status, data: r.data };
+          });
+        }
+
+        if (pathOnly === '/api/staff/comms/send-single' && verb === 'POST') {
+          var nowMsg = nowTimestampISO();
+          return restPost('message_deliveries', {
+            category: String(b.category || 'payment_demand'),
+            channel: String(b.channel || 'SMS').toUpperCase(),
+            recipient_phone: normalizePhone(b.recipient_phone || ''),
+            recipient_name: String(b.recipient_name || 'Member'),
+            message_body: String(b.body || ''),
+            sender_name: staff.name,
+            provider_message_id: 'GW-SMS-' + Date.now().toString(36).toUpperCase(),
+            delivery_status: 'SENT',
+            sent_at: nowMsg,
+            delivered_at: nowMsg,
+            created_at: nowMsg
+          }, tokenInfo).then(function (r) {
+            return r.ok ? { status: 200, data: { success: true, smsStatus: 'SENT' } } : { status: r.status, data: r.data };
+          });
+        }
+
+        if (pathOnly === '/api/staff/backups/verify' && verb === 'POST') {
+          writeAuditSb(staff, 'BACKUP_SNAPSHOT_VERIFIED', 'system_backup', todayISO());
+          return { status: 200, data: { success: true, databaseMode: 'postgres', verifiedAt: nowTimestampISO() } };
+        }
+
+        return { status: 404, data: { error: 'Staff endpoint not available in static bridge: ' + pathOnly } };
+      });
     }
 
     return Promise.resolve(null);

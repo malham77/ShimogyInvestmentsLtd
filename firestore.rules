@@ -39,20 +39,35 @@ service cloud.firestore {
       );
     }
 
-    function isAdmin() {
+    function isStaff() {
       return isVerifiedUser() && (
         isBootstrappedAdminEmail() ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
+    function staffRole() {
+      return isBootstrappedAdminEmail()
+        ? 'admin'
+        : get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdminEmail() ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && staffRole() == 'admin')
+      );
+    }
+
     function isValidAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'name', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'approval_limit', 'is_active', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
-        && data.role == 'admin'
+        && data.role in ['operations', 'manager', 'finance', 'admin']
+        && (!('approval_limit' in data) || (data.approval_limit is number && data.approval_limit >= 0))
+        && (!('is_active' in data) || (data.is_active is number))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -471,6 +486,56 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    function isValidServiceCatalogue(data) {
+      return data.keys().hasAll(['code', 'name', 'category', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'category', 'description', 'reporting_category', 'changes_balance', 'is_active', 'sort_order', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category in ['financial', 'advisory']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && (!('reporting_category' in data) || (data.reporting_category is string && data.reporting_category.size() <= 100))
+        && (!('changes_balance' in data) || (data.changes_balance is number))
+        && (!('is_active' in data) || (data.is_active is number))
+        && (!('sort_order' in data) || (data.sort_order is number))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdvisoryEnquiry(data) {
+      return data.keys().hasAll(['service_type', 'applicant_name', 'applicant_phone', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['service_type', 'applicant_name', 'applicant_phone', 'organization_name', 'summary', 'status', 'assigned_staff_name', 'createdAt', 'updatedAt'])
+        && data.service_type in ['business_consultation', 'business_partnership']
+        && data.applicant_name is string && data.applicant_name.size() >= 1 && data.applicant_name.size() <= 140
+        && data.applicant_phone is string && data.applicant_phone.size() >= 6 && data.applicant_phone.size() <= 40
+        && data.status in ['NEW', 'IN_REVIEW', 'SCHEDULED', 'ACTIVE_PARTNER', 'COMPLETED', 'CLOSED']
+        && (!('organization_name' in data) || (data.organization_name is string && data.organization_name.size() <= 160))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 600))
+        && (!('assigned_staff_name' in data) || (data.assigned_staff_name is string && data.assigned_staff_name.size() <= 140))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Public Service Catalogue
+    match /services_catalogue/{code} {
+      allow get: if isValidId(code);
+      allow list: if true;
+      allow create, update: if isValidId(code) && isAdmin() && isValidServiceCatalogue(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(code) && isAdmin();
+    }
+
+    // Business Consultation & Partnership Enquiries
+    match /advisory_enquiries/{enquiryId} {
+      allow get, list: if isStaff();
+      allow create: if isValidId(enquiryId) && isValidAdvisoryEnquiry(incoming())
+        && incoming().status == 'NEW'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(enquiryId) && isStaff() && isValidAdvisoryEnquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(enquiryId) && isAdmin();
     }
 
     // Privacy & Data Deletion Requests

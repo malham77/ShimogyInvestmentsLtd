@@ -683,6 +683,98 @@
       }
     },
 
+    bindEnquiryForm: function (formId, serviceType, feedbackId) {
+      var self = this;
+      var form = document.getElementById(formId);
+      var fb = document.getElementById(feedbackId);
+      if (!form) return;
+
+      var whatsappNum = '256752259416';
+      this.fetchSiteData().then(function (data) {
+        if (data && data.settings && data.settings.whatsapp_number) {
+          whatsappNum = data.settings.whatsapp_number;
+        }
+      });
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (fb) fb.innerHTML = '';
+
+        var fd = new FormData(form);
+        var applicantName = String(fd.get('applicant_name') || '').trim();
+        var applicantPhone = String(fd.get('applicant_phone') || '').trim();
+        var applicantEmail = String(fd.get('applicant_email') || '').trim();
+        var organizationName = String(fd.get('organization_name') || '').trim();
+        var topic = String(fd.get('topic') || '').trim();
+        var preferredMode = String(fd.get('preferred_mode') || '').trim();
+        var summary = String(fd.get('summary') || '').trim();
+        var ageConfirmed = !!form.querySelector('[name="age_confirmed"]:checked');
+
+        if (!ageConfirmed) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please confirm age and policy acknowledgment before submitting.</div>';
+          return;
+        }
+
+        var submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+
+        self.apiFetch('/api/enquiries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            service_type: serviceType,
+            applicant_name: applicantName,
+            applicant_phone: applicantPhone,
+            applicant_email: applicantEmail,
+            organization_name: organizationName,
+            summary: summary,
+            details: {
+              topic: topic,
+              preferred_mode: preferredMode
+            },
+            age_confirmed: ageConfirmed
+          })
+        })
+          .then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; });
+          })
+          .then(function (res) {
+            if (!res.ok) {
+              if (fb) {
+                fb.innerHTML = '<div class="alert-box alert-error">' + self.escapeHtml((res.data && res.data.error) || 'Unable to submit enquiry. Please verify your entries.') + '</div>';
+              }
+              return;
+            }
+            var code = (res.data && res.data.enquiry_code) || ('ENQ-' + (res.data && res.data.id || '0'));
+            var label = serviceType === 'business_partnership' ? 'Business Partnership' : 'Business Consultation';
+            var waText =
+              'Hello SHIMOGY Advisory Team, I submitted a ' + label + ' enquiry (Ref ' + code + ').\n' +
+              'Name: ' + applicantName + '\n' +
+              'Phone: ' + applicantPhone + '\n' +
+              (organizationName ? 'Organization: ' + organizationName + '\n' : '') +
+              (topic ? 'Focus: ' + topic + '\n' : '') +
+              'Summary: ' + summary;
+            var waUrl = self.triggerWhatsApp(whatsappNum, waText);
+            if (fb) {
+              fb.innerHTML =
+                '<div class="alert-box alert-success">' +
+                  '<strong>Enquiry ' + self.escapeHtml(code) + ' logged</strong> (' + self.escapeHtml(label) + ' · Balance impact: UGX 0). Our Operations Desk will reach out shortly.' +
+                  '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + self.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
+                '</div>';
+            }
+            form.reset();
+          })
+          .catch(function () {
+            if (fb) {
+              fb.innerHTML = '<div class="alert-box alert-error">Network error. Please try again.</div>';
+            }
+          })
+          .finally(function () {
+            if (submitBtn) submitBtn.disabled = false;
+          });
+      });
+    },
+
     init: function () {
       var self = this;
       this.initSeoMetadata();

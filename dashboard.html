@@ -138,6 +138,20 @@
             <li><a href="about.html#officeDetailsHeading">Kampala Office &amp; Map</a></li>
           </ul>
         </div>
+        <div class="nav-item">
+          <div class="nav-link-wrap">
+            <a href="consultation.html" class="nav-top-link">Advisory</a>
+            <button type="button" class="nav-dropdown-toggle" aria-label="Advisory sections" aria-expanded="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
+          <ul class="nav-dropdown-menu">
+            <li><a href="consultation.html">Business Consultation</a></li>
+            <li><a href="partnership.html">Business Partnership</a></li>
+            <li><a href="consultation.html#enquiryFormHeading">Submit Advisory Enquiry</a></li>
+            <li><a href="partnership.html#partnershipFormHeading">Propose Partnership</a></li>
+          </ul>
+        </div>
       </nav>
       <div class="header-actions">
         <button type="button" id="themeToggleBtn" class="theme-toggle-btn" aria-label="Switch to dark theme" aria-pressed="false" title="Toggle Light / Dark Theme">
@@ -374,6 +388,79 @@
           </div>
         </div>
 
+        <!-- My SHIMOGY Accounts (SHM-...) -->
+        <div class="panel-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <h2 style="margin-bottom:0;">My SHIMOGY Accounts</h2>
+            <span style="font-size:0.82rem;color:var(--text-muted);">Assigned <span class="font-mono-num">SHM-...</span> Account Ledger Balances</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Account Number</th>
+                  <th>Product Category</th>
+                  <th>Posted Balance</th>
+                  <th>Activated</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="memberAccountsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Official Payment Receipts (SHM-R-...) -->
+        <div class="panel-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <h2 style="margin-bottom:0;">Official Payment Receipts</h2>
+            <span style="font-size:0.82rem;color:var(--text-muted);">Issued exclusively upon Finance Execution confirmation</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Receipt #</th>
+                  <th>Service</th>
+                  <th>Amount</th>
+                  <th>Channel &amp; Ref</th>
+                  <th>Issued On</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="memberReceiptsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SMS & WhatsApp Communication Preferences -->
+        <div class="panel-card">
+          <h2>SMS &amp; WhatsApp Communication Preferences</h2>
+          <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Manage your consent for transaction receipts, loan reminders, cycle updates, and SHIMOGY announcements.</p>
+          <form id="memberCommPrefForm">
+            <div class="form-grid" style="margin-bottom:12px;">
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="memPrefChannel">Preferred Notification Channel</label>
+                <select id="memPrefChannel">
+                  <option value="SMS">SMS Alerts</option>
+                  <option value="WHATSAPP">WhatsApp Alerts</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label>Notification Opt-Ins</label>
+                <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px;font-size:0.9rem;">
+                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefSms" /> SMS</label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefWa" /> WhatsApp</label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefPromo" /> Promotions</label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;color:var(--danger-text);font-weight:600;"><input type="checkbox" id="memPrefOptOut" /> Global Opt-Out</label>
+                </div>
+              </div>
+            </div>
+            <div id="memberCommPrefFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
+            <button type="submit" class="btn btn-primary btn-sm">Save Communication Preferences</button>
+          </form>
+        </div>
+
         <!-- Latest Company Bulletins -->
         <div class="panel-card">
           <h2>Latest SHIMOGY Updates</h2>
@@ -429,6 +516,23 @@
       </form>
     </div>
   </div>
+
+  <!-- Client Official Receipt Modal -->
+  <div id="clientReceiptModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="clientReceiptTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header receipt-no-print">
+        <h3 id="clientReceiptTitle">Official SHIMOGY Payment Receipt</h3>
+        <button type="button" id="closeClientReceiptModal" class="modal-close-btn" aria-label="Close receipt modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div id="clientReceiptBody"></div>
+      <div class="receipt-no-print" style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+        <button type="button" id="printClientReceiptBtn" class="btn btn-primary btn-sm">Print / Save Receipt</button>
+      </div>
+    </div>
+  </div>
+
 
   <a href="https://wa.me/256752259416" target="_blank" rel="noopener noreferrer" class="whatsapp-float wa-direct-link" aria-label="Chat directly with SHIMOGY on WhatsApp">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.54 15.2L2 22l4.94-1.3A10 10 0 1 0 12 2zm5.47 14.12c-.23.64-1.33 1.22-1.84 1.29-.47.07-1.07.1-1.73-.11-.4-.13-.91-.3-1.57-.58-2.76-1.19-4.56-3.97-4.7-4.15-.14-.18-1.12-1.49-1.12-2.85 0-1.36.71-2.03.96-2.31.25-.27.55-.34.73-.34h.53c.17 0 .4-.06.62.47.23.55.78 1.91.85 2.05.07.14.11.3.02.48-.09.18-.14.3-.27.46-.14.16-.29.36-.41.48-.14.14-.28.29-.12.56.16.27.71 1.17 1.53 1.9 1.05.94 1.94 1.23 2.21 1.37.27.14.43.11.59-.07.16-.18.68-.79.86-1.06.18-.27.36-.23.61-.14.25.09 1.6.76 1.87.89.27.14.45.21.52.32.07.11.07.66-.16 1.3z"/></svg>

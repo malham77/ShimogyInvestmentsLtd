@@ -2,13 +2,15 @@
   "entities": {
     "AdminUser": {
       "title": "AdminUser",
-      "description": "Authorized SHIMOGY operations administrator document keyed by Firebase Auth UID.",
+      "description": "Authorized SHIMOGY operations staff document keyed by Firebase Auth UID.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "name": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "role": { "type": "string", "enum": ["admin"] },
+        "role": { "type": "string", "enum": ["operations", "manager", "finance", "admin"] },
+        "approval_limit": { "type": "number" },
+        "is_active": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -241,12 +243,46 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["full_name", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "ServiceCatalogueItem": {
+      "title": "ServiceCatalogueItem",
+      "description": "Publicly listed SHIMOGY service (Savings, Loans, Investments, Cycles, Business Consultation, Business Partnership).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["financial", "advisory"] },
+        "description": { "type": "string", "maxLength": 800 },
+        "reporting_category": { "type": "string", "maxLength": 100 },
+        "changes_balance": { "type": "number" },
+        "is_active": { "type": "number" },
+        "sort_order": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "category", "updatedAt"]
+    },
+    "AdvisoryEnquiry": {
+      "title": "AdvisoryEnquiry",
+      "description": "Business Consultation or Business Partnership intake enquiry (does not change financial balances).",
+      "type": "object",
+      "properties": {
+        "service_type": { "type": "string", "enum": ["business_consultation", "business_partnership"] },
+        "applicant_name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "applicant_phone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "organization_name": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["NEW", "IN_REVIEW", "SCHEDULED", "ACTIVE_PARTNER", "COMPLETED", "CLOSED"] },
+        "assigned_staff_name": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["service_type", "applicant_name", "applicant_phone", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Authorized admin identities verified against Firebase Auth UID and verified email."
+      "description": "Authorized staff identities (operations, manager, finance, admin) verified against Firebase Auth UID and verified email."
     },
     "/site_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
@@ -271,6 +307,14 @@
     "/updates/{updateId}": {
       "schema": { "$ref": "#/entities/CompanyUpdate" },
       "description": "News, stories, tips, and event articles."
+    },
+    "/services_catalogue/{code}": {
+      "schema": { "$ref": "#/entities/ServiceCatalogueItem" },
+      "description": "Distinct SHIMOGY customer services catalogue."
+    },
+    "/advisory_enquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/AdvisoryEnquiry" },
+      "description": "Business Consultation and Business Partnership enquiries."
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/MemberProfile" },

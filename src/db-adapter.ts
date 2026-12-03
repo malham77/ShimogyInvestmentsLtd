@@ -279,8 +279,8 @@ class PgRunner implements DbRunner {
   async run(sql: string, params: unknown[] = []): Promise<{ lastInsertRowid: number; changes: number }> {
     let pgSql = toPgPlaceholders(sql).trim();
     const isInsert = /^insert\s+/i.test(pgSql) && !/\breturning\b/i.test(pgSql) && !/\bon\s+conflict\b/i.test(pgSql);
-    // Tables without serial id column use explicit keys (site_settings, auth_sessions)
-    const tablesWithoutId = /\binto\s+(site_settings|auth_sessions)\b/i.test(pgSql);
+    // Tables without serial id column use explicit keys
+    const tablesWithoutId = /\binto\s+(site_settings|auth_sessions|pwa_config|services_catalogue|transaction_routing_rules)\b/i.test(pgSql);
     if (isInsert && !tablesWithoutId) {
       pgSql += ' RETURNING id';
     }
@@ -301,6 +301,11 @@ CREATE TABLE IF NOT EXISTS admin_users (
   email TEXT UNIQUE NOT NULL,
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin',
+  approval_limit BIGINT NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  phone TEXT NOT NULL DEFAULT '',
+  staff_code TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -383,6 +388,7 @@ CREATE TABLE IF NOT EXISTS members (
   name TEXT NOT NULL,
   phone TEXT UNIQUE NOT NULL,
   email TEXT NOT NULL DEFAULT '',
+  national_id TEXT NOT NULL DEFAULT '',
   group_name TEXT NOT NULL DEFAULT '',
   balance BIGINT NOT NULL DEFAULT 0,
   total_invested BIGINT NOT NULL DEFAULT 0,
@@ -393,6 +399,8 @@ CREATE TABLE IF NOT EXISTS members (
   password_changed_by TEXT NOT NULL DEFAULT '',
   age_verified INTEGER NOT NULL DEFAULT 1,
   guardian_name TEXT NOT NULL DEFAULT '',
+  joined_date TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -541,6 +549,290 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
+CREATE TABLE IF NOT EXISTS services_catalogue (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'financial',
+  description TEXT NOT NULL DEFAULT '',
+  reporting_category TEXT NOT NULL DEFAULT 'Core Financial',
+  changes_balance INTEGER NOT NULL DEFAULT 1,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS transaction_routing_rules (
+  transaction_type TEXT PRIMARY KEY,
+  service_code TEXT NOT NULL,
+  requires_manager_approval INTEGER NOT NULL DEFAULT 1,
+  requires_finance_execution INTEGER NOT NULL DEFAULT 1,
+  allow_teller_intake_ref INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id BIGSERIAL PRIMARY KEY,
+  account_number TEXT UNIQUE NOT NULL,
+  member_id BIGINT NOT NULL,
+  member_phone TEXT NOT NULL,
+  member_name TEXT NOT NULL,
+  product_type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  balance BIGINT NOT NULL DEFAULT 0,
+  opened_by TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  activated_at TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS account_applications (
+  id BIGSERIAL PRIMARY KEY,
+  application_code TEXT UNIQUE NOT NULL,
+  member_id BIGINT,
+  duplicate_match_id BIGINT,
+  full_legal_name TEXT NOT NULL,
+  primary_phone TEXT NOT NULL,
+  alternative_contact TEXT NOT NULL DEFAULT '',
+  address_location TEXT NOT NULL DEFAULT '',
+  national_id TEXT NOT NULL DEFAULT '',
+  occupation TEXT NOT NULL DEFAULT '',
+  product_type TEXT NOT NULL,
+  kyc_id_captured INTEGER NOT NULL DEFAULT 0,
+  kyc_details_checked INTEGER NOT NULL DEFAULT 0,
+  kyc_doc_url TEXT NOT NULL DEFAULT '',
+  kyc_verified_by TEXT NOT NULL DEFAULT '',
+  kyc_verified_at TEXT NOT NULL DEFAULT '',
+  terms_accepted INTEGER NOT NULL DEFAULT 0,
+  comm_pref_recorded INTEGER NOT NULL DEFAULT 0,
+  sms_opt_in INTEGER NOT NULL DEFAULT 1,
+  whatsapp_opt_in INTEGER NOT NULL DEFAULT 0,
+  preferred_channel TEXT NOT NULL DEFAULT 'SMS',
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  reviewed_by_id BIGINT,
+  reviewed_by_name TEXT NOT NULL DEFAULT '',
+  review_reason TEXT NOT NULL DEFAULT '',
+  generated_account_number TEXT NOT NULL DEFAULT '',
+  opening_balance BIGINT NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS transaction_requests (
+  id BIGSERIAL PRIMARY KEY,
+  request_code TEXT UNIQUE NOT NULL,
+  member_id BIGINT NOT NULL,
+  member_name TEXT NOT NULL,
+  member_phone TEXT NOT NULL,
+  account_id BIGINT,
+  account_number TEXT NOT NULL DEFAULT '',
+  service_code TEXT NOT NULL,
+  transaction_type TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT '',
+  proposed_beneficiary TEXT NOT NULL DEFAULT '',
+  proposed_channel TEXT NOT NULL DEFAULT 'Mobile Money',
+  intake_reference TEXT NOT NULL DEFAULT '',
+  supporting_docs_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_by_role TEXT NOT NULL DEFAULT 'operations',
+  manager_id BIGINT,
+  manager_name TEXT NOT NULL DEFAULT '',
+  manager_decision_at TEXT NOT NULL DEFAULT '',
+  decision_reason TEXT NOT NULL DEFAULT '',
+  requires_reapproval INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS finance_executions (
+  id BIGSERIAL PRIMARY KEY,
+  request_id BIGINT UNIQUE NOT NULL,
+  request_code TEXT NOT NULL,
+  finance_user_id BIGINT NOT NULL DEFAULT 0,
+  finance_user_name TEXT NOT NULL DEFAULT '',
+  actual_channel TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  provider_tx_id TEXT NOT NULL DEFAULT '',
+  actual_amount BIGINT NOT NULL,
+  actual_beneficiary TEXT NOT NULL DEFAULT '',
+  execution_timestamp TEXT NOT NULL,
+  evidence_key TEXT NOT NULL DEFAULT '',
+  evidence_url TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT UNIQUE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'EXECUTED_POSTED',
+  failure_reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+  id BIGSERIAL PRIMARY KEY,
+  entry_code TEXT UNIQUE NOT NULL,
+  request_id BIGINT,
+  execution_id BIGINT,
+  member_id BIGINT NOT NULL,
+  account_id BIGINT,
+  account_number TEXT NOT NULL DEFAULT '',
+  ledger_bucket TEXT NOT NULL,
+  transaction_type TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  principal_part BIGINT NOT NULL DEFAULT 0,
+  interest_part BIGINT NOT NULL DEFAULT 0,
+  fee_part BIGINT NOT NULL DEFAULT 0,
+  penalty_part BIGINT NOT NULL DEFAULT 0,
+  balance_before BIGINT NOT NULL DEFAULT 0,
+  balance_after BIGINT NOT NULL DEFAULT 0,
+  is_reversal INTEGER NOT NULL DEFAULT 0,
+  reversed_entry_id BIGINT,
+  posted_by_id BIGINT NOT NULL DEFAULT 0,
+  posted_by_name TEXT NOT NULL DEFAULT '',
+  posted_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS receipts (
+  id BIGSERIAL PRIMARY KEY,
+  receipt_number TEXT UNIQUE NOT NULL,
+  request_id BIGINT UNIQUE NOT NULL,
+  execution_id BIGINT,
+  ledger_entry_id BIGINT,
+  member_id BIGINT NOT NULL,
+  member_name TEXT NOT NULL,
+  member_phone TEXT NOT NULL,
+  account_number TEXT NOT NULL DEFAULT '',
+  service_name TEXT NOT NULL,
+  transaction_type TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  payment_reference TEXT NOT NULL DEFAULT '',
+  channel TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  issued_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  issued_by_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'EXECUTED_POSTED'
+);
+
+CREATE TABLE IF NOT EXISTS reversals (
+  id BIGSERIAL PRIMARY KEY,
+  reversal_code TEXT UNIQUE NOT NULL,
+  original_request_id BIGINT NOT NULL,
+  original_receipt_number TEXT NOT NULL DEFAULT '',
+  original_ledger_entry_id BIGINT NOT NULL,
+  counter_ledger_entry_id BIGINT NOT NULL,
+  amount BIGINT NOT NULL,
+  reason TEXT NOT NULL,
+  requested_by_id BIGINT NOT NULL DEFAULT 0,
+  requested_by_name TEXT NOT NULL DEFAULT '',
+  approved_by_id BIGINT NOT NULL DEFAULT 0,
+  approved_by_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'POSTED',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS advisory_enquiries (
+  id BIGSERIAL PRIMARY KEY,
+  enquiry_code TEXT UNIQUE NOT NULL,
+  service_type TEXT NOT NULL,
+  reporting_category TEXT NOT NULL DEFAULT 'Advisory',
+  applicant_name TEXT NOT NULL,
+  applicant_phone TEXT NOT NULL,
+  applicant_email TEXT NOT NULL DEFAULT '',
+  organization_name TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  assigned_staff_id BIGINT,
+  assigned_staff_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'NEW',
+  fee_request_id BIGINT,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS communications_consent (
+  id BIGSERIAL PRIMARY KEY,
+  phone TEXT UNIQUE NOT NULL,
+  member_id BIGINT,
+  member_name TEXT NOT NULL DEFAULT '',
+  sms_opt_in INTEGER NOT NULL DEFAULT 1,
+  whatsapp_opt_in INTEGER NOT NULL DEFAULT 0,
+  promotional_opt_in INTEGER NOT NULL DEFAULT 1,
+  preferred_channel TEXT NOT NULL DEFAULT 'SMS',
+  opted_out INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS message_templates (
+  id BIGSERIAL PRIMARY KEY,
+  template_code TEXT UNIQUE NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'SMS',
+  body TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS message_campaigns (
+  id BIGSERIAL PRIMARY KEY,
+  campaign_code TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'SMS',
+  template_id BIGINT,
+  body TEXT NOT NULL,
+  segment_filter_json TEXT NOT NULL DEFAULT '{}',
+  recipient_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  approved_by_id BIGINT,
+  approved_by_name TEXT NOT NULL DEFAULT '',
+  scheduled_at TEXT NOT NULL DEFAULT '',
+  executed_at TEXT NOT NULL DEFAULT '',
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+  test_sent_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS message_deliveries (
+  id BIGSERIAL PRIMARY KEY,
+  campaign_id BIGINT,
+  category TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  recipient_phone TEXT NOT NULL,
+  recipient_name TEXT NOT NULL DEFAULT '',
+  template_version TEXT NOT NULL DEFAULT 'v1',
+  message_body TEXT NOT NULL,
+  sender_name TEXT NOT NULL DEFAULT '',
+  approver_name TEXT NOT NULL DEFAULT '',
+  provider_message_id TEXT NOT NULL DEFAULT '',
+  delivery_status TEXT NOT NULL DEFAULT 'QUEUED',
+  failure_reason TEXT NOT NULL DEFAULT '',
+  related_receipt_number TEXT NOT NULL DEFAULT '',
+  sent_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  delivered_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id BIGSERIAL PRIMARY KEY,
+  event_code TEXT NOT NULL,
+  actor_id BIGINT NOT NULL DEFAULT 0,
+  actor_name TEXT NOT NULL DEFAULT 'System',
+  actor_role TEXT NOT NULL DEFAULT 'system',
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
 `;
 
 export const PG_RLS_SQL = `
@@ -566,16 +858,33 @@ ALTER TABLE client_notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE client_password_changes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pwa_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_subscriptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE services_catalogue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transaction_routing_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE account_applications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transaction_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE finance_executions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reversals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE advisory_enquiries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE communications_consent ENABLE ROW LEVEL SECURITY;
+ALTER TABLE message_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE message_campaigns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE message_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT SELECT ON site_settings, hero_slides, testimonials, investment_plans, public_cycles, updates TO anon;
-GRANT INSERT ON service_requests, deletion_requests TO anon;
+GRANT SELECT ON site_settings, hero_slides, testimonials, investment_plans, public_cycles, updates, services_catalogue TO anon;
+GRANT INSERT ON service_requests, deletion_requests, advisory_enquiries TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   site_settings, admin_users, hero_slides, testimonials, investment_plans, public_cycles,
   updates, members, investments, savings, loans, member_cycles, service_requests,
   deletion_requests, media_files, cycle_exit_requests, client_notifications, client_password_changes,
-  push_subscriptions
+  push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
+  transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
+  communications_consent, message_templates, message_campaigns, message_deliveries, audit_events
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -758,6 +1067,55 @@ CREATE POLICY "Admin full pwa_config" ON pwa_config FOR ALL TO authenticated USI
 
 DROP POLICY IF EXISTS "Admin full push_subscriptions" ON push_subscriptions;
 CREATE POLICY "Admin full push_subscriptions" ON push_subscriptions FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Public read services_catalogue" ON services_catalogue;
+CREATE POLICY "Public read services_catalogue" ON services_catalogue FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "Admin full services_catalogue" ON services_catalogue;
+CREATE POLICY "Admin full services_catalogue" ON services_catalogue FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full transaction_routing_rules" ON transaction_routing_rules;
+CREATE POLICY "Admin full transaction_routing_rules" ON transaction_routing_rules FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full accounts" ON accounts;
+CREATE POLICY "Admin full accounts" ON accounts FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full account_applications" ON account_applications;
+CREATE POLICY "Admin full account_applications" ON account_applications FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full transaction_requests" ON transaction_requests;
+CREATE POLICY "Admin full transaction_requests" ON transaction_requests FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full finance_executions" ON finance_executions;
+CREATE POLICY "Admin full finance_executions" ON finance_executions FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full ledger_entries" ON ledger_entries;
+CREATE POLICY "Admin full ledger_entries" ON ledger_entries FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full receipts" ON receipts;
+CREATE POLICY "Admin full receipts" ON receipts FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full reversals" ON reversals;
+CREATE POLICY "Admin full reversals" ON reversals FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Public insert advisory_enquiries" ON advisory_enquiries;
+CREATE POLICY "Public insert advisory_enquiries" ON advisory_enquiries FOR INSERT TO anon, authenticated WITH CHECK (status = 'NEW');
+DROP POLICY IF EXISTS "Admin full advisory_enquiries" ON advisory_enquiries;
+CREATE POLICY "Admin full advisory_enquiries" ON advisory_enquiries FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full communications_consent" ON communications_consent;
+CREATE POLICY "Admin full communications_consent" ON communications_consent FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full message_templates" ON message_templates;
+CREATE POLICY "Admin full message_templates" ON message_templates FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full message_campaigns" ON message_campaigns;
+CREATE POLICY "Admin full message_campaigns" ON message_campaigns FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full message_deliveries" ON message_deliveries;
+CREATE POLICY "Admin full message_deliveries" ON message_deliveries FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full audit_events" ON audit_events;
+CREATE POLICY "Admin full audit_events" ON audit_events FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;
@@ -1269,7 +1627,7 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS investment_plans (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price INTEGER NOT NULL, expected_return INTEGER NOT NULL, duration TEXT NOT NULL, risk TEXT NOT NULL DEFAULT 'Low', risk_level INTEGER NOT NULL DEFAULT 1, description TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL, image_alt TEXT NOT NULL DEFAULT '', slots_left INTEGER NOT NULL DEFAULT 5, status TEXT NOT NULL DEFAULT 'available', badge TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS public_cycles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, contribution INTEGER NOT NULL, payout_duration TEXT NOT NULL DEFAULT 'Monthly', description TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL, image_alt TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'Active', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'news', excerpt TEXT NOT NULL, detail TEXT NOT NULL, image_url TEXT NOT NULL, image_alt TEXT NOT NULL DEFAULT '', published_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'published');
-      CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT UNIQUE NOT NULL, email TEXT NOT NULL DEFAULT '', group_name TEXT NOT NULL DEFAULT '', balance INTEGER NOT NULL DEFAULT 0, total_invested INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', password_hash TEXT NOT NULL, pg_pass_hash TEXT NOT NULL DEFAULT '', password_updated_at TEXT NOT NULL DEFAULT '', password_changed_by TEXT NOT NULL DEFAULT '', age_verified INTEGER NOT NULL DEFAULT 1, guardian_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT UNIQUE NOT NULL, email TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', group_name TEXT NOT NULL DEFAULT '', balance INTEGER NOT NULL DEFAULT 0, total_invested INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', password_hash TEXT NOT NULL, pg_pass_hash TEXT NOT NULL DEFAULT '', password_updated_at TEXT NOT NULL DEFAULT '', password_changed_by TEXT NOT NULL DEFAULT '', age_verified INTEGER NOT NULL DEFAULT 1, guardian_name TEXT NOT NULL DEFAULT '', joined_date TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS investments (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER, member_phone TEXT NOT NULL, member_name TEXT NOT NULL, plan_name TEXT NOT NULL, amount INTEGER NOT NULL, expected_return INTEGER NOT NULL, duration TEXT NOT NULL DEFAULT '30 Days', returns_date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS savings (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER, member_phone TEXT NOT NULL, member_name TEXT NOT NULL, account_type TEXT NOT NULL, balance INTEGER NOT NULL DEFAULT 0, open_date TEXT DEFAULT (date('now')), status TEXT NOT NULL DEFAULT 'Available', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER, member_phone TEXT NOT NULL, member_name TEXT NOT NULL, amount INTEGER NOT NULL, purpose TEXT NOT NULL DEFAULT '', duration TEXT NOT NULL DEFAULT '30 days', interest_rate TEXT NOT NULL DEFAULT '10%', status TEXT NOT NULL DEFAULT 'active', request_date TEXT DEFAULT (date('now')), return_date TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
@@ -1282,11 +1640,34 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS client_password_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER, member_name TEXT NOT NULL, member_phone TEXT NOT NULL, member_email TEXT NOT NULL DEFAULT '', changed_by TEXT NOT NULL DEFAULT 'Client', change_source TEXT NOT NULL DEFAULT 'client_portal', change_note TEXT NOT NULL DEFAULT '', changed_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS pwa_config (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS push_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'public', member_id INTEGER, member_phone TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS services_catalogue (code TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'financial', description TEXT NOT NULL DEFAULT '', reporting_category TEXT NOT NULL DEFAULT 'Core Financial', changes_balance INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS transaction_routing_rules (transaction_type TEXT PRIMARY KEY, service_code TEXT NOT NULL, requires_manager_approval INTEGER NOT NULL DEFAULT 1, requires_finance_execution INTEGER NOT NULL DEFAULT 1, allow_teller_intake_ref INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_number TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_phone TEXT NOT NULL, member_name TEXT NOT NULL, product_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', balance INTEGER NOT NULL DEFAULT 0, opened_by TEXT NOT NULL DEFAULT '', approved_by TEXT NOT NULL DEFAULT '', activated_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS account_applications (id INTEGER PRIMARY KEY AUTOINCREMENT, application_code TEXT UNIQUE NOT NULL, member_id INTEGER, duplicate_match_id INTEGER, full_legal_name TEXT NOT NULL, primary_phone TEXT NOT NULL, alternative_contact TEXT NOT NULL DEFAULT '', address_location TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', occupation TEXT NOT NULL DEFAULT '', product_type TEXT NOT NULL, kyc_id_captured INTEGER NOT NULL DEFAULT 0, kyc_details_checked INTEGER NOT NULL DEFAULT 0, kyc_doc_url TEXT NOT NULL DEFAULT '', kyc_verified_by TEXT NOT NULL DEFAULT '', kyc_verified_at TEXT NOT NULL DEFAULT '', terms_accepted INTEGER NOT NULL DEFAULT 0, comm_pref_recorded INTEGER NOT NULL DEFAULT 0, sms_opt_in INTEGER NOT NULL DEFAULT 1, whatsapp_opt_in INTEGER NOT NULL DEFAULT 0, preferred_channel TEXT NOT NULL DEFAULT 'SMS', status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', reviewed_by_id INTEGER, reviewed_by_name TEXT NOT NULL DEFAULT '', review_reason TEXT NOT NULL DEFAULT '', generated_account_number TEXT NOT NULL DEFAULT '', opening_balance INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS transaction_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, request_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL, member_phone TEXT NOT NULL, account_id INTEGER, account_number TEXT NOT NULL DEFAULT '', service_code TEXT NOT NULL, transaction_type TEXT NOT NULL, amount INTEGER NOT NULL, purpose TEXT NOT NULL DEFAULT '', proposed_beneficiary TEXT NOT NULL DEFAULT '', proposed_channel TEXT NOT NULL DEFAULT 'Mobile Money', intake_reference TEXT NOT NULL DEFAULT '', supporting_docs_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', created_by_role TEXT NOT NULL DEFAULT 'operations', manager_id INTEGER, manager_name TEXT NOT NULL DEFAULT '', manager_decision_at TEXT NOT NULL DEFAULT '', decision_reason TEXT NOT NULL DEFAULT '', requires_reapproval INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS finance_executions (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER UNIQUE NOT NULL, request_code TEXT NOT NULL, finance_user_id INTEGER NOT NULL DEFAULT 0, finance_user_name TEXT NOT NULL DEFAULT '', actual_channel TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', provider_tx_id TEXT NOT NULL DEFAULT '', actual_amount INTEGER NOT NULL, actual_beneficiary TEXT NOT NULL DEFAULT '', execution_timestamp TEXT NOT NULL, evidence_key TEXT NOT NULL DEFAULT '', evidence_url TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', idempotency_key TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'EXECUTED_POSTED', failure_reason TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_code TEXT UNIQUE NOT NULL, request_id INTEGER, execution_id INTEGER, member_id INTEGER NOT NULL, account_id INTEGER, account_number TEXT NOT NULL DEFAULT '', ledger_bucket TEXT NOT NULL, transaction_type TEXT NOT NULL, direction TEXT NOT NULL, amount INTEGER NOT NULL, principal_part INTEGER NOT NULL DEFAULT 0, interest_part INTEGER NOT NULL DEFAULT 0, fee_part INTEGER NOT NULL DEFAULT 0, penalty_part INTEGER NOT NULL DEFAULT 0, balance_before INTEGER NOT NULL DEFAULT 0, balance_after INTEGER NOT NULL DEFAULT 0, is_reversal INTEGER NOT NULL DEFAULT 0, reversed_entry_id INTEGER, posted_by_id INTEGER NOT NULL DEFAULT 0, posted_by_name TEXT NOT NULL DEFAULT '', posted_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_number TEXT UNIQUE NOT NULL, request_id INTEGER UNIQUE NOT NULL, execution_id INTEGER, ledger_entry_id INTEGER, member_id INTEGER NOT NULL, member_name TEXT NOT NULL, member_phone TEXT NOT NULL, account_number TEXT NOT NULL DEFAULT '', service_name TEXT NOT NULL, transaction_type TEXT NOT NULL, amount INTEGER NOT NULL, payment_reference TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', issued_at TEXT DEFAULT (datetime('now')), issued_by_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'EXECUTED_POSTED');
+      CREATE TABLE IF NOT EXISTS reversals (id INTEGER PRIMARY KEY AUTOINCREMENT, reversal_code TEXT UNIQUE NOT NULL, original_request_id INTEGER NOT NULL, original_receipt_number TEXT NOT NULL DEFAULT '', original_ledger_entry_id INTEGER NOT NULL, counter_ledger_entry_id INTEGER NOT NULL, amount INTEGER NOT NULL, reason TEXT NOT NULL, requested_by_id INTEGER NOT NULL DEFAULT 0, requested_by_name TEXT NOT NULL DEFAULT '', approved_by_id INTEGER NOT NULL DEFAULT 0, approved_by_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'POSTED', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS advisory_enquiries (id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_code TEXT UNIQUE NOT NULL, service_type TEXT NOT NULL, reporting_category TEXT NOT NULL DEFAULT 'Advisory', applicant_name TEXT NOT NULL, applicant_phone TEXT NOT NULL, applicant_email TEXT NOT NULL DEFAULT '', organization_name TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', details_json TEXT NOT NULL DEFAULT '{}', assigned_staff_id INTEGER, assigned_staff_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'NEW', fee_request_id INTEGER, notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS communications_consent (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE NOT NULL, member_id INTEGER, member_name TEXT NOT NULL DEFAULT '', sms_opt_in INTEGER NOT NULL DEFAULT 1, whatsapp_opt_in INTEGER NOT NULL DEFAULT 0, promotional_opt_in INTEGER NOT NULL DEFAULT 1, preferred_channel TEXT NOT NULL DEFAULT 'SMS', opted_out INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS message_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, template_code TEXT UNIQUE NOT NULL, version INTEGER NOT NULL DEFAULT 1, title TEXT NOT NULL, category TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'SMS', body TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS message_campaigns (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_code TEXT UNIQUE NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'SMS', template_id INTEGER, body TEXT NOT NULL, segment_filter_json TEXT NOT NULL DEFAULT '{}', recipient_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', approved_by_id INTEGER, approved_by_name TEXT NOT NULL DEFAULT '', scheduled_at TEXT NOT NULL DEFAULT '', executed_at TEXT NOT NULL DEFAULT '', rate_limit_per_min INTEGER NOT NULL DEFAULT 60, test_sent_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS message_deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER, category TEXT NOT NULL, channel TEXT NOT NULL, recipient_phone TEXT NOT NULL, recipient_name TEXT NOT NULL DEFAULT '', template_version TEXT NOT NULL DEFAULT 'v1', message_body TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', approver_name TEXT NOT NULL DEFAULT '', provider_message_id TEXT NOT NULL DEFAULT '', delivery_status TEXT NOT NULL DEFAULT 'QUEUED', failure_reason TEXT NOT NULL DEFAULT '', related_receipt_number TEXT NOT NULL DEFAULT '', sent_at TEXT DEFAULT (datetime('now')), delivered_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_code TEXT NOT NULL, actor_id INTEGER NOT NULL DEFAULT 0, actor_name TEXT NOT NULL DEFAULT 'System', actor_role TEXT NOT NULL DEFAULT 'system', action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
     `);
 
+    this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
+    this.ensureSqliteColumn('admin_users', 'approval_limit', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('admin_users', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureSqliteColumn('admin_users', 'phone', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('admin_users', 'staff_code', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'pg_pass_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'password_updated_at', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'password_changed_by', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'national_id', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'joined_date', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'notes', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('investments', 'returns_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('loans', 'return_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('member_cycles', 'cycle_number', 'INTEGER NOT NULL DEFAULT 1');
@@ -1440,6 +1821,80 @@ export class DatabaseManager {
       this.sqliteDb.prepare('INSERT INTO member_cycles (member_id, member_phone, member_name, cycle_name, contribution, payout_duration, number_of_members, cycle_number, cycle_type, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
         mid, '0752259416', 'Nansikombi Josephine', 'Group 1 - Kawempe Savers', 3000, 'Weekly', 8, 3, 'public', 'active'
       );
+      this.sqliteDb.prepare('INSERT OR IGNORE INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        'SHM-SAV-000001', mid, '0752259416', 'Nansikombi Josephine', 'Secure Savings', 'ACTIVE', 250000, 'Operations Team', 'Manager Review', nowTimestampISO()
+      );
+      this.sqliteDb.prepare('INSERT OR IGNORE INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out) VALUES (?, ?, ?, 1, 1, 1, ?, 0)').run(
+        '0752259416', mid, 'Nansikombi Josephine', 'SMS'
+      );
+    }
+
+    // Seed 6 distinct SHIMOGY services in services_catalogue
+    const defaultServices: [string, string, string, string, string, number, number][] = [
+      ['secure_savings', 'Secure Savings', 'financial', 'Flexible Current Accounts and 7% annual-return Fixed Deposit Accounts in UGX.', 'Savings Ledger', 1, 1],
+      ['smart_loans', 'Smart Loans', 'financial', 'Collateral and equivalency-backed client loans from UGX 50,000 to UGX 2,000,000.', 'Loan Portfolio', 1, 2],
+      ['smart_investments', 'Smart Investment Opportunities', 'financial', 'Vetted local business ventures in agriculture, retail, hospitality, transport, and construction.', 'Investment Ledger', 1, 3],
+      ['saving_cycles', 'Saving Cycles', 'financial', 'Structured rotating community and private savings circles with verified turn schedules.', 'Saving Cycles', 1, 4],
+      ['business_consultation', 'Business Consultation', 'advisory', 'One-on-one enterprise structuring, financial diagnostic, bookkeeping readiness, and SME growth advisory.', 'Business Consultation', 0, 5],
+      ['business_partnership', 'Business Partnership', 'advisory', 'Joint-venture structuring, capital co-investment evaluations, supplier alliances, and strategic expansion partnerships.', 'Business Partnership', 0, 6]
+    ];
+    const insertService = this.sqliteDb.prepare(
+      'INSERT OR IGNORE INTO services_catalogue (code, name, category, description, reporting_category, changes_balance, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const row of defaultServices) {
+      insertService.run(...row);
+    }
+
+    // Seed configurable transaction routing rules
+    const defaultRouting: [string, string, number, number, number][] = [
+      ['deposit', 'secure_savings', 1, 1, 1],
+      ['withdrawal', 'secure_savings', 1, 1, 0],
+      ['loan_disbursement', 'smart_loans', 1, 1, 0],
+      ['loan_repayment', 'smart_loans', 1, 1, 1],
+      ['investment_contribution', 'smart_investments', 1, 1, 1],
+      ['investment_return', 'smart_investments', 1, 1, 0],
+      ['cycle_contribution', 'saving_cycles', 1, 1, 1],
+      ['cycle_payout', 'saving_cycles', 1, 1, 0],
+      ['fee', 'business_consultation', 1, 1, 1],
+      ['refund', 'secure_savings', 1, 1, 0],
+      ['transfer', 'secure_savings', 1, 1, 0],
+      ['adjustment', 'secure_savings', 1, 1, 0]
+    ];
+    const insertRouting = this.sqliteDb.prepare(
+      'INSERT OR IGNORE INTO transaction_routing_rules (transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const row of defaultRouting) {
+      insertRouting.run(...row);
+    }
+
+    // Seed central SMS/WhatsApp templates
+    const defaultTemplates: [string, number, string, string, string, string][] = [
+      ['TX_RECEIPT_NOTICE', 1, 'Official Posted Transaction Notice', 'transaction_notice', 'SMS', 'SHIMOGY: Dear {name}, your {service} ({type}) of UGX {amount} has been processed. Receipt: {receipt}. Thank you.'],
+      ['ACCOUNT_WELCOME', 1, 'Activated Account Welcome Notice', 'account_welcome', 'SMS', 'SHIMOGY: Welcome {name}. Your {product} account {account_number} is now active. Visit Kawempe Tula or our Client Portal to view updates.'],
+      ['LOAN_REMINDER', 1, 'Loan Payment Due Reminder', 'payment_demand', 'SMS', 'SHIMOGY Reminder: Dear {name}, please review your upcoming scheduled repayment on our Client Portal or contact Kawempe Tula office on +256 752 259 416.'],
+      ['INVESTMENT_UPDATE', 1, 'Investment Progress & Maturity Update', 'investment_update', 'SMS', 'SHIMOGY: Dear {name}, an update regarding your {service} cycle is now posted. Open the Client Portal for details.'],
+      ['ADVISORY_UPDATE', 1, 'Business Consultation & Partnership Notice', 'advisory_notice', 'SMS', 'SHIMOGY Advisory: Dear {name}, our advisory desk has updated your {service} enquiry ({code}). Reply or call +256 752 259 416.'],
+      ['COMPANY_ANNOUNCEMENT', 1, 'General Company Announcement', 'company_announcement', 'SMS', 'SHIMOGY Group Notice: {message} Enquiries: +256 752 259 416.']
+    ];
+    const insertTpl = this.sqliteDb.prepare(
+      'INSERT OR IGNORE INTO message_templates (template_code, version, title, category, channel, body) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    for (const row of defaultTemplates) {
+      insertTpl.run(...row);
+    }
+
+    // Ensure at least one default active account row exists for every active member missing an accounts row
+    const missingAccMembers = this.sqliteDb.prepare(
+      "SELECT id, name, phone, balance FROM members WHERE id NOT IN (SELECT member_id FROM accounts)"
+    ).all() as any[];
+    for (const m of missingAccMembers) {
+      const accNum = `SHM-SAV-${String(m.id).padStart(6, '0')}`;
+      this.sqliteDb.prepare(
+        'INSERT OR IGNORE INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(accNum, m.id, m.phone, m.name, 'Secure Savings', 'ACTIVE', Number(m.balance || 0), 'System', 'System', nowTimestampISO());
+      this.sqliteDb.prepare(
+        'INSERT OR IGNORE INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out) VALUES (?, ?, ?, 1, 0, 1, ?, 0)'
+      ).run(m.phone, m.id, m.name, 'SMS');
     }
   }
 
@@ -1471,9 +1926,17 @@ export class DatabaseManager {
       } catch (_extErr) {}
       await pool.query(PG_SCHEMA_SQL);
       // Idempotent column migrations on existing Postgres deployments
+      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin'");
+      await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS approval_limit BIGINT NOT NULL DEFAULT 0');
+      await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1');
+      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS staff_code TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT ''");
       await pool.query('ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1');
@@ -1483,6 +1946,47 @@ export class DatabaseManager {
       const existingSettings = await pool.query('SELECT COUNT(*) AS c FROM site_settings');
       if (Number(existingSettings.rows[0]?.c || 0) === 0) {
         await this.migrateSqliteToPostgres(pool);
+      }
+
+      // Seed V2.0 reference tables into Postgres idempotently
+      const svcCount = await pool.query('SELECT COUNT(*) AS c FROM services_catalogue');
+      if (Number(svcCount.rows[0]?.c || 0) === 0) {
+        const localServices = this.sqliteDb.prepare('SELECT code, name, category, description, reporting_category, changes_balance, is_active, sort_order FROM services_catalogue').all() as any[];
+        for (const s of localServices) {
+          await pool.query(
+            'INSERT INTO services_catalogue (code, name, category, description, reporting_category, changes_balance, is_active, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING',
+            [s.code, s.name, s.category, s.description, s.reporting_category, s.changes_balance, s.is_active, s.sort_order]
+          );
+        }
+      }
+      const rtCount = await pool.query('SELECT COUNT(*) AS c FROM transaction_routing_rules');
+      if (Number(rtCount.rows[0]?.c || 0) === 0) {
+        const localRoutes = this.sqliteDb.prepare('SELECT transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref FROM transaction_routing_rules').all() as any[];
+        for (const r of localRoutes) {
+          await pool.query(
+            'INSERT INTO transaction_routing_rules (transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+            [r.transaction_type, r.service_code, r.requires_manager_approval, r.requires_finance_execution, r.allow_teller_intake_ref]
+          );
+        }
+      }
+      const tplCount = await pool.query('SELECT COUNT(*) AS c FROM message_templates');
+      if (Number(tplCount.rows[0]?.c || 0) === 0) {
+        const localTpls = this.sqliteDb.prepare('SELECT template_code, version, title, category, channel, body, is_active FROM message_templates').all() as any[];
+        for (const t of localTpls) {
+          await pool.query(
+            'INSERT INTO message_templates (template_code, version, title, category, channel, body, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING',
+            [t.template_code, t.version, t.title, t.category, t.channel, t.body, t.is_active]
+          );
+        }
+      }
+      const accCount = await pool.query('SELECT COUNT(*) AS c FROM accounts');
+      if (Number(accCount.rows[0]?.c || 0) === 0) {
+        await pool.query(`
+          INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at)
+          SELECT 'SHM-SAV-' || LPAD(id::text, 6, '0'), id, phone, name, 'Secure Savings', 'ACTIVE', COALESCE(balance, 0), 'System', 'System', created_at
+          FROM members
+          ON CONFLICT DO NOTHING
+        `);
       }
 
       // Idempotently replace generic placeholder social links in live Postgres site_settings
@@ -1523,13 +2027,17 @@ export class DatabaseManager {
   private async migrateSqliteToPostgres(pool: Pool): Promise<void> {
     const tables: { name: string; cols: string[]; hasId: boolean }[] = [
       { name: 'site_settings', cols: ['key', 'value'], hasId: false },
-      { name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'created_at'], hasId: true },
+      { name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'role', 'approval_limit', 'is_active', 'phone', 'staff_code', 'created_at'], hasId: true },
       { name: 'hero_slides', cols: ['id', 'badge_text', 'title', 'subtitle', 'cta_text', 'cta_link', 'image_url', 'image_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'testimonials', cols: ['id', 'client_name', 'role', 'location', 'quote', 'photo_url', 'photo_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'investment_plans', cols: ['id', 'name', 'price', 'expected_return', 'duration', 'risk', 'risk_level', 'description', 'image_url', 'image_alt', 'slots_left', 'status', 'badge', 'created_at'], hasId: true },
       { name: 'public_cycles', cols: ['id', 'name', 'contribution', 'payout_duration', 'description', 'image_url', 'image_alt', 'status', 'created_at'], hasId: true },
       { name: 'updates', cols: ['id', 'title', 'category', 'excerpt', 'detail', 'image_url', 'image_alt', 'published_date', 'status'], hasId: true },
+      { name: 'services_catalogue', cols: ['code', 'name', 'category', 'description', 'reporting_category', 'changes_balance', 'is_active', 'sort_order'], hasId: false },
+      { name: 'transaction_routing_rules', cols: ['transaction_type', 'service_code', 'requires_manager_approval', 'requires_finance_execution', 'allow_teller_intake_ref'], hasId: false },
+      { name: 'message_templates', cols: ['id', 'template_code', 'version', 'title', 'category', 'channel', 'body', 'is_active', 'created_at'], hasId: true },
       { name: 'members', cols: ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_hash', 'pg_pass_hash', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at'], hasId: true },
+      { name: 'accounts', cols: ['id', 'account_number', 'member_id', 'member_phone', 'member_name', 'product_type', 'status', 'balance', 'opened_by', 'approved_by', 'activated_at', 'created_at'], hasId: true },
       { name: 'investments', cols: ['id', 'member_id', 'member_phone', 'member_name', 'plan_name', 'amount', 'expected_return', 'duration', 'returns_date', 'status', 'created_at'], hasId: true },
       { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
       { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
@@ -1538,7 +2046,8 @@ export class DatabaseManager {
       { name: 'deletion_requests', cols: ['id', 'full_name', 'phone', 'email', 'reason', 'status', 'requested_at', 'processed_at'], hasId: true },
       { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
       { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
-      { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true }
+      { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true },
+      { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true }
     ];
 
     const client = await pool.connect();
@@ -1638,6 +2147,9 @@ export class DatabaseManager {
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';",
       'ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1;',
@@ -1647,25 +2159,40 @@ export class DatabaseManager {
       ''
     ];
 
-    const exportTables: { name: string; cols: string[]; hasId: boolean }[] = [
-      { name: 'site_settings', cols: ['key', 'value'], hasId: false },
+    const exportTables: { name: string; cols: string[]; hasId: boolean; orderBy?: string }[] = [
+      { name: 'site_settings', cols: ['key', 'value'], hasId: false, orderBy: 'key ASC' },
       ...(includeAuthHashes && includePrivateData
-        ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'created_at'], hasId: true }]
+        ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'role', 'approval_limit', 'is_active', 'phone', 'staff_code', 'created_at'], hasId: true }]
         : []),
       { name: 'hero_slides', cols: ['id', 'badge_text', 'title', 'subtitle', 'cta_text', 'cta_link', 'image_url', 'image_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'testimonials', cols: ['id', 'client_name', 'role', 'location', 'quote', 'photo_url', 'photo_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'investment_plans', cols: ['id', 'name', 'price', 'expected_return', 'duration', 'risk', 'risk_level', 'description', 'image_url', 'image_alt', 'slots_left', 'status', 'badge', 'created_at'], hasId: true },
       { name: 'public_cycles', cols: ['id', 'name', 'contribution', 'payout_duration', 'description', 'image_url', 'image_alt', 'status', 'created_at'], hasId: true },
       { name: 'updates', cols: ['id', 'title', 'category', 'excerpt', 'detail', 'image_url', 'image_alt', 'published_date', 'status'], hasId: true },
+      { name: 'services_catalogue', cols: ['code', 'name', 'category', 'description', 'reporting_category', 'changes_balance', 'is_active', 'sort_order'], hasId: false, orderBy: 'sort_order ASC' },
+      { name: 'transaction_routing_rules', cols: ['transaction_type', 'service_code', 'requires_manager_approval', 'requires_finance_execution', 'allow_teller_intake_ref'], hasId: false, orderBy: 'transaction_type ASC' },
       ...(includePrivateData
         ? [
             {
               name: 'members',
               cols: includeAuthHashes
-                ? ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_hash', 'pg_pass_hash', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at']
-                : ['id', 'name', 'phone', 'email', 'group_name', 'balance', 'total_invested', 'status', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'created_at'],
+                ? ['id', 'name', 'phone', 'email', 'national_id', 'group_name', 'balance', 'total_invested', 'status', 'password_hash', 'pg_pass_hash', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'joined_date', 'notes', 'created_at']
+                : ['id', 'name', 'phone', 'email', 'national_id', 'group_name', 'balance', 'total_invested', 'status', 'password_updated_at', 'password_changed_by', 'age_verified', 'guardian_name', 'joined_date', 'notes', 'created_at'],
               hasId: true
             },
+            { name: 'accounts', cols: ['id', 'account_number', 'member_id', 'member_phone', 'member_name', 'product_type', 'status', 'balance', 'opened_by', 'approved_by', 'activated_at', 'created_at'], hasId: true },
+            { name: 'account_applications', cols: ['id', 'application_code', 'member_id', 'duplicate_match_id', 'full_legal_name', 'primary_phone', 'alternative_contact', 'address_location', 'national_id', 'occupation', 'product_type', 'kyc_id_captured', 'kyc_details_checked', 'kyc_doc_url', 'kyc_verified_by', 'kyc_verified_at', 'terms_accepted', 'comm_pref_recorded', 'sms_opt_in', 'whatsapp_opt_in', 'preferred_channel', 'status', 'created_by_id', 'created_by_name', 'reviewed_by_id', 'reviewed_by_name', 'review_reason', 'generated_account_number', 'opening_balance', 'created_at', 'updated_at'], hasId: true },
+            { name: 'transaction_requests', cols: ['id', 'request_code', 'member_id', 'member_name', 'member_phone', 'account_id', 'account_number', 'service_code', 'transaction_type', 'amount', 'purpose', 'proposed_beneficiary', 'proposed_channel', 'intake_reference', 'supporting_docs_json', 'status', 'created_by_id', 'created_by_name', 'created_by_role', 'manager_id', 'manager_name', 'manager_decision_at', 'decision_reason', 'requires_reapproval', 'created_at', 'updated_at'], hasId: true },
+            { name: 'finance_executions', cols: ['id', 'request_id', 'request_code', 'finance_user_id', 'finance_user_name', 'actual_channel', 'provider', 'provider_tx_id', 'actual_amount', 'actual_beneficiary', 'execution_timestamp', 'evidence_key', 'evidence_url', 'notes', 'idempotency_key', 'status', 'failure_reason', 'created_at', 'updated_at'], hasId: true },
+            { name: 'ledger_entries', cols: ['id', 'entry_code', 'request_id', 'execution_id', 'member_id', 'account_id', 'account_number', 'ledger_bucket', 'transaction_type', 'direction', 'amount', 'principal_part', 'interest_part', 'fee_part', 'penalty_part', 'balance_before', 'balance_after', 'is_reversal', 'reversed_entry_id', 'posted_by_id', 'posted_by_name', 'posted_at'], hasId: true },
+            { name: 'receipts', cols: ['id', 'receipt_number', 'request_id', 'execution_id', 'ledger_entry_id', 'member_id', 'member_name', 'member_phone', 'account_number', 'service_name', 'transaction_type', 'amount', 'payment_reference', 'channel', 'provider', 'issued_at', 'issued_by_name', 'status'], hasId: true },
+            { name: 'reversals', cols: ['id', 'reversal_code', 'original_request_id', 'original_receipt_number', 'original_ledger_entry_id', 'counter_ledger_entry_id', 'amount', 'reason', 'requested_by_id', 'requested_by_name', 'approved_by_id', 'approved_by_name', 'status', 'created_at'], hasId: true },
+            { name: 'advisory_enquiries', cols: ['id', 'enquiry_code', 'service_type', 'reporting_category', 'applicant_name', 'applicant_phone', 'applicant_email', 'organization_name', 'summary', 'details_json', 'assigned_staff_id', 'assigned_staff_name', 'status', 'fee_request_id', 'notes', 'created_at', 'updated_at'], hasId: true },
+            { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true },
+            { name: 'message_templates', cols: ['id', 'template_code', 'version', 'title', 'category', 'channel', 'body', 'is_active', 'created_at'], hasId: true },
+            { name: 'message_campaigns', cols: ['id', 'campaign_code', 'title', 'category', 'channel', 'template_id', 'body', 'segment_filter_json', 'recipient_count', 'status', 'created_by_id', 'created_by_name', 'approved_by_id', 'approved_by_name', 'scheduled_at', 'executed_at', 'rate_limit_per_min', 'test_sent_at', 'created_at'], hasId: true },
+            { name: 'message_deliveries', cols: ['id', 'campaign_id', 'category', 'channel', 'recipient_phone', 'recipient_name', 'template_version', 'message_body', 'sender_name', 'approver_name', 'provider_message_id', 'delivery_status', 'failure_reason', 'related_receipt_number', 'sent_at', 'delivered_at', 'created_at'], hasId: true },
+            { name: 'audit_events', cols: ['id', 'event_code', 'actor_id', 'actor_name', 'actor_role', 'action', 'entity_type', 'entity_id', 'reason', 'metadata_json', 'created_at'], hasId: true },
             { name: 'investments', cols: ['id', 'member_id', 'member_phone', 'member_name', 'plan_name', 'amount', 'expected_return', 'duration', 'returns_date', 'status', 'created_at'], hasId: true },
             { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
             { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
@@ -1680,7 +2207,7 @@ export class DatabaseManager {
     ];
 
     for (const t of exportTables) {
-      const orderCol = t.hasId ? 'id ASC' : 'key ASC';
+      const orderCol = t.orderBy || (t.hasId ? 'id ASC' : 'key ASC');
       const rows = await this.all<Record<string, unknown>>(`SELECT ${t.cols.join(', ')} FROM ${t.name} ORDER BY ${orderCol}`);
       if (!rows.length) continue;
       chunks.push(`-- ${t.name} (${rows.length} rows)`);

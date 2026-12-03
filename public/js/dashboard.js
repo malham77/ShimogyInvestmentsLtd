@@ -413,6 +413,7 @@
       });
     }
 
+    renderMemberV2(m);
     site.observeReveals(portalSec);
     syncClientAlertControls();
     startPortalPolling();
@@ -424,6 +425,91 @@
         window.ShimogyPWA.syncPushSubscription();
       }
     }
+  }
+
+  function openClientReceiptModal(rec) {
+    var modal = document.getElementById('clientReceiptModal');
+    var bodyEl = document.getElementById('clientReceiptBody');
+    if (!modal || !bodyEl || !rec) return;
+    bodyEl.innerHTML =
+      '<div class="receipt-sheet">' +
+        '<div class="receipt-sheet-header">' +
+          '<div>' +
+            '<h4 class="receipt-sheet-title">SHIMOGY Investment Group Ltd</h4>' +
+            '<div style="font-size:0.82rem;color:var(--text-muted);">Kawempe Tula, Kampala, Uganda · Official Payment Receipt</div>' +
+          '</div>' +
+          '<div class="receipt-number-badge">' + site.escapeHtml(rec.receipt_number || '') + '</div>' +
+        '</div>' +
+        '<div class="receipt-amount-banner">' +
+          '<span>Confirmed Posted Amount</span>' +
+          '<strong>' + site.formatUGX(rec.amount || 0) + '</strong>' +
+        '</div>' +
+        '<div class="receipt-grid">' +
+          '<div><span class="receipt-field-label">Account Number</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(rec.account_number || (currentMember && currentMember.phone) || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Service</span><span class="receipt-field-value">' + site.escapeHtml(rec.service_name || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Transaction Type</span><span class="receipt-field-value">' + site.escapeHtml(rec.transaction_type || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Channel &amp; Provider</span><span class="receipt-field-value">' + site.escapeHtml((rec.channel || '--') + ' · ' + (rec.provider || '--')) + '</span></div>' +
+          '<div><span class="receipt-field-label">Payment Reference</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(rec.payment_reference || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Issued Timestamp</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(String(rec.issued_at || '').replace('T', ' ').slice(0, 19)) + '</span></div>' +
+          '<div><span class="receipt-field-label">Verified By</span><span class="receipt-field-value">' + site.escapeHtml(rec.issued_by_name || '--') + '</span></div>' +
+          '<div><span class="receipt-field-label">Status</span><span class="receipt-field-value">' + site.escapeHtml(rec.status || 'ISSUED') + '</span></div>' +
+        '</div>' +
+      '</div>';
+    site.openModal(modal);
+  }
+
+  function renderMemberV2(m) {
+    var accBody = document.getElementById('memberAccountsBody');
+    var accounts = m.accounts || [];
+    if (accBody) {
+      accBody.innerHTML = accounts.map(function (a) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num"><strong>' + site.escapeHtml(a.account_number || '') + '</strong></td>' +
+            '<td>' + site.escapeHtml(a.product_type || '') + '</td>' +
+            '<td class="tabular-nums"><strong>' + site.formatUGX(a.balance || 0) + '</strong></td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(a.activated_at || '').slice(0, 10) || '--') + '</td>' +
+            '<td><span class="status-badge ' + (String(a.status).toUpperCase() === 'ACTIVE' ? 'status-active' : 'status-pending') + '">' + site.escapeHtml(a.status || 'ACTIVE') + '</span></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="5">No SHIMOGY account numbers assigned yet.</td></tr>';
+    }
+
+    var recBody = document.getElementById('memberReceiptsBody');
+    var receipts = m.receipts || [];
+    if (recBody) {
+      recBody.innerHTML = receipts.map(function (r, idx) {
+        return (
+          '<tr>' +
+            '<td class="font-mono-num"><strong>' + site.escapeHtml(r.receipt_number || '') + '</strong></td>' +
+            '<td>' + site.escapeHtml(r.service_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type || '') + '</div></td>' +
+            '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount || 0) + '</strong></td>' +
+            '<td>' + site.escapeHtml((r.channel || '') + (r.payment_reference ? ' · ' + r.payment_reference : '')) + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 10) || '--') + '</td>' +
+            '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View Receipt</button></td>' +
+          '</tr>'
+        );
+      }).join('') || '<tr><td colspan="6">No official payment receipts issued yet.</td></tr>';
+
+      recBody.querySelectorAll('.mem-view-receipt-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var rec = receipts[Number(btn.getAttribute('data-idx'))];
+          if (rec) openClientReceiptModal(rec);
+        });
+      });
+    }
+
+    var cc = m.comm_consent || {};
+    var chEl = document.getElementById('memPrefChannel');
+    var smsEl = document.getElementById('memPrefSms');
+    var waEl = document.getElementById('memPrefWa');
+    var promoEl = document.getElementById('memPrefPromo');
+    var optEl = document.getElementById('memPrefOptOut');
+    if (chEl) chEl.value = cc.preferred_channel || 'SMS';
+    if (smsEl) smsEl.checked = cc.sms_opt_in !== false;
+    if (waEl) waEl.checked = !!cc.whatsapp_opt_in;
+    if (promoEl) promoEl.checked = !!cc.promotional_opt_in;
+    if (optEl) optEl.checked = !!cc.opted_out;
   }
 
   function renderNotifications(notifications) {
@@ -816,6 +902,59 @@
       return '<li><strong>' + site.escapeHtml(u.title) + '</strong> (' + site.escapeHtml(u.published_date) + ') — ' + site.escapeHtml(u.excerpt) + '</li>';
     }).join('');
   });
+
+  // Client Receipt Modal & Communication Preferences Bindings
+  var closeClientRecBtn = document.getElementById('closeClientReceiptModal');
+  if (closeClientRecBtn) {
+    closeClientRecBtn.addEventListener('click', function () {
+      site.closeModal(document.getElementById('clientReceiptModal'));
+    });
+  }
+  var printClientRecBtn = document.getElementById('printClientReceiptBtn');
+  if (printClientRecBtn) {
+    printClientRecBtn.addEventListener('click', function () {
+      document.body.classList.add('printing-receipt');
+      window.print();
+      setTimeout(function () { document.body.classList.remove('printing-receipt'); }, 600);
+    });
+  }
+
+  var commPrefForm = document.getElementById('memberCommPrefForm');
+  if (commPrefForm) {
+    commPrefForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('memberCommPrefFeedback');
+      if (fb) fb.innerHTML = '';
+      var token = getToken();
+      if (!token) return;
+      site.apiFetch('/api/member/preferences', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        },
+        body: JSON.stringify({
+          preferred_channel: (document.getElementById('memPrefChannel') && document.getElementById('memPrefChannel').value) || 'SMS',
+          sms_opt_in: !!(document.getElementById('memPrefSms') && document.getElementById('memPrefSms').checked),
+          whatsapp_opt_in: !!(document.getElementById('memPrefWa') && document.getElementById('memPrefWa').checked),
+          promotional_opt_in: !!(document.getElementById('memPrefPromo') && document.getElementById('memPrefPromo').checked),
+          opted_out: !!(document.getElementById('memPrefOptOut') && document.getElementById('memPrefOptOut').checked)
+        })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not update preferences.') + '</div>';
+            return;
+          }
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">SMS and WhatsApp communication preferences updated.</div>';
+          loadMemberProfile();
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error saving communication preferences.</div>';
+        });
+    });
+  }
 
   loadMemberProfile();
 })();

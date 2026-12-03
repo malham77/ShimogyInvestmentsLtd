@@ -6,6 +6,9 @@
 /cycles      /cycles.html       200
 /savings     /savings.html      200
 /loans       /loans.html        200
+/consultation /consultation.html 200
+/advisory    /consultation.html 200
+/partnership /partnership.html  200
 /updates     /updates.html      200
 /about       /about.html        200
 /privacy     /privacy.html      200

@@ -10,6 +10,8 @@ var SHELL_ASSETS = [
   './cycles.html',
   './savings.html',
   './loans.html',
+  './consultation.html',
+  './partnership.html',
   './updates.html',
   './about.html',
   './dashboard.html',

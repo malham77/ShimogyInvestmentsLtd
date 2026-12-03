@@ -283,6 +283,8 @@ interface AuthenticatedRequest extends Request {
     role: string;
     user_id: number;
     identifier: string;
+    staff_name?: string;
+    approval_limit?: number;
   };
 }
 
@@ -318,6 +320,41 @@ function asyncHandler(fn: (req: AuthenticatedRequest, res: Response, next: NextF
   };
 }
 
+const STAFF_ROLES = new Set(['operations', 'manager', 'finance', 'admin']);
+
+async function logAuditEvent(
+  actor: { id?: number; name?: string; role?: string } | null | undefined,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  reason = '',
+  metadata: Record<string, unknown> = {},
+  runner?: { run: (sql: string, params?: unknown[]) => Promise<any> }
+) {
+  try {
+    const code = `AUD-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const target = runner || db;
+    await target.run(
+      `INSERT INTO audit_events (event_code, actor_id, actor_name, actor_role, action, entity_type, entity_id, reason, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        code,
+        Number(actor?.id || 0),
+        String(actor?.name || 'System').slice(0, 120),
+        String(actor?.role || 'system').slice(0, 40),
+        String(action || 'EVENT').slice(0, 80),
+        String(entityType || 'system').slice(0, 80),
+        String(entityId ?? '').slice(0, 120),
+        String(reason || '').slice(0, 500),
+        JSON.stringify(metadata || {}).slice(0, 4000),
+        nowTimestampISO()
+      ]
+    );
+  } catch (err) {
+    console.warn('Audit log write warning:', err);
+  }
+}
+
 async function getSessionFromHeader(req: Request) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -331,12 +368,17 @@ async function getSessionFromHeader(req: Request) {
 
     if (isAdm) {
       const admin = await ensureAdminRowForEmail(sbUser.email, sbUser.name, sbUser.isMetadataAdmin);
-      if (!admin) return null;
+      if (!admin || Number(admin.is_active ?? 1) === 0) return null;
+      const role = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
+        ? String(admin.role || 'admin').toLowerCase()
+        : 'admin';
       return {
         token,
-        role: 'admin',
+        role,
         user_id: Number(admin.id),
-        identifier: String(admin.email)
+        identifier: String(admin.email),
+        staff_name: String(admin.name || admin.email),
+        approval_limit: Number(admin.approval_limit || 0)
       };
     }
 
@@ -358,20 +400,59 @@ async function getSessionFromHeader(req: Request) {
     'SELECT token, role, user_id, identifier, expires_at FROM auth_sessions WHERE token = ? AND expires_at > ?',
     [token, nowIso]
   );
-  return row || null;
+  if (!row) return null;
+  if (STAFF_ROLES.has(String(row.role || '').toLowerCase())) {
+    const staffRow = await db.get<{ id: number; name: string; role: string; is_active: number; approval_limit: number }>(
+      'SELECT id, name, role, is_active, approval_limit FROM admin_users WHERE id = ?',
+      [row.user_id]
+    );
+    if (!staffRow || Number(staffRow.is_active ?? 1) === 0) return null;
+    const effectiveRole = STAFF_ROLES.has(String(staffRow.role || '').toLowerCase())
+      ? String(staffRow.role).toLowerCase()
+      : 'admin';
+    return {
+      ...row,
+      role: effectiveRole,
+      staff_name: String(staffRow.name || row.identifier),
+      approval_limit: Number(staffRow.approval_limit || 0)
+    };
+  }
+  return row;
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   getSessionFromHeader(req)
     .then((session) => {
       if (!session || session.role !== 'admin') {
-        res.status(401).json({ error: 'Admin authentication required.' });
+        res.status(401).json({ error: 'Administrator authentication required.' });
         return;
       }
       req.authSession = session;
       next();
     })
     .catch(next);
+}
+
+function requireStaffRole(...allowedRoles: string[]) {
+  const allowed = new Set(allowedRoles.map((r) => r.toLowerCase()));
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    getSessionFromHeader(req)
+      .then((session) => {
+        if (!session || !STAFF_ROLES.has(String(session.role || '').toLowerCase())) {
+          res.status(401).json({ error: 'Staff authentication required.' });
+          return;
+        }
+        if (allowed.size > 0 && !allowed.has(String(session.role).toLowerCase())) {
+          res.status(403).json({
+            error: `Access denied for role "${session.role}". Required role: ${Array.from(allowed).join(' or ')}.`
+          });
+          return;
+        }
+        req.authSession = session;
+        next();
+      })
+      .catch(next);
+  };
 }
 
 function requireMemberOrAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -515,13 +596,29 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     returns_date: inv.returns_date || computeReturnsDate(String(inv.created_at || todayISO()), String(inv.duration || '60 Days'))
   }));
 
+  const [rawAccounts, rawReceipts, commConsent] = await Promise.all([
+    db.all('SELECT * FROM accounts WHERE member_id = ? ORDER BY id DESC', [memberId]),
+    db.all("SELECT * FROM receipts WHERE member_id = ? AND status IN ('EXECUTED_POSTED', 'REVERSED') ORDER BY id DESC LIMIT 40", [memberId]),
+    db.get('SELECT * FROM communications_consent WHERE member_id = ? OR phone = ? LIMIT 1', [memberId, matchPhone])
+  ]);
+
   const profile: Record<string, any> = {
     ...sanitizeMember(member),
     investments: normalizedInvestments,
     savings,
     loans,
     cycles,
-    notifications
+    notifications,
+    accounts: rawAccounts,
+    receipts: rawReceipts,
+    comm_consent: commConsent || {
+      phone: member.phone,
+      sms_opt_in: 1,
+      whatsapp_opt_in: 0,
+      promotional_opt_in: 1,
+      preferred_channel: 'SMS',
+      opted_out: 0
+    }
   };
   if (includeAudit) {
     profile.password_changes = rawPasswordChanges;
@@ -1022,19 +1119,86 @@ app.get(
   asyncHandler(async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    const [settingsRows, heroSlides, testimonials, plans, publicCycles, updates] = await Promise.all([
+    const [settingsRows, heroSlides, testimonials, plans, publicCycles, updates, servicesCatalogue] = await Promise.all([
       db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings'),
       db.all('SELECT * FROM hero_slides WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
       db.all('SELECT * FROM testimonials WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
       db.all('SELECT * FROM investment_plans ORDER BY price ASC, id ASC'),
       db.all('SELECT * FROM public_cycles ORDER BY id ASC'),
-      db.all("SELECT * FROM updates WHERE status = 'published' ORDER BY published_date DESC, id DESC")
+      db.all("SELECT * FROM updates WHERE status = 'published' ORDER BY published_date DESC, id DESC"),
+      db.all('SELECT * FROM services_catalogue WHERE is_active = 1 ORDER BY sort_order ASC')
     ]);
 
     const settings: Record<string, string> = {};
     for (const row of settingsRows) settings[row.key] = row.value;
 
-    res.json({ settings, heroSlides, testimonials, plans, publicCycles, updates });
+    res.json({ settings, heroSlides, testimonials, plans, publicCycles, updates, servicesCatalogue });
+  })
+);
+
+// Public Business Consultation & Business Partnership Enquiries (does NOT change financial balances)
+app.post(
+  '/api/enquiries',
+  submitLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const serviceType = String(b.service_type || '').trim().toLowerCase();
+    if (serviceType !== 'business_consultation' && serviceType !== 'business_partnership') {
+      res.status(400).json({ error: 'Service type must be business_consultation or business_partnership.' });
+      return;
+    }
+    const applicantName = String(b.applicant_name || '').trim().slice(0, 140);
+    const applicantPhone = normalizePhone(String(b.applicant_phone || ''));
+    if (!applicantName || !applicantPhone) {
+      res.status(400).json({ error: 'Applicant name and phone number are required.' });
+      return;
+    }
+    if (!b.age_confirmed) {
+      res.status(400).json({ error: 'Please confirm terms and age policy before submitting.' });
+      return;
+    }
+    const applicantEmail = String(b.applicant_email || '').trim().slice(0, 160);
+    const orgName = String(b.organization_name || '').trim().slice(0, 160);
+    const summary = String(b.summary || b.scope || '').trim().slice(0, 600);
+    const reportingCat = serviceType === 'business_partnership' ? 'Business Partnership' : 'Business Consultation';
+    const year = new Date().getUTCFullYear();
+    const randSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const enquiryCode = `ENQ-${year}-${Date.now().toString().slice(-4)}${randSuffix}`;
+    const detailsObj = typeof b.details === 'object' && b.details !== null ? b.details : {};
+    const info = await db.run(
+      `INSERT INTO advisory_enquiries
+       (enquiry_code, service_type, reporting_category, applicant_name, applicant_phone, applicant_email, organization_name, summary, details_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?)`,
+      [
+        enquiryCode,
+        serviceType,
+        reportingCat,
+        applicantName,
+        applicantPhone,
+        applicantEmail,
+        orgName,
+        summary || reportingCat + ' enquiry',
+        JSON.stringify(detailsObj).slice(0, 4000),
+        nowTimestampISO(),
+        nowTimestampISO()
+      ]
+    );
+    await logAuditEvent(
+      { id: 0, name: applicantName, role: 'public' },
+      'ADVISORY_ENQUIRY_CREATED',
+      'advisory_enquiries',
+      info.lastInsertRowid,
+      '',
+      { enquiry_code: enquiryCode, service_type: serviceType }
+    );
+    res.status(201).json({
+      success: true,
+      id: info.lastInsertRowid,
+      enquiry_code: enquiryCode,
+      service_type: serviceType,
+      status: 'NEW',
+      balance_impact: 0
+    });
   })
 );
 
@@ -1325,6 +1489,57 @@ app.post(
   })
 );
 
+app.post(
+  '/api/member/preferences',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT id, name, phone FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const smsOpt = b.sms_opt_in === false || b.sms_opt_in === 0 ? 0 : 1;
+    const waOpt = b.whatsapp_opt_in ? 1 : 0;
+    const promoOpt = b.promotional_opt_in === false || b.promotional_opt_in === 0 ? 0 : 1;
+    const optedOut = b.opted_out ? 1 : 0;
+    const preferredChannel = String(b.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS';
+    const normPhone = normalizePhone(String(member.phone || ''));
+    const now = nowTimestampISO();
+
+    await db.run(
+      `INSERT INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(phone) DO UPDATE SET
+         member_id = excluded.member_id,
+         member_name = excluded.member_name,
+         sms_opt_in = excluded.sms_opt_in,
+         whatsapp_opt_in = excluded.whatsapp_opt_in,
+         promotional_opt_in = excluded.promotional_opt_in,
+         preferred_channel = excluded.preferred_channel,
+         opted_out = excluded.opted_out,
+         updated_at = excluded.updated_at`,
+      [normPhone, member.id, member.name, smsOpt, waOpt, promoOpt, preferredChannel, optedOut, now]
+    );
+    res.json({
+      success: true,
+      comm_consent: {
+        phone: normPhone,
+        sms_opt_in: smsOpt,
+        whatsapp_opt_in: waOpt,
+        promotional_opt_in: promoOpt,
+        preferred_channel: preferredChannel,
+        opted_out: optedOut
+      }
+    });
+  })
+);
+
 // Exit public cycle or Stop custom cycle from Client Portal (ownership-verified)
 app.post(
   '/api/member/cycles/:id/action',
@@ -1568,9 +1783,35 @@ app.post(
     const envOverrideMatch =
       hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
 
+    if (admin && Number(admin.is_active ?? 1) === 0) {
+      res.status(403).json({ error: 'This staff account has been suspended. Contact an Administrator.' });
+      return;
+    }
+
     if (admin && (verifyPassword(rawPass, admin.password_hash) || envOverrideMatch)) {
-      const token = await createSession('admin', Number(admin.id), admin.email);
-      res.json({ token, admin: { id: admin.id, email: admin.email, name: admin.name } });
+      const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
+        ? String(admin.role || 'admin').toLowerCase()
+        : 'admin';
+      const token = await createSession(staffRole, Number(admin.id), admin.email);
+      await logAuditEvent(
+        { id: Number(admin.id), name: String(admin.name), role: staffRole },
+        'STAFF_LOGIN',
+        'admin_users',
+        admin.id,
+        '',
+        { email: admin.email, role: staffRole }
+      );
+      res.json({
+        token,
+        admin: {
+          id: admin.id,
+          email: admin.email,
+          name: admin.name,
+          role: staffRole,
+          approval_limit: Number(admin.approval_limit || 0),
+          staff_code: admin.staff_code || ''
+        }
+      });
       return;
     }
 
@@ -1582,22 +1823,38 @@ app.post(
         sbAuth.user.name,
         sbAuth.user.isMetadataAdmin
       );
-      if (!authorizedAdmin) {
+      if (!authorizedAdmin || Number(authorizedAdmin.is_active ?? 1) === 0) {
         res.status(403).json({
-          error: `This Supabase Auth account (${sbAuth.user.email}) is not authorized as a SHIMOGY administrator.`
+          error: `This Supabase Auth account (${sbAuth.user.email}) is not authorized or is inactive.`
         });
         return;
       }
+      const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
+        ? String(authorizedAdmin.role || 'admin').toLowerCase()
+        : 'admin';
+      await logAuditEvent(
+        { id: Number(authorizedAdmin.id), name: String(authorizedAdmin.name), role: staffRole },
+        'STAFF_LOGIN_SUPABASE',
+        'admin_users',
+        authorizedAdmin.id
+      );
       res.json({
         token: `sb_adm_${sbAuth.access_token}`,
         refresh_token: sbAuth.refresh_token,
         supabaseAuth: true,
-        admin: { id: authorizedAdmin.id, email: authorizedAdmin.email, name: authorizedAdmin.name }
+        admin: {
+          id: authorizedAdmin.id,
+          email: authorizedAdmin.email,
+          name: authorizedAdmin.name,
+          role: staffRole,
+          approval_limit: Number(authorizedAdmin.approval_limit || 0),
+          staff_code: authorizedAdmin.staff_code || ''
+        }
       });
       return;
     }
 
-    res.status(401).json({ error: 'Invalid admin email or password.' });
+    res.status(401).json({ error: 'Invalid staff email or password.' });
   })
 );
 
@@ -1627,27 +1884,42 @@ app.post(
     if (!admin && bootstrappedEmails.has(gUser.email)) {
       const randomPass = crypto.randomBytes(24).toString('hex');
       const info = await db.run(
-        'INSERT INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)',
+        "INSERT INTO admin_users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')",
         [gUser.email, gUser.name || 'SHIMOGY Administrator', hashPassword(randomPass)]
       );
       admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
     }
-    if (!admin) {
+    if (!admin || Number(admin.is_active ?? 1) === 0) {
       res.status(403).json({
-        error: `This Google account (${gUser.email}) is not authorized as a SHIMOGY administrator.`
+        error: `This Google account (${gUser.email}) is not authorized as an active SHIMOGY staff account.`
       });
       return;
     }
-    const token = await createSession('admin', Number(admin.id), admin.email);
-    res.json({ token, admin: { id: admin.id, email: admin.email, name: admin.name } });
+    const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
+      ? String(admin.role || 'admin').toLowerCase()
+      : 'admin';
+    const token = await createSession(staffRole, Number(admin.id), admin.email);
+    res.json({
+      token,
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        name: admin.name,
+        role: staffRole,
+        approval_limit: Number(admin.approval_limit || 0),
+        staff_code: admin.staff_code || ''
+      }
+    });
   })
 );
 
 app.get(
   '/api/admin/me',
-  requireAdmin,
+  requireStaffRole(),
   asyncHandler(async (req, res) => {
-    const admin = await db.get('SELECT id, email, name FROM admin_users WHERE id = ?', [req.authSession!.user_id]);
+    const admin = await db.get('SELECT id, email, name, role, approval_limit, is_active, phone, staff_code FROM admin_users WHERE id = ?', [
+      req.authSession!.user_id
+    ]);
     res.json({ admin });
   })
 );
@@ -1656,7 +1928,9 @@ app.get(
   '/api/admin/admins',
   requireAdmin,
   asyncHandler(async (_req, res) => {
-    const admins = await db.all('SELECT id, email, name, created_at FROM admin_users ORDER BY id ASC');
+    const admins = await db.all(
+      "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
+    );
     res.json({ admins });
   })
 );
@@ -1666,25 +1940,38 @@ app.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const cleanEmail = String((req.body && req.body.email) || '').trim().toLowerCase();
-    const cleanName = String((req.body && req.body.name) || 'SHIMOGY Administrator').trim().slice(0, 120);
+    const cleanName = String((req.body && req.body.name) || 'SHIMOGY Staff User').trim().slice(0, 120);
+    const rawRole = String((req.body && req.body.role) || 'admin').trim().toLowerCase();
+    const role = STAFF_ROLES.has(rawRole) ? rawRole : 'admin';
+    const approvalLimit = Math.max(0, Math.round(Number((req.body && req.body.approval_limit) || 0) || 0));
+    const phone = String((req.body && req.body.phone) || '').trim().slice(0, 32);
+    const rawPass = String((req.body && req.body.password) || '').trim();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      res.status(400).json({ error: 'Please enter a valid administrator email address.' });
+      res.status(400).json({ error: 'Please enter a valid staff email address.' });
       return;
     }
     const existing = await db.get<{ id: number }>('SELECT id FROM admin_users WHERE lower(email) = lower(?)', [
       cleanEmail
     ]);
     if (existing) {
-      res.status(409).json({ error: 'This email is already authorized as a SHIMOGY administrator.' });
+      res.status(409).json({ error: 'This email is already registered as a SHIMOGY staff account.' });
       return;
     }
-    const randomPass = crypto.randomBytes(24).toString('hex');
-    const info = await db.run('INSERT INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)', [
-      cleanEmail,
-      cleanName || 'SHIMOGY Administrator',
-      hashPassword(randomPass)
-    ]);
-    res.status(201).json({ id: info.lastInsertRowid, email: cleanEmail, name: cleanName });
+    const passToHash = rawPass && rawPass.length >= 6 ? rawPass : crypto.randomBytes(24).toString('hex');
+    const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const info = await db.run(
+      'INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+      [cleanEmail, cleanName || 'SHIMOGY Staff User', hashPassword(passToHash), role, approvalLimit, phone, staffCode]
+    );
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
+      'STAFF_USER_CREATED',
+      'admin_users',
+      info.lastInsertRowid,
+      '',
+      { email: cleanEmail, role, approval_limit: approvalLimit }
+    );
+    res.status(201).json({ id: info.lastInsertRowid, email: cleanEmail, name: cleanName, role, approval_limit: approvalLimit, staff_code: staffCode });
   })
 );
 
@@ -1694,7 +1981,7 @@ app.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
-      res.status(400).json({ error: 'Invalid administrator ID.' });
+      res.status(400).json({ error: 'Invalid staff ID.' });
       return;
     }
     if (id === Number(req.authSession!.user_id)) {
@@ -1702,6 +1989,12 @@ app.delete(
       return;
     }
     await db.run('DELETE FROM admin_users WHERE id = ?', [id]);
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
+      'STAFF_USER_DELETED',
+      'admin_users',
+      id
+    );
     res.json({ success: true });
   })
 );
@@ -3455,6 +3748,2371 @@ app.post(
     }
 
     res.json({ success: true, status: action === 'approve' ? 'approved' : 'declined' });
+  })
+);
+
+// ============================================================
+// V2.0 STAFF OPERATIONS, LEDGER, RECEIPTS, ADVISORY & COMMS API
+// ============================================================
+
+const ACCOUNT_PRODUCT_PREFIX: Record<string, string> = {
+  'Secure Savings': 'SAV',
+  Savings: 'SAV',
+  'Smart Loans': 'LON',
+  Loans: 'LON',
+  'Smart Investment Opportunities': 'INV',
+  Investment: 'INV',
+  Investments: 'INV',
+  'Saving Cycles': 'CYC',
+  'Saving Cycle': 'CYC'
+};
+
+function getBucketAndDirectionForTx(transactionType: string, serviceCode: string): {
+  bucket: 'savings' | 'investments' | 'cycles' | 'loans' | 'fees';
+  direction: 'CREDIT' | 'DEBIT';
+} {
+  const tx = String(transactionType || '').toLowerCase();
+  const svc = String(serviceCode || '').toLowerCase();
+  if (tx.includes('loan_disbursement')) return { bucket: 'loans', direction: 'DEBIT' };
+  if (tx.includes('loan_repayment')) return { bucket: 'loans', direction: 'CREDIT' };
+  if (tx.includes('investment_contribution')) return { bucket: 'investments', direction: 'CREDIT' };
+  if (tx.includes('investment_return')) return { bucket: 'investments', direction: 'DEBIT' };
+  if (tx.includes('cycle_contribution')) return { bucket: 'cycles', direction: 'CREDIT' };
+  if (tx.includes('cycle_payout')) return { bucket: 'cycles', direction: 'DEBIT' };
+  if (tx.includes('withdrawal') || tx.includes('refund')) {
+    if (svc.includes('invest')) return { bucket: 'investments', direction: 'DEBIT' };
+    if (svc.includes('cycle')) return { bucket: 'cycles', direction: 'DEBIT' };
+    return { bucket: 'savings', direction: 'DEBIT' };
+  }
+  if (tx.includes('fee')) return { bucket: 'fees', direction: 'CREDIT' };
+  if (svc.includes('invest')) return { bucket: 'investments', direction: 'CREDIT' };
+  if (svc.includes('cycle')) return { bucket: 'cycles', direction: 'CREDIT' };
+  if (svc.includes('loan')) return { bucket: 'loans', direction: 'CREDIT' };
+  return { bucket: 'savings', direction: 'CREDIT' };
+}
+
+function containsCredentialLeak(body: string): string | null {
+  const txt = String(body || '');
+  if (/\b(?:password|passcode|otp|secret\s*key)\b/i.test(txt) || /\bpin\s*(?:number|code|is|:)\b/i.test(txt)) {
+    return 'Security policy: Passwords, PINs, OTPs, and login credentials must NEVER be included in SMS or WhatsApp messages.';
+  }
+  return null;
+}
+
+function containsSensitiveBulkData(body: string): string | null {
+  const credErr = containsCredentialLeak(body);
+  if (credErr) return credErr;
+  const txt = String(body || '');
+  if (/SHM-(?:SAV|LON|INV|CYC|R)-\d{4,}/i.test(txt)) {
+    return 'Full account numbers or receipt numbers (SHM-...) cannot be sent in bulk SMS.';
+  }
+  if (/\b(?:UGX|USH)\s*[\d,]{4,}/i.test(txt)) {
+    return 'Specific UGX balances or loan amounts cannot be sent in bulk SMS.';
+  }
+  if (/\b(?:CM|CF)[A-Z0-9]{10,14}\b/i.test(txt)) {
+    return 'National ID numbers (NIN) cannot be exposed in bulk SMS.';
+  }
+  return null;
+}
+
+function csvCell(v: unknown): string {
+  let s = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+async function generateUniqueAccountNumber(productType: string, runner: { get: typeof db.get; all: typeof db.all }): Promise<string> {
+  const prefix = ACCOUNT_PRODUCT_PREFIX[productType] || 'SAV';
+  const rows = await runner.all<{ account_number: string }>(
+    'SELECT account_number FROM accounts WHERE account_number LIKE ?',
+    [`SHM-${prefix}-%`]
+  );
+  let maxSeq = 180;
+  for (const r of rows) {
+    const m = String(r.account_number || '').match(/(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `SHM-${prefix}-${String(maxSeq + 1).padStart(6, '0')}`;
+}
+
+async function generatePermanentReceiptNumber(runner: { all: typeof db.all }): Promise<string> {
+  const rows = await runner.all<{ receipt_number: string }>('SELECT receipt_number FROM receipts ORDER BY id DESC LIMIT 100');
+  let maxSeq = 0;
+  for (const r of rows) {
+    const m = String(r.receipt_number || '').match(/SHM-R-(\d+)$/i);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `SHM-R-${String(maxSeq + 1).padStart(6, '0')}`;
+}
+
+interface DispatchMessageOpts {
+  category: string;
+  recipientPhone: string;
+  recipientName: string;
+  body: string;
+  senderName: string;
+  approverName?: string;
+  templateVersion?: string;
+  relatedReceiptNumber?: string;
+  campaignId?: number | null;
+  forceChannel?: 'SMS' | 'WHATSAPP';
+  isTransactional?: boolean;
+  includeWhatsappFallback?: boolean;
+  simulateWhatsappFailure?: boolean;
+  simulateSmsFailure?: boolean;
+}
+
+async function dispatchClientMessage(opts: DispatchMessageOpts) {
+  const phone = normalizePhone(opts.recipientPhone);
+  const consent = await db.get<Record<string, any>>(
+    'SELECT * FROM communications_consent WHERE phone = ? LIMIT 1',
+    [phone]
+  );
+
+  const optedOut = Number(consent?.opted_out || 0) === 1;
+  const smsOptIn = consent ? Number(consent.sms_opt_in ?? 1) === 1 : true;
+  const waOptIn = consent ? Number(consent.whatsapp_opt_in ?? 0) === 1 : false;
+  const promoOptIn = consent ? Number(consent.promotional_opt_in ?? 1) === 1 : true;
+  const isTransactional = Boolean(opts.isTransactional);
+
+  if (containsCredentialLeak(opts.body)) {
+    return {
+      smsStatus: 'BLOCKED_SECURITY_POLICY',
+      whatsappStatus: 'BLOCKED_SECURITY_POLICY',
+      deliveries: [
+        {
+          channel: opts.forceChannel || 'SMS',
+          recipient_phone: phone,
+          status: 'BLOCKED_SECURITY_POLICY',
+          delivery_status: 'BLOCKED_SECURITY_POLICY'
+        }
+      ] as Array<Record<string, any>>
+    };
+  }
+  if (optedOut && !isTransactional) {
+    return {
+      smsStatus: 'BLOCKED_OPT_OUT',
+      whatsappStatus: 'BLOCKED_OPT_OUT',
+      deliveries: [
+        {
+          channel: opts.forceChannel || 'SMS',
+          recipient_phone: phone,
+          status: 'BLOCKED_OPT_OUT',
+          delivery_status: 'BLOCKED_OPT_OUT'
+        }
+      ] as Array<Record<string, any>>
+    };
+  }
+  if (!isTransactional && !promoOptIn) {
+    return {
+      smsStatus: 'BLOCKED_PREFERENCE',
+      whatsappStatus: 'BLOCKED_PREFERENCE',
+      deliveries: [
+        {
+          channel: opts.forceChannel || 'SMS',
+          recipient_phone: phone,
+          status: 'BLOCKED_PREFERENCE',
+          delivery_status: 'BLOCKED_PREFERENCE'
+        }
+      ] as Array<Record<string, any>>
+    };
+  }
+
+  const deliveries: Array<Record<string, any>> = [];
+  const now = nowTimestampISO();
+
+  const trySendChannel = async (channel: 'SMS' | 'WHATSAPP') => {
+    let deliveryStatus = 'SENT';
+    let failureReason = '';
+    let providerId = `${channel === 'SMS' ? 'GW-SMS' : 'GW-WA'}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    if (channel === 'SMS' && opts.simulateSmsFailure) {
+      deliveryStatus = 'FAILED';
+      failureReason = 'Simulated SMS gateway timeout';
+      providerId = '';
+    } else if (channel === 'WHATSAPP' && opts.simulateWhatsappFailure) {
+      deliveryStatus = 'FAILED';
+      failureReason = 'Simulated WhatsApp Business API delivery failure';
+      providerId = '';
+    } else if (channel === 'SMS' && process.env.SMS_GATEWAY_URL && process.env.SMS_API_KEY) {
+      try {
+        const resp = await fetch(process.env.SMS_GATEWAY_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.SMS_API_KEY}`
+          },
+          body: JSON.stringify({ to: phone, message: opts.body, category: opts.category })
+        });
+        if (!resp.ok) {
+          deliveryStatus = 'FAILED';
+          failureReason = `SMS gateway HTTP ${resp.status}`;
+          providerId = '';
+        }
+      } catch (e: any) {
+        deliveryStatus = 'FAILED';
+        failureReason = String(e?.message || 'SMS gateway unreachable');
+        providerId = '';
+      }
+    } else if (channel === 'WHATSAPP' && process.env.WHATSAPP_API_URL && process.env.WHATSAPP_ACCESS_TOKEN) {
+      try {
+        const resp = await fetch(process.env.WHATSAPP_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: phone.replace(/^\+/, ''),
+            type: 'text',
+            text: { body: opts.body }
+          })
+        });
+        if (!resp.ok) {
+          deliveryStatus = 'FAILED';
+          failureReason = `WhatsApp Business API HTTP ${resp.status}`;
+          providerId = '';
+        }
+      } catch (e: any) {
+        deliveryStatus = 'FAILED';
+        failureReason = String(e?.message || 'WhatsApp Business API unreachable');
+        providerId = '';
+      }
+    }
+
+    const info = await db.run(
+      `INSERT INTO message_deliveries
+       (campaign_id, category, channel, recipient_phone, recipient_name, template_version, message_body, sender_name, approver_name, provider_message_id, delivery_status, failure_reason, related_receipt_number, sent_at, delivered_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        opts.campaignId || null,
+        opts.category,
+        channel,
+        phone,
+        opts.recipientName,
+        opts.templateVersion || 'v1',
+        opts.body.slice(0, 1000),
+        opts.senderName,
+        opts.approverName || '',
+        providerId,
+        deliveryStatus,
+        failureReason,
+        opts.relatedReceiptNumber || '',
+        now,
+        deliveryStatus === 'SENT' ? now : '',
+        now
+      ]
+    );
+    const rec = {
+      id: info.lastInsertRowid,
+      channel,
+      recipient_phone: phone,
+      delivery_status: deliveryStatus,
+      provider_message_id: providerId,
+      failure_reason: failureReason
+    };
+    deliveries.push(rec);
+    return rec;
+  };
+
+  let smsStatus = 'SKIPPED';
+  let whatsappStatus = 'SKIPPED';
+
+  if (opts.forceChannel === 'WHATSAPP') {
+    if (waOptIn || isTransactional) {
+      const r = await trySendChannel('WHATSAPP');
+      whatsappStatus = r.delivery_status;
+    } else {
+      whatsappStatus = 'BLOCKED_OPT_OUT';
+      deliveries.push({
+        channel: 'WHATSAPP',
+        recipient_phone: phone,
+        status: 'BLOCKED_OPT_OUT',
+        delivery_status: 'BLOCKED_OPT_OUT'
+      });
+    }
+  } else if (opts.forceChannel === 'SMS') {
+    if (smsOptIn || isTransactional) {
+      const r = await trySendChannel('SMS');
+      smsStatus = r.delivery_status;
+    } else {
+      smsStatus = 'BLOCKED_OPT_OUT';
+      deliveries.push({
+        channel: 'SMS',
+        recipient_phone: phone,
+        status: 'BLOCKED_OPT_OUT',
+        delivery_status: 'BLOCKED_OPT_OUT'
+      });
+    }
+  } else {
+    if (smsOptIn || isTransactional) {
+      const r = await trySendChannel('SMS');
+      smsStatus = r.delivery_status;
+    }
+    if (opts.includeWhatsappFallback || waOptIn) {
+      const rWa = await trySendChannel('WHATSAPP');
+      whatsappStatus = rWa.delivery_status;
+    }
+  }
+
+  return { smsStatus, whatsappStatus, deliveries };
+}
+
+// 1. Staff Operational Console Snapshot
+app.get(
+  '/api/staff/dashboard',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    const staffRow = await db.get<Record<string, any>>(
+      'SELECT id, email, name, role, approval_limit, is_active, phone, staff_code FROM admin_users WHERE id = ?',
+      [session.user_id]
+    );
+    const role = String(staffRow?.role || session.role || 'operations').toLowerCase();
+
+    const [
+      servicesCatalogue,
+      routingRules,
+      rawMembers,
+      accounts,
+      accountApplications,
+      transactionRequests,
+      financeExecutions,
+      ledgerEntries,
+      receipts,
+      reversals,
+      advisoryEnquiries,
+      commConsent,
+      templates,
+      campaigns,
+      deliveries,
+      auditEvents,
+      staffDirectory
+    ] = await Promise.all([
+      db.all('SELECT * FROM services_catalogue ORDER BY sort_order ASC'),
+      db.all('SELECT * FROM transaction_routing_rules ORDER BY transaction_type ASC'),
+      db.all('SELECT * FROM members ORDER BY id DESC'),
+      db.all('SELECT * FROM accounts ORDER BY id DESC'),
+      db.all('SELECT * FROM account_applications ORDER BY id DESC LIMIT 150'),
+      db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 200'),
+      db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 150'),
+      db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 250'),
+      db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 200'),
+      db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 100'),
+      db.all('SELECT * FROM advisory_enquiries ORDER BY id DESC LIMIT 150'),
+      db.all('SELECT * FROM communications_consent ORDER BY id DESC LIMIT 200'),
+      db.all('SELECT * FROM message_templates ORDER BY id ASC'),
+      db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 80'),
+      db.all('SELECT * FROM message_deliveries ORDER BY id DESC LIMIT 200'),
+      db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 250'),
+      db.all(
+        role === 'admin'
+          ? "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
+          : "SELECT id, name, COALESCE(role, 'admin') AS role, COALESCE(staff_code, '') AS staff_code, COALESCE(is_active, 1) AS is_active FROM admin_users ORDER BY id ASC"
+      )
+    ]);
+
+    const members = rawMembers.map(sanitizeMember);
+
+    // Reproducible KPI aggregates from posted ledgers & accounts
+    const activeMembers = members.filter((m) => String(m.status || 'active').toLowerCase() === 'active').length;
+    let totalSavingsLedger = 0;
+    let totalLoanPortfolio = 0;
+    let totalInvestmentsLedger = 0;
+    let totalCyclesLedger = 0;
+    for (const acc of accounts) {
+      const bal = Math.round(Number(acc.balance || 0));
+      const p = String(acc.product_type || '').toLowerCase();
+      if (p.includes('loan')) totalLoanPortfolio += bal;
+      else if (p.includes('invest')) totalInvestmentsLedger += bal;
+      else if (p.includes('cycle')) totalCyclesLedger += bal;
+      else totalSavingsLedger += bal;
+    }
+
+    const pendingTxApprovals = transactionRequests.filter((t) => String(t.status) === 'PENDING').length;
+    const pendingAcctApprovals = accountApplications.filter((a) => String(a.status) === 'PENDING_MANAGER').length;
+    const awaitingFinance = transactionRequests.filter((t) =>
+      ['APPROVED_AWAITING_FINANCE', 'IN_PROGRESS'].includes(String(t.status))
+    ).length;
+    const exceptionsCount = transactionRequests.filter((t) =>
+      ['FAILED', 'RETURNED_FOR_CORRECTION'].includes(String(t.status))
+    ).length;
+    const todayPrefix = todayISO();
+    const executedToday = financeExecutions.filter(
+      (f) => String(f.status) === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').startsWith(todayPrefix)
+    ).length;
+
+    const smsDeliveries = deliveries.filter((d) => String(d.channel) === 'SMS');
+    const smsSent = smsDeliveries.filter((d) => String(d.delivery_status) === 'SENT').length;
+    const smsDeliveryRate = smsDeliveries.length > 0 ? Math.round((smsSent / smsDeliveries.length) * 1000) / 10 : 100;
+
+    // Channel reconciliation summary (today)
+    const channelReconciliation: Record<string, { count: number; total_ugx: number }> = {
+      Cash: { count: 0, total_ugx: 0 },
+      'Mobile Money': { count: 0, total_ugx: 0 },
+      Bank: { count: 0, total_ugx: 0 }
+    };
+    for (const fx of financeExecutions) {
+      if (String(fx.status) !== 'EXECUTED_POSTED') continue;
+      const ch = String(fx.actual_channel || 'Mobile Money');
+      if (!channelReconciliation[ch]) channelReconciliation[ch] = { count: 0, total_ugx: 0 };
+      channelReconciliation[ch].count += 1;
+      channelReconciliation[ch].total_ugx += Math.round(Number(fx.actual_amount || 0));
+    }
+
+    res.json({
+      staffUser: {
+        id: Number(staffRow?.id || session.user_id),
+        email: String(staffRow?.email || session.identifier),
+        name: String(staffRow?.name || session.staff_name || session.identifier),
+        role,
+        approval_limit: Number(staffRow?.approval_limit || 0),
+        staff_code: String(staffRow?.staff_code || '')
+      },
+      kpis: {
+        activeMembers,
+        totalSavingsLedger,
+        totalLoanPortfolio,
+        totalInvestmentsLedger,
+        totalCyclesLedger,
+        pendingApprovals: pendingTxApprovals + pendingAcctApprovals,
+        pendingTxApprovals,
+        pendingAcctApprovals,
+        awaitingFinance,
+        executedToday,
+        exceptionsCount,
+        auditEventsCount: auditEvents.length,
+        receiptsCount: receipts.length,
+        smsDeliveryRate
+      },
+      channelReconciliation,
+      servicesCatalogue,
+      routingRules,
+      members,
+      accounts,
+      accountApplications,
+      transactionRequests,
+      financeExecutions,
+      ledgerEntries,
+      receipts,
+      reversals,
+      advisoryEnquiries,
+      commConsent,
+      templates,
+      campaigns,
+      deliveries,
+      auditEvents,
+      staffUsers: staffDirectory,
+      backupStatus: {
+        databaseMode: db.mode,
+        lastVerifiedAt: nowTimestampISO(),
+        smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL),
+        whatsappConfigured: Boolean(process.env.WHATSAPP_API_URL)
+      }
+    });
+  })
+);
+
+// 2. Staff Users, Roles & Limits Management (Admin Only)
+app.post(
+  '/api/staff/users',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const email = String(b.email || '').trim().toLowerCase();
+    const name = String(b.name || '').trim().slice(0, 120);
+    const rawRole = String(b.role || 'operations').trim().toLowerCase();
+    const role = STAFF_ROLES.has(rawRole) ? rawRole : 'operations';
+    const approvalLimit = Math.max(0, Math.round(Number(b.approval_limit || 0) || 0));
+    const phone = String(b.phone || '').trim().slice(0, 32);
+    const password = String(b.password || '').trim();
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !name) {
+      res.status(400).json({ error: 'Valid staff name and email address are required.' });
+      return;
+    }
+    const existing = await db.get<{ id: number }>('SELECT id FROM admin_users WHERE lower(email) = lower(?)', [email]);
+    if (existing) {
+      res.status(409).json({ error: 'A staff account with that email already exists.' });
+      return;
+    }
+    const passHash = hashPassword(password.length >= 6 ? password : crypto.randomBytes(24).toString('hex'));
+    const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const info = await db.run(
+      `INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      [email, name, passHash, role, approvalLimit, phone, staffCode]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'STAFF_USER_CREATED',
+      'admin_users',
+      info.lastInsertRowid,
+      '',
+      { email, role, approval_limit: approvalLimit, staff_code: staffCode }
+    );
+    res.status(201).json({ id: info.lastInsertRowid, email, name, role, approval_limit: approvalLimit, staff_code: staffCode });
+  })
+);
+
+app.put(
+  '/api/staff/users/:id',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid staff user ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff user not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const nextRoleRaw = String(b.role ?? existing.role ?? 'admin').trim().toLowerCase();
+    const nextRole = STAFF_ROLES.has(nextRoleRaw) ? nextRoleRaw : String(existing.role || 'admin');
+    const nextName = String(b.name ?? existing.name).trim().slice(0, 120);
+    const nextLimit = Math.max(0, Math.round(Number(b.approval_limit ?? existing.approval_limit ?? 0) || 0));
+    const nextActive = b.is_active === false || b.is_active === 0 ? 0 : 1;
+    const nextPhone = String(b.phone ?? existing.phone ?? '').trim().slice(0, 32);
+
+    if (id === Number(req.authSession!.user_id) && (nextActive === 0 || nextRole !== 'admin')) {
+      res.status(400).json({ error: 'You cannot suspend or downgrade your own active Admin account.' });
+      return;
+    }
+
+    await db.run(
+      'UPDATE admin_users SET name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ? WHERE id = ?',
+      [nextName, nextRole, nextLimit, nextActive, nextPhone, id]
+    );
+    if (typeof b.password === 'string' && b.password.trim().length >= 6) {
+      await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(b.password.trim()), id]);
+    }
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'STAFF_USER_UPDATED',
+      'admin_users',
+      id,
+      String(b.reason || ''),
+      { role: nextRole, approval_limit: nextLimit, is_active: nextActive }
+    );
+    res.json({ success: true });
+  })
+);
+
+// 3. Service Catalogue & Transaction Routing Rules (Admin Only)
+app.put(
+  '/api/staff/services/:code',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const code = String(req.params.code || '').trim().toLowerCase();
+    const existing = await db.get<Record<string, any>>('SELECT * FROM services_catalogue WHERE code = ?', [code]);
+    if (!existing) {
+      res.status(404).json({ error: 'Service catalogue entry not found.' });
+      return;
+    }
+    const b = req.body || {};
+    await db.run(
+      `UPDATE services_catalogue SET name = ?, description = ?, reporting_category = ?, is_active = ?, updated_at = ? WHERE code = ?`,
+      [
+        String(b.name ?? existing.name).trim(),
+        String(b.description ?? existing.description).trim(),
+        String(b.reporting_category ?? existing.reporting_category).trim(),
+        b.is_active === false || b.is_active === 0 ? 0 : 1,
+        nowTimestampISO(),
+        code
+      ]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'SERVICE_CATALOGUE_UPDATED',
+      'services_catalogue',
+      code
+    );
+    res.json({ success: true });
+  })
+);
+
+app.put(
+  '/api/staff/routing/:transactionType',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const txType = String(req.params.transactionType || '').trim().toLowerCase();
+    const existing = await db.get<Record<string, any>>(
+      'SELECT * FROM transaction_routing_rules WHERE transaction_type = ?',
+      [txType]
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Routing rule not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const reqMgr = b.requires_manager_approval === false || b.requires_manager_approval === 0 ? 0 : 1;
+    const reqFin = b.requires_finance_execution === false || b.requires_finance_execution === 0 ? 0 : 1;
+    const allowIntakeRef = b.allow_teller_intake_ref === true || b.allow_teller_intake_ref === 1 ? 1 : 0;
+    await db.run(
+      `UPDATE transaction_routing_rules
+       SET requires_manager_approval = ?, requires_finance_execution = ?, allow_teller_intake_ref = ?, updated_at = ?
+       WHERE transaction_type = ?`,
+      [reqMgr, reqFin, allowIntakeRef, nowTimestampISO(), txType]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'ROUTING_RULE_UPDATED',
+      'transaction_routing_rules',
+      txType,
+      '',
+      { requires_manager_approval: reqMgr, requires_finance_execution: reqFin, allow_teller_intake_ref: allowIntakeRef }
+    );
+    res.json({ success: true });
+  })
+);
+
+// 4. Dedicated Open New Member Account Workflow (Duplicate Check, KYC, Manager Review, Activation)
+app.get(
+  '/api/staff/accounts/duplicate-check',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q || q.length < 2) {
+      res.json({ matches: [] });
+      return;
+    }
+    const norm = normalizePhone(q);
+    const likeQ = `%${q.toLowerCase()}%`;
+    const rows = await db.all<Record<string, any>>(
+      `SELECT id, name, phone, email, national_id, status
+       FROM members
+       WHERE LOWER(name) LIKE ? OR phone = ? OR LOWER(email) LIKE ? OR LOWER(national_id) LIKE ?
+       ORDER BY id DESC LIMIT 12`,
+      [likeQ, norm || q, likeQ, likeQ]
+    );
+    res.json({ matches: rows });
+  })
+);
+
+app.post(
+  '/api/staff/account-applications',
+  requireStaffRole('operations', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const fullName = String(b.full_legal_name || '').trim().slice(0, 140);
+    const primaryPhone = normalizePhone(String(b.primary_phone || ''));
+    const productType = String(b.product_type || 'Secure Savings').trim();
+    const submitNow = Boolean(b.submit);
+    if (!fullName || !primaryPhone) {
+      res.status(400).json({ error: 'Full legal name and primary phone number are required.' });
+      return;
+    }
+    if (!ACCOUNT_PRODUCT_PREFIX[productType]) {
+      res.status(400).json({ error: 'Select an approved product: Secure Savings, Smart Loans, Smart Investment Opportunities, or Saving Cycles.' });
+      return;
+    }
+
+    const kycId = b.kyc_id_captured ? 1 : 0;
+    const kycDetails = b.kyc_details_checked ? 1 : 0;
+    const termsAcc = b.terms_accepted ? 1 : 0;
+    const commRec = b.comm_pref_recorded ? 1 : 0;
+    if (submitNow && (!kycId || !kycDetails || !termsAcc || !commRec)) {
+      res.status(400).json({ error: 'Complete all KYC, terms acceptance, and communication preference checks before submitting to Manager.' });
+      return;
+    }
+
+    // Check duplicate active account for same product if existing member selected or phone matches
+    let linkedMemberId = parsePositiveId(b.member_id);
+    if (!linkedMemberId) {
+      const phoneMatch = await db.get<{ id: number }>('SELECT id FROM members WHERE phone = ?', [primaryPhone]);
+      if (phoneMatch) linkedMemberId = Number(phoneMatch.id);
+    }
+
+    const appCode = `ACC-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const status = submitNow ? 'PENDING_MANAGER' : 'DRAFT';
+    const now = nowTimestampISO();
+
+    const info = await db.run(
+      `INSERT INTO account_applications
+       (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, alternative_contact, address_location, national_id, occupation, product_type, kyc_id_captured, kyc_details_checked, kyc_doc_url, kyc_verified_by, kyc_verified_at, terms_accepted, comm_pref_recorded, sms_opt_in, whatsapp_opt_in, preferred_channel, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      [
+        appCode,
+        linkedMemberId || null,
+        linkedMemberId || null,
+        fullName,
+        primaryPhone,
+        String(b.alternative_contact || '').trim().slice(0, 64),
+        String(b.address_location || '').trim().slice(0, 180),
+        String(b.national_id || '').trim().slice(0, 48),
+        String(b.occupation || '').trim().slice(0, 80),
+        productType,
+        kycId,
+        kycDetails,
+        sanitizeUrl(String(b.kyc_doc_url || ''), '', true),
+        kycDetails ? String(req.authSession!.staff_name || req.authSession!.identifier) : '',
+        kycDetails ? now : '',
+        termsAcc,
+        commRec,
+        b.sms_opt_in === false || b.sms_opt_in === 0 ? 0 : 1,
+        b.whatsapp_opt_in ? 1 : 0,
+        String(b.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+        status,
+        Number(req.authSession!.user_id),
+        String(req.authSession!.staff_name || req.authSession!.identifier),
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      submitNow ? 'ACCOUNT_APP_SUBMITTED' : 'ACCOUNT_APP_DRAFTED',
+      'account_applications',
+      info.lastInsertRowid,
+      '',
+      { application_code: appCode, product_type: productType, opening_balance: 0 }
+    );
+    const created = await db.get('SELECT * FROM account_applications WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ application: created });
+  })
+);
+
+app.put(
+  '/api/staff/account-applications/:id',
+  requireStaffRole('operations', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid application ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM account_applications WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Account application not found.' });
+      return;
+    }
+    if (!['DRAFT', 'RETURNED_FOR_CORRECTION'].includes(String(existing.status))) {
+      res.status(409).json({ error: 'Only DRAFT or RETURNED_FOR_CORRECTION applications can be edited.' });
+      return;
+    }
+    const b = req.body || {};
+    const submitNow = Boolean(b.submit);
+    const kycId = b.kyc_id_captured !== undefined ? (b.kyc_id_captured ? 1 : 0) : Number(existing.kyc_id_captured || 0);
+    const kycDetails = b.kyc_details_checked !== undefined ? (b.kyc_details_checked ? 1 : 0) : Number(existing.kyc_details_checked || 0);
+    const termsAcc = b.terms_accepted !== undefined ? (b.terms_accepted ? 1 : 0) : Number(existing.terms_accepted || 0);
+    const commRec = b.comm_pref_recorded !== undefined ? (b.comm_pref_recorded ? 1 : 0) : Number(existing.comm_pref_recorded || 0);
+    if (submitNow && (!kycId || !kycDetails || !termsAcc || !commRec)) {
+      res.status(400).json({ error: 'Complete all KYC and consent checklist items before submitting.' });
+      return;
+    }
+    const nextStatus = submitNow ? 'PENDING_MANAGER' : String(existing.status);
+    await db.run(
+      `UPDATE account_applications
+       SET full_legal_name = ?, primary_phone = ?, alternative_contact = ?, address_location = ?, national_id = ?, occupation = ?, product_type = ?, kyc_id_captured = ?, kyc_details_checked = ?, terms_accepted = ?, comm_pref_recorded = ?, sms_opt_in = ?, whatsapp_opt_in = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        String(b.full_legal_name ?? existing.full_legal_name).trim(),
+        normalizePhone(String(b.primary_phone ?? existing.primary_phone)),
+        String(b.alternative_contact ?? existing.alternative_contact).trim(),
+        String(b.address_location ?? existing.address_location).trim(),
+        String(b.national_id ?? existing.national_id).trim(),
+        String(b.occupation ?? existing.occupation).trim(),
+        String(b.product_type ?? existing.product_type).trim(),
+        kycId,
+        kycDetails,
+        termsAcc,
+        commRec,
+        b.sms_opt_in !== undefined ? (b.sms_opt_in ? 1 : 0) : Number(existing.sms_opt_in ?? 1),
+        b.whatsapp_opt_in !== undefined ? (b.whatsapp_opt_in ? 1 : 0) : Number(existing.whatsapp_opt_in ?? 0),
+        nextStatus,
+        nowTimestampISO(),
+        id
+      ]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      submitNow ? 'ACCOUNT_APP_RESUBMITTED' : 'ACCOUNT_APP_UPDATED',
+      'account_applications',
+      id
+    );
+    const updated = await db.get('SELECT * FROM account_applications WHERE id = ?', [id]);
+    res.json({ application: updated });
+  })
+);
+
+app.post(
+  '/api/staff/account-applications/:id/review',
+  requireStaffRole('manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid application ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM account_applications WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Account application not found.' });
+      return;
+    }
+    if (String(existing.status) !== 'PENDING_MANAGER') {
+      res.status(409).json({ error: 'This application is not awaiting Manager review.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const b = req.body || {};
+    const decision = String(b.decision || '').trim().toLowerCase();
+    const reason = String(b.reason || '').trim();
+    const overrideReason = String(b.override_reason || '').trim();
+
+    if (Number(existing.created_by_id) === Number(session.user_id)) {
+      if (session.role !== 'admin' || overrideReason.length < 8) {
+        res.status(403).json({
+          error: 'Separation of duties: You cannot review an account application you initiated.'
+        });
+        return;
+      }
+    }
+    if (!['approve', 'return', 'reject'].includes(decision)) {
+      res.status(400).json({ error: 'Decision must be approve, return, or reject.' });
+      return;
+    }
+    if ((decision === 'return' || decision === 'reject') && reason.length < 4) {
+      res.status(400).json({ error: 'A clear decision reason is mandatory when returning or rejecting an application.' });
+      return;
+    }
+
+    const now = nowTimestampISO();
+    let nextStatus = 'APPROVED_PENDING_SETUP';
+    let generatedAccNo = String(existing.generated_account_number || '');
+    if (decision === 'return') nextStatus = 'RETURNED_FOR_CORRECTION';
+    else if (decision === 'reject') nextStatus = 'REJECTED';
+    else if (!generatedAccNo) {
+      generatedAccNo = await generateUniqueAccountNumber(String(existing.product_type), db);
+    }
+
+    await db.run(
+      `UPDATE account_applications
+       SET status = ?, reviewed_by_id = ?, reviewed_by_name = ?, review_reason = ?, generated_account_number = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextStatus,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        reason || overrideReason || 'Approved by Manager',
+        generatedAccNo,
+        now,
+        id
+      ]
+    );
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      `ACCOUNT_APP_${decision.toUpperCase()}`,
+      'account_applications',
+      id,
+      reason || overrideReason,
+      { generated_account_number: generatedAccNo, override: Boolean(overrideReason) }
+    );
+    const updated = await db.get('SELECT * FROM account_applications WHERE id = ?', [id]);
+    res.json({ application: updated });
+  })
+);
+
+app.post(
+  '/api/staff/account-applications/:id/activate',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid application ID.' });
+      return;
+    }
+    const appRow = await db.get<Record<string, any>>('SELECT * FROM account_applications WHERE id = ?', [id]);
+    if (!appRow) {
+      res.status(404).json({ error: 'Account application not found.' });
+      return;
+    }
+    if (String(appRow.status) !== 'APPROVED_PENDING_SETUP') {
+      res.status(409).json({ error: 'Application must be Manager-approved (APPROVED_PENDING_SETUP) before activation.' });
+      return;
+    }
+    if (
+      !appRow.kyc_id_captured ||
+      !appRow.kyc_details_checked ||
+      !appRow.terms_accepted ||
+      !appRow.comm_pref_recorded ||
+      !appRow.generated_account_number
+    ) {
+      res.status(400).json({ error: 'Setup checks incomplete: KYC, consent, and generated account number are required.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    let memberId = appRow.member_id ? Number(appRow.member_id) : 0;
+
+    await db.transaction(async (tx) => {
+      if (!memberId) {
+        const existingMember = await tx.get<{ id: number }>('SELECT id FROM members WHERE phone = ?', [
+          appRow.primary_phone
+        ]);
+        if (existingMember) {
+          memberId = Number(existingMember.id);
+        } else {
+          const tempPass = crypto.randomBytes(24).toString('hex');
+          const mInfo = await tx.run(
+            `INSERT INTO members (name, phone, email, national_id, password_hash, status, joined_date, notes)
+             VALUES (?, ?, '', ?, ?, 'active', ?, ?)`,
+            [
+              appRow.full_legal_name,
+              appRow.primary_phone,
+              appRow.national_id || '',
+              hashPassword(tempPass),
+              todayISO(),
+              `Onboarded via ${appRow.application_code} (Address: ${appRow.address_location || 'Kampala'})`
+            ]
+          );
+          memberId = Number(mInfo.lastInsertRowid);
+        }
+      }
+
+      // Opening balance is strictly UGX 0 (no assumed deposit)
+      await tx.run(
+        `INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?, ?, ?)
+         ON CONFLICT(account_number) DO NOTHING`,
+        [
+          appRow.generated_account_number,
+          memberId,
+          appRow.primary_phone,
+          appRow.full_legal_name,
+          appRow.product_type,
+          appRow.created_by_name,
+          appRow.reviewed_by_name,
+          now,
+          now
+        ]
+      );
+
+      await tx.run(
+        `INSERT INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?)
+         ON CONFLICT(phone) DO UPDATE SET
+           member_id = excluded.member_id,
+           member_name = excluded.member_name,
+           sms_opt_in = excluded.sms_opt_in,
+           whatsapp_opt_in = excluded.whatsapp_opt_in,
+           preferred_channel = excluded.preferred_channel,
+           updated_at = excluded.updated_at`,
+        [
+          appRow.primary_phone,
+          memberId,
+          appRow.full_legal_name,
+          appRow.sms_opt_in ?? 1,
+          appRow.whatsapp_opt_in ?? 0,
+          appRow.preferred_channel || 'SMS',
+          now
+        ]
+      );
+
+      await tx.run(
+        `UPDATE account_applications SET member_id = ?, status = 'ACTIVE', opening_balance = 0, updated_at = ? WHERE id = ?`,
+        [memberId, now, id]
+      );
+
+      await tx.run(
+        `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+         VALUES (?, ?, 'account_activated', ?, ?, ?, 0)`,
+        [
+          memberId,
+          appRow.primary_phone,
+          appRow.generated_account_number,
+          'SHIMOGY Account Activated',
+          `Welcome ${appRow.full_legal_name}. Your ${appRow.product_type} account (${appRow.generated_account_number}) is now ACTIVE with opening balance UGX 0.`
+        ]
+      );
+    });
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'ACCOUNT_ACTIVATED',
+      'accounts',
+      appRow.generated_account_number,
+      '',
+      { member_id: memberId, opening_balance: 0 }
+    );
+
+    // Welcome SMS after activation ONLY — strictly NEVER contains passwords or PINs
+    let commResult: any = null;
+    try {
+      const welcomeText = `Welcome to SHIMOGY Investment Group, ${appRow.full_legal_name}. Your ${appRow.product_type} account (${appRow.generated_account_number}) is now active. Visit Kawempe Tula or our portal for support.`;
+      commResult = await dispatchClientMessage({
+        category: 'account_welcome',
+        recipientPhone: String(appRow.primary_phone),
+        recipientName: String(appRow.full_legal_name),
+        body: welcomeText,
+        senderName: String(session.staff_name || 'SHIMOGY Operations'),
+        approverName: String(appRow.reviewed_by_name || ''),
+        isTransactional: true,
+        includeWhatsappFallback: Number(appRow.whatsapp_opt_in || 0) === 1
+      });
+    } catch (e) {
+      console.warn('Non-blocking welcome SMS warning:', e);
+    }
+
+    const updated = await db.get('SELECT * FROM account_applications WHERE id = ?', [id]);
+    const account = await db.get('SELECT * FROM accounts WHERE account_number = ?', [appRow.generated_account_number]);
+    res.json({ application: updated, account, welcomeNotification: commResult });
+  })
+);
+
+// 5. Transaction Requests & Maker-Checker Workflow
+app.post(
+  '/api/staff/transaction-requests',
+  requireStaffRole('operations', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const memberId = parsePositiveId(b.member_id);
+    const serviceCode = String(b.service_code || '').trim().toLowerCase();
+    const transactionType = String(b.transaction_type || '').trim().toLowerCase();
+    const amountNum = toNonNegativeNumber(b.amount);
+    const submitNow = b.submit !== false;
+
+    if (!memberId || !serviceCode || !transactionType || !amountNum || amountNum <= 0) {
+      res.status(400).json({ error: 'Member, service, transaction type, and positive integer UGX amount are required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [memberId]);
+    if (!member) {
+      res.status(404).json({ error: 'Selected member was not found.' });
+      return;
+    }
+
+    let accountId = parsePositiveId(b.account_id);
+    let accountNumber = String(b.account_number || '').trim();
+    if (accountId && !accountNumber) {
+      const acc = await db.get<{ account_number: string }>('SELECT account_number FROM accounts WHERE id = ?', [accountId]);
+      if (acc) accountNumber = acc.account_number;
+    } else if (!accountId) {
+      const acc = await db.get<{ id: number; account_number: string }>(
+        'SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1',
+        [memberId]
+      );
+      if (acc) {
+        accountId = Number(acc.id);
+        accountNumber = acc.account_number;
+      }
+    }
+
+    const docs = Array.isArray(b.supporting_docs)
+      ? b.supporting_docs.map((d: unknown) => String(d).trim()).filter(Boolean).slice(0, 8)
+      : String(b.supporting_docs || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 8);
+
+    const requestCode = `SG-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const status = submitNow ? 'PENDING' : 'DRAFT';
+    const now = nowTimestampISO();
+    const session = req.authSession!;
+
+    // Optional intake reference only when routing rule permits (never required at initiation)
+    const intakeRef = String(b.intake_reference || '').trim().slice(0, 120);
+
+    const info = await db.run(
+      `INSERT INTO transaction_requests
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        requestCode,
+        memberId,
+        String(member.name || 'Member'),
+        String(member.phone || ''),
+        accountId || null,
+        accountNumber,
+        serviceCode,
+        transactionType,
+        amountNum,
+        String(b.purpose || '').trim().slice(0, 400),
+        String(b.proposed_beneficiary || member.name || '').trim().slice(0, 160),
+        String(b.proposed_channel || 'Mobile Money').trim().slice(0, 60),
+        intakeRef,
+        JSON.stringify(docs),
+        status,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        String(session.role || 'operations'),
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      submitNow ? 'TX_REQUEST_SUBMITTED' : 'TX_REQUEST_DRAFTED',
+      'transaction_requests',
+      requestCode,
+      '',
+      { transaction_type: transactionType, amount: amountNum, ledger_impact: 'NONE' }
+    );
+
+    const row = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ request: row, ledger_impact: 'NONE' });
+  })
+);
+
+app.put(
+  '/api/staff/transaction-requests/:id',
+  requireStaffRole('operations', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid transaction request ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM transaction_requests WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Transaction request not found.' });
+      return;
+    }
+    if (!['DRAFT', 'RETURNED_FOR_CORRECTION'].includes(String(existing.status))) {
+      res.status(409).json({ error: 'Only DRAFT or RETURNED_FOR_CORRECTION requests can be modified.' });
+      return;
+    }
+    const session = req.authSession!;
+    if (session.role !== 'admin' && Number(existing.created_by_id) !== Number(session.user_id)) {
+      res.status(403).json({ error: 'You may only edit drafts or returned requests that you initiated.' });
+      return;
+    }
+    const b = req.body || {};
+    const amountNum = b.amount !== undefined ? toNonNegativeNumber(b.amount) : Number(existing.amount);
+    if (!amountNum || amountNum <= 0) {
+      res.status(400).json({ error: 'Amount must be a positive integer in UGX.' });
+      return;
+    }
+    const submitNow = Boolean(b.submit);
+    const nextStatus = submitNow ? 'PENDING' : String(existing.status);
+    await db.run(
+      `UPDATE transaction_requests
+       SET amount = ?, purpose = ?, proposed_beneficiary = ?, proposed_channel = ?, intake_reference = ?, status = ?, requires_reapproval = 0, updated_at = ?
+       WHERE id = ?`,
+      [
+        amountNum,
+        String(b.purpose ?? existing.purpose).trim().slice(0, 400),
+        String(b.proposed_beneficiary ?? existing.proposed_beneficiary).trim().slice(0, 160),
+        String(b.proposed_channel ?? existing.proposed_channel).trim().slice(0, 60),
+        String(b.intake_reference ?? existing.intake_reference).trim().slice(0, 120),
+        nextStatus,
+        nowTimestampISO(),
+        id
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      submitNow ? 'TX_REQUEST_RESUBMITTED' : 'TX_REQUEST_UPDATED',
+      'transaction_requests',
+      String(existing.request_code)
+    );
+    const updated = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [id]);
+    res.json({ request: updated });
+  })
+);
+
+app.post(
+  '/api/staff/transaction-requests/:id/decision',
+  requireStaffRole('manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid transaction request ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM transaction_requests WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Transaction request not found.' });
+      return;
+    }
+    if (!['PENDING', 'RETURNED_FOR_CORRECTION'].includes(String(existing.status))) {
+      res.status(409).json({ error: `Cannot decide request in status "${existing.status}".` });
+      return;
+    }
+
+    const session = req.authSession!;
+    const b = req.body || {};
+    const decision = String(b.decision || '').trim().toLowerCase();
+    const reason = String(b.reason || '').trim();
+    const overrideReason = String(b.override_reason || '').trim();
+
+    if (!['approve', 'return', 'reject'].includes(decision)) {
+      res.status(400).json({ error: 'Decision must be approve, return, or reject.' });
+      return;
+    }
+
+    // Strict Maker-Checker separation
+    if (Number(existing.created_by_id) === Number(session.user_id)) {
+      if (session.role !== 'admin' || overrideReason.length < 8) {
+        res.status(403).json({
+          error: 'Maker-checker enforcement: The initiator cannot approve or decide their own transaction request.'
+        });
+        return;
+      }
+    }
+
+    // Enforce Manager approval limit if set > 0
+    if (decision === 'approve' && session.role === 'manager') {
+      const limit = Number(session.approval_limit || 0);
+      if (limit > 0 && Number(existing.amount) > limit) {
+        res.status(403).json({
+          error: `Requested UGX ${Number(existing.amount).toLocaleString('en-US')} exceeds your Manager approval limit (UGX ${limit.toLocaleString('en-US')}). Escalate to Admin.`
+        });
+        return;
+      }
+    }
+
+    if ((decision === 'return' || decision === 'reject') && reason.length < 4) {
+      res.status(400).json({ error: 'A mandatory decision reason is required when returning or rejecting a request.' });
+      return;
+    }
+
+    const now = nowTimestampISO();
+    let nextStatus = 'APPROVED_AWAITING_FINANCE';
+    if (decision === 'return') nextStatus = 'RETURNED_FOR_CORRECTION';
+    if (decision === 'reject') nextStatus = 'REJECTED';
+
+    await db.run(
+      `UPDATE transaction_requests
+       SET status = ?, manager_id = ?, manager_name = ?, manager_decision_at = ?, decision_reason = ?, requires_reapproval = 0, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextStatus,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        now,
+        reason || overrideReason || 'Approved for Finance execution',
+        now,
+        id
+      ]
+    );
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      overrideReason ? 'MANAGER_DECISION_ADMIN_OVERRIDE' : `MANAGER_DECISION_${decision.toUpperCase()}`,
+      'transaction_requests',
+      String(existing.request_code),
+      reason || overrideReason,
+      { status: nextStatus, amount: Number(existing.amount), receipt_issued: false, ledger_impact: 'NONE' }
+    );
+
+    const updated = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [id]);
+    res.json({
+      request: updated,
+      internal_acknowledgement: decision === 'approve' ? `ACK-${existing.request_code}` : null,
+      receipt_issued: false,
+      ledger_impact: 'NONE'
+    });
+  })
+);
+
+// 6. Finance Execution Queue & Atomic Ledger Posting
+app.post(
+  '/api/staff/finance-executions',
+  requireStaffRole('finance', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const requestId = parsePositiveId(b.request_id);
+    const action = String(b.action || 'confirm').trim().toLowerCase(); // 'start' | 'fail' | 'confirm'
+    if (!requestId) {
+      res.status(400).json({ error: 'Valid transaction request ID is required.' });
+      return;
+    }
+    if (!['start', 'fail', 'confirm'].includes(action)) {
+      res.status(400).json({ error: 'Action must be start, fail, or confirm.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const reqRow = await db.get<Record<string, any>>('SELECT * FROM transaction_requests WHERE id = ?', [requestId]);
+    if (!reqRow) {
+      res.status(404).json({ error: 'Transaction request not found.' });
+      return;
+    }
+
+    const idempotencyKey = String(b.idempotency_key || `IDEMP-${reqRow.request_code}`).trim().slice(0, 120);
+
+    // Idempotent retry check for already executed request or idempotency key
+    if (action === 'confirm') {
+      const existingExec = await db.get<Record<string, any>>(
+        "SELECT * FROM finance_executions WHERE (request_id = ? OR idempotency_key = ?) AND status = 'EXECUTED_POSTED' LIMIT 1",
+        [requestId, idempotencyKey]
+      );
+      if (existingExec) {
+        const existingReceipt = await db.get('SELECT * FROM receipts WHERE request_id = ?', [requestId]);
+        const existingLedger = await db.get('SELECT * FROM ledger_entries WHERE request_id = ?', [requestId]);
+        res.json({
+          idempotent: true,
+          execution: existingExec,
+          receipt: existingReceipt,
+          ledgerEntry: existingLedger,
+          request: reqRow
+        });
+        return;
+      }
+    }
+
+    // Cannot execute unapproved requests
+    if (!['APPROVED_AWAITING_FINANCE', 'IN_PROGRESS'].includes(String(reqRow.status))) {
+      res.status(403).json({
+        error: `Finance cannot execute request "${reqRow.request_code}" because its status is "${reqRow.status}". Manager approval is required first.`
+      });
+      return;
+    }
+
+    // Strict execution separation (Finance cannot be initiator or approver unless Admin explicit override)
+    const overrideReason = String(b.override_reason || '').trim();
+    const isSelfInvolved =
+      Number(reqRow.created_by_id) === Number(session.user_id) ||
+      Number(reqRow.manager_id || 0) === Number(session.user_id);
+    if (isSelfInvolved) {
+      if (session.role !== 'admin' || overrideReason.length < 8) {
+        res.status(403).json({
+          error: 'Maker-checker-execution separation: You cannot execute a request you created or approved.'
+        });
+        return;
+      }
+    }
+
+    const now = nowTimestampISO();
+
+    if (action === 'start') {
+      await db.run("UPDATE transaction_requests SET status = 'IN_PROGRESS', updated_at = ? WHERE id = ?", [
+        now,
+        requestId
+      ]);
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'FINANCE_EXECUTION_STARTED',
+        'transaction_requests',
+        String(reqRow.request_code)
+      );
+      res.json({ success: true, status: 'IN_PROGRESS' });
+      return;
+    }
+
+    if (action === 'fail') {
+      const failureReason = String(b.failure_reason || b.notes || '').trim();
+      if (failureReason.length < 4) {
+        res.status(400).json({ error: 'A clear failure reason is required to mark execution as failed.' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx.run("UPDATE transaction_requests SET status = 'FAILED', updated_at = ? WHERE id = ?", [now, requestId]);
+        await tx.run(
+          `INSERT INTO finance_executions
+           (request_id, request_code, finance_user_id, finance_user_name, actual_channel, provider, provider_tx_id, actual_amount, actual_beneficiary, execution_timestamp, evidence_key, evidence_url, notes, idempotency_key, status, failure_reason, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FAILED', ?, ?, ?)
+           ON CONFLICT(request_id) DO UPDATE SET
+             status = 'FAILED',
+             failure_reason = excluded.failure_reason,
+             notes = excluded.notes,
+             updated_at = excluded.updated_at`,
+          [
+            requestId,
+            String(reqRow.request_code),
+            Number(session.user_id),
+            String(session.staff_name || session.identifier),
+            String(b.actual_channel || reqRow.proposed_channel || 'Mobile Money'),
+            String(b.provider || '').trim(),
+            '',
+            Number(reqRow.amount),
+            String(reqRow.proposed_beneficiary || reqRow.member_name),
+            now,
+            '',
+            '',
+            String(b.notes || '').trim(),
+            `${idempotencyKey}-FAIL`,
+            failureReason,
+            now,
+            now
+          ]
+        );
+      });
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'FINANCE_EXECUTION_FAILED',
+        'transaction_requests',
+        String(reqRow.request_code),
+        failureReason,
+        { ledger_posted: false, receipt_issued: false }
+      );
+      res.json({ success: true, status: 'FAILED', ledger_posted: false, receipt_issued: false });
+      return;
+    }
+
+    // Confirm Execution & Atomic Ledger Posting
+    const actualChannel = String(b.actual_channel || reqRow.proposed_channel || 'Mobile Money').trim();
+    const provider = String(b.provider || '').trim();
+    const providerTxId = String(b.provider_tx_id || '').trim();
+    const actualAmount = toNonNegativeNumber(b.actual_amount);
+    const actualBeneficiary = String(b.actual_beneficiary ?? reqRow.proposed_beneficiary ?? '').trim();
+    const executionTimestamp = String(b.execution_timestamp || now).trim();
+    const evidenceKey = String(b.evidence_key || '').trim();
+    const evidenceUrl = sanitizeUrl(String(b.evidence_url || ''), '', true);
+    const notes = String(b.notes || '').trim().slice(0, 500);
+
+    if (!actualAmount || actualAmount <= 0) {
+      res.status(400).json({ error: 'Actual executed UGX amount is required.' });
+      return;
+    }
+
+    // Validation Rule 1: Exact amount & beneficiary match with Manager approval
+    const normApprovedBen = String(reqRow.proposed_beneficiary || reqRow.member_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const normActualBen = actualBeneficiary.toLowerCase().replace(/\s+/g, ' ');
+    const amountMismatch = Math.round(actualAmount) !== Math.round(Number(reqRow.amount));
+    const beneficiaryMismatch = Boolean(normApprovedBen && normActualBen && normApprovedBen !== normActualBen);
+
+    if (amountMismatch || beneficiaryMismatch) {
+      const reasonMsg = amountMismatch
+        ? `Executed amount (UGX ${actualAmount.toLocaleString('en-US')}) differs from Manager-approved amount (UGX ${Number(reqRow.amount).toLocaleString('en-US')}). Returned for Manager re-approval.`
+        : `Beneficiary ("${actualBeneficiary}") differs from Manager-approved beneficiary ("${reqRow.proposed_beneficiary}"). Returned for Manager re-approval.`;
+
+      await db.run(
+        `UPDATE transaction_requests
+         SET status = 'RETURNED_FOR_CORRECTION', requires_reapproval = 1, decision_reason = ?, updated_at = ?
+         WHERE id = ?`,
+        [reasonMsg, now, requestId]
+      );
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'FINANCE_MISMATCH_RETURNED',
+        'transaction_requests',
+        String(reqRow.request_code),
+        reasonMsg
+      );
+      res.status(409).json({
+        error: reasonMsg,
+        returnedForReapproval: true,
+        status: 'RETURNED_FOR_CORRECTION'
+      });
+      return;
+    }
+
+    // Validation Rule 2: Channel-specific mandatory reference or Cash evidence
+    const isCash = actualChannel.toLowerCase() === 'cash';
+    if (isCash) {
+      if (!evidenceKey && !evidenceUrl) {
+        res.status(400).json({
+          error: 'Cash execution requires a signed voucher number or SIG-approved evidence attachment before completion.'
+        });
+        return;
+      }
+    } else {
+      if (providerTxId.length < 4) {
+        res.status(400).json({
+          error: `${actualChannel} execution requires the actual provider transaction ID / bank reference before completion.`
+        });
+        return;
+      }
+      // Unique provider reference check
+      const dupRef = await db.get<{ request_code: string }>(
+        "SELECT request_code FROM finance_executions WHERE lower(provider_tx_id) = lower(?) AND status = 'EXECUTED_POSTED' AND request_id <> ?",
+        [providerTxId, requestId]
+      );
+      if (dupRef) {
+        res.status(409).json({
+          error: `Duplicate provider reference "${providerTxId}": already used on posted request ${dupRef.request_code}.`
+        });
+        return;
+      }
+    }
+
+    const { bucket, direction } = getBucketAndDirectionForTx(String(reqRow.transaction_type), String(reqRow.service_code));
+    const serviceRow = await db.get<{ name: string }>('SELECT name FROM services_catalogue WHERE code = ?', [
+      String(reqRow.service_code)
+    ]);
+    const serviceName = String(serviceRow?.name || reqRow.service_code || 'SHIMOGY Service');
+
+    let executionRecord: Record<string, any> | null = null;
+    let ledgerRecord: Record<string, any> | null = null;
+    let receiptRecord: Record<string, any> | null = null;
+    let receiptNumberStr = '';
+
+    await db.transaction(async (tx) => {
+      // Determine authoritative account & integer balance snapshot
+      let accountRow = reqRow.account_id
+        ? await tx.get<Record<string, any>>('SELECT * FROM accounts WHERE id = ?', [reqRow.account_id])
+        : null;
+      if (!accountRow) {
+        accountRow = await tx.get<Record<string, any>>(
+          'SELECT * FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1',
+          [reqRow.member_id]
+        );
+      }
+
+      const ledgerEntriesForBucket = await tx.all<{ direction: string; amount: number }>(
+        'SELECT direction, amount FROM ledger_entries WHERE member_id = ? AND ledger_bucket = ?',
+        [reqRow.member_id, bucket]
+      );
+
+      let balBefore = 0;
+      if (accountRow && (bucket === 'savings' || String(accountRow.product_type || '').toLowerCase().includes(bucket))) {
+        balBefore = Math.round(Number(accountRow.balance || 0));
+      } else {
+        for (const le of ledgerEntriesForBucket) {
+          balBefore += String(le.direction) === 'CREDIT' ? Math.round(Number(le.amount)) : -Math.round(Number(le.amount));
+        }
+      }
+
+      // Note: For loans, DISBURSEMENT (DEBIT from treasury -> increases borrower principal outstanding), REPAYMENT reduces principal.
+      let delta = direction === 'CREDIT' ? actualAmount : -actualAmount;
+      if (bucket === 'loans') {
+        delta = String(reqRow.transaction_type).includes('disbursement') ? actualAmount : -actualAmount;
+      }
+      const balAfter = balBefore + delta;
+
+      const execInfo = await tx.run(
+        `INSERT INTO finance_executions
+         (request_id, request_code, finance_user_id, finance_user_name, actual_channel, provider, provider_tx_id, actual_amount, actual_beneficiary, execution_timestamp, evidence_key, evidence_url, notes, idempotency_key, status, failure_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED_POSTED', '', ?, ?)`,
+        [
+          requestId,
+          String(reqRow.request_code),
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          actualChannel,
+          provider || actualChannel,
+          providerTxId || evidenceKey,
+          actualAmount,
+          actualBeneficiary || String(reqRow.member_name),
+          executionTimestamp,
+          evidenceKey,
+          evidenceUrl,
+          notes,
+          idempotencyKey,
+          now,
+          now
+        ]
+      );
+      const executionId = Number(execInfo.lastInsertRowid);
+
+      const entryCode = `LED-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      let principalPart = 0;
+      let interestPart = 0;
+      let feePart = 0;
+      let penaltyPart = 0;
+      if (bucket === 'loans' && String(reqRow.transaction_type).includes('repayment')) {
+        principalPart = Math.round(Number(b.principal_part ?? actualAmount));
+        interestPart = Math.round(Number(b.interest_part ?? 0));
+        feePart = Math.round(Number(b.fee_part ?? 0));
+        penaltyPart = Math.round(Number(b.penalty_part ?? 0));
+      }
+
+      const ledInfo = await tx.run(
+        `INSERT INTO ledger_entries
+         (entry_code, request_id, execution_id, member_id, account_id, account_number, ledger_bucket, transaction_type, direction, amount, principal_part, interest_part, fee_part, penalty_part, balance_before, balance_after, is_reversal, posted_by_id, posted_by_name, posted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+        [
+          entryCode,
+          requestId,
+          executionId,
+          Number(reqRow.member_id),
+          accountRow ? Number(accountRow.id) : null,
+          accountRow ? String(accountRow.account_number) : String(reqRow.account_number || ''),
+          bucket,
+          String(reqRow.transaction_type),
+          direction,
+          actualAmount,
+          principalPart,
+          interestPart,
+          feePart,
+          penaltyPart,
+          balBefore,
+          balAfter,
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          now
+        ]
+      );
+      const ledgerEntryId = Number(ledInfo.lastInsertRowid);
+
+      if (accountRow) {
+        await tx.run('UPDATE accounts SET balance = ? WHERE id = ?', [balAfter, accountRow.id]);
+      }
+
+      // Sync legacy product tables so existing Client Portal / Overview stays accurate
+      if (bucket === 'savings') {
+        await tx.run(
+          `INSERT INTO savings (member_id, member_phone, member_name, account_type, balance, open_date, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            reqRow.member_id,
+            reqRow.member_phone,
+            String(reqRow.member_name || 'Member'),
+            accountRow ? String(accountRow.product_type || 'Secure Savings') : 'Mandatory Saving',
+            direction === 'CREDIT' ? actualAmount : 0,
+            todayISO(),
+            'Available'
+          ]
+        );
+      } else if (bucket === 'loans' && String(reqRow.transaction_type).includes('disbursement')) {
+        await tx.run(
+          `INSERT INTO loans (member_id, member_phone, member_name, amount, purpose, duration, interest_rate, status, request_date, return_date)
+           VALUES (?, ?, ?, ?, ?, '30 days', '10%', 'active', ?, ?)`,
+          [
+            reqRow.member_id,
+            reqRow.member_phone,
+            String(reqRow.member_name || 'Member'),
+            actualAmount,
+            reqRow.purpose || 'Loan disbursement',
+            todayISO(),
+            computeLoanReturnDate(todayISO(), '30 days')
+          ]
+        );
+      } else if (bucket === 'investments' && String(reqRow.transaction_type).includes('contribution')) {
+        await tx.run(
+          `INSERT INTO investments (member_id, member_phone, member_name, plan_name, amount, expected_return, duration, returns_date, status)
+           VALUES (?, ?, ?, 'Investment Allocation', ?, ?, '60 Days', ?, 'active')`,
+          [
+            reqRow.member_id,
+            reqRow.member_phone,
+            String(reqRow.member_name || 'Member'),
+            actualAmount,
+            Math.round(actualAmount * 0.15),
+            computeReturnsDate(todayISO(), '60 Days')
+          ]
+        );
+      }
+
+      const receiptNo = await generatePermanentReceiptNumber(tx);
+      receiptNumberStr = receiptNo;
+      const rcpInfo = await tx.run(
+        `INSERT INTO receipts
+         (receipt_number, request_id, execution_id, ledger_entry_id, member_id, member_name, member_phone, account_number, service_name, transaction_type, amount, payment_reference, channel, provider, issued_at, issued_by_name, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED_POSTED')`,
+        [
+          receiptNo,
+          requestId,
+          executionId,
+          ledgerEntryId,
+          Number(reqRow.member_id),
+          String(reqRow.member_name),
+          String(reqRow.member_phone),
+          accountRow ? String(accountRow.account_number) : String(reqRow.account_number || ''),
+          serviceName,
+          String(reqRow.transaction_type),
+          actualAmount,
+          providerTxId || evidenceKey || reqRow.request_code,
+          actualChannel,
+          provider || actualChannel,
+          now,
+          String(session.staff_name || session.identifier)
+        ]
+      );
+
+      await tx.run("UPDATE transaction_requests SET status = 'EXECUTED_POSTED', updated_at = ? WHERE id = ?", [
+        now,
+        requestId
+      ]);
+
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        overrideReason ? 'FINANCE_EXECUTION_ADMIN_OVERRIDE' : 'FINANCE_EXECUTION_POSTED',
+        'receipts',
+        receiptNo,
+        overrideReason,
+        {
+          request_code: reqRow.request_code,
+          amount: actualAmount,
+          channel: actualChannel,
+          provider_tx_id: providerTxId || evidenceKey,
+          balance_before: balBefore,
+          balance_after: balAfter
+        },
+        tx
+      );
+
+      await tx.run(
+        `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+         VALUES (?, ?, 'transaction_receipt', ?, ?, ?, 0)`,
+        [
+          reqRow.member_id,
+          reqRow.member_phone,
+          receiptNo,
+          `Official Receipt ${receiptNo}`,
+          `Dear ${reqRow.member_name}, your ${serviceName} (${reqRow.transaction_type.replace(/_/g, ' ')}) of UGX ${actualAmount.toLocaleString('en-US')} has been posted. Receipt: ${receiptNo}.`
+        ]
+      );
+
+      executionRecord = (await tx.get<Record<string, any>>('SELECT * FROM finance_executions WHERE id = ?', [executionId])) || null;
+      ledgerRecord = (await tx.get<Record<string, any>>('SELECT * FROM ledger_entries WHERE id = ?', [ledgerEntryId])) || null;
+      receiptRecord = (await tx.get<Record<string, any>>('SELECT * FROM receipts WHERE id = ?', [rcpInfo.lastInsertRowid])) || null;
+    });
+
+    // Non-blocking SMS + optional WhatsApp + Web Push notifications AFTER successful posting
+    let notificationDelivery: Record<string, any> = { smsStatus: 'SKIPPED', whatsappStatus: 'SKIPPED', deliveries: [] };
+    try {
+      const msgBody = `SHIMOGY: Dear ${reqRow.member_name}, your ${serviceName} ${reqRow.transaction_type.replace(/_/g, ' ')} of UGX ${actualAmount.toLocaleString('en-US')} has been successfully processed. Receipt: ${receiptNumberStr}. Thank you for choosing SHIMOGY.`;
+      notificationDelivery = await dispatchClientMessage({
+        category: 'transaction_notice',
+        recipientPhone: String(reqRow.member_phone),
+        recipientName: String(reqRow.member_name),
+        body: msgBody,
+        senderName: String(session.staff_name || 'SHIMOGY Finance'),
+        approverName: String(reqRow.manager_name || ''),
+        relatedReceiptNumber: receiptNumberStr,
+        isTransactional: true,
+        includeWhatsappFallback: Boolean(b.include_whatsapp),
+        simulateWhatsappFailure: Boolean(b.simulate_whatsapp_failure),
+        simulateSmsFailure: Boolean(b.simulate_sms_failure)
+      });
+    } catch (commErr) {
+      console.warn('Non-blocking post-receipt notification warning:', commErr);
+    }
+
+    void sendPushToMember(Number(reqRow.member_id), String(reqRow.member_phone || ''), {
+      title: `Official Receipt ${receiptNumberStr}`,
+      body: `${serviceName}: UGX ${actualAmount.toLocaleString('en-US')} posted.`,
+      url: './dashboard.html',
+      tag: 'rcp-' + String(receiptNumberStr || requestId),
+      category: 'receipt'
+    });
+
+    res.json({
+      success: true,
+      idempotent: false,
+      execution: executionRecord,
+      ledgerEntry: ledgerRecord,
+      receipt: receiptRecord,
+      notificationDelivery,
+      request: await db.get('SELECT * FROM transaction_requests WHERE id = ?', [requestId])
+    });
+  })
+);
+
+// 7. Receipts & Admin Controlled Reversals
+app.get(
+  '/api/staff/receipts/:receiptNumber',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const rNo = String(req.params.receiptNumber || '').trim();
+    const receipt = await db.get('SELECT * FROM receipts WHERE receipt_number = ?', [rNo]);
+    if (!receipt) {
+      res.status(404).json({ error: 'Official receipt not found.' });
+      return;
+    }
+    const execution = receipt.execution_id
+      ? await db.get('SELECT * FROM finance_executions WHERE id = ?', [receipt.execution_id])
+      : null;
+    const ledger = receipt.ledger_entry_id
+      ? await db.get('SELECT * FROM ledger_entries WHERE id = ?', [receipt.ledger_entry_id])
+      : null;
+    res.json({ receipt, execution, ledger });
+  })
+);
+
+app.post(
+  '/api/staff/reversals',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const requestId = parsePositiveId(b.request_id);
+    const reason = String(b.reason || '').trim();
+    if (!requestId || reason.length < 6) {
+      res.status(400).json({ error: 'Valid posted request ID and detailed reversal reason (at least 6 characters) are required.' });
+      return;
+    }
+    const origReq = await db.get<Record<string, any>>('SELECT * FROM transaction_requests WHERE id = ?', [requestId]);
+    if (!origReq || String(origReq.status) !== 'EXECUTED_POSTED') {
+      res.status(409).json({ error: 'Only EXECUTED_POSTED transactions can be reversed via controlled counter-entry.' });
+      return;
+    }
+    const origLedger = await db.get<Record<string, any>>(
+      'SELECT * FROM ledger_entries WHERE request_id = ? AND is_reversal = 0 LIMIT 1',
+      [requestId]
+    );
+    if (!origLedger) {
+      res.status(404).json({ error: 'Original ledger entry not found.' });
+      return;
+    }
+    const existingRev = await db.get('SELECT id FROM reversals WHERE original_request_id = ?', [requestId]);
+    if (existingRev) {
+      res.status(409).json({ error: 'This transaction has already been reversed.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const revCode = `REV-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const entryCode = `LED-REV-${Date.now().toString().slice(-6)}`;
+    const counterDir = String(origLedger.direction) === 'CREDIT' ? 'DEBIT' : 'CREDIT';
+    const amt = Math.round(Number(origLedger.amount || origReq.amount));
+    let reversalRow: Record<string, any> | null = null;
+    let counterEntryRow: Record<string, any> | null = null;
+
+    await db.transaction(async (tx) => {
+      const accountRow = origLedger.account_id
+        ? await tx.get<Record<string, any>>('SELECT * FROM accounts WHERE id = ?', [origLedger.account_id])
+        : null;
+      const balBefore = accountRow ? Math.round(Number(accountRow.balance || 0)) : Math.round(Number(origLedger.balance_after || 0));
+      let delta = counterDir === 'CREDIT' ? amt : -amt;
+      if (String(origLedger.ledger_bucket) === 'loans') {
+        delta = String(origLedger.transaction_type).includes('disbursement') ? -amt : amt;
+      }
+      const balAfter = balBefore + delta;
+
+      const cInfo = await tx.run(
+        `INSERT INTO ledger_entries
+         (entry_code, request_id, execution_id, member_id, account_id, account_number, ledger_bucket, transaction_type, direction, amount, balance_before, balance_after, is_reversal, reversed_entry_id, posted_by_id, posted_by_name, posted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        [
+          entryCode,
+          requestId,
+          origLedger.execution_id || null,
+          Number(origLedger.member_id),
+          origLedger.account_id || null,
+          String(origLedger.account_number || ''),
+          String(origLedger.ledger_bucket),
+          `${origLedger.transaction_type}_reversal`,
+          counterDir,
+          amt,
+          balBefore,
+          balAfter,
+          Number(origLedger.id),
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          now
+        ]
+      );
+      const counterId = Number(cInfo.lastInsertRowid);
+      if (accountRow) {
+        await tx.run('UPDATE accounts SET balance = ? WHERE id = ?', [balAfter, accountRow.id]);
+      }
+
+      const origReceipt = await tx.get<{ receipt_number: string }>('SELECT receipt_number FROM receipts WHERE request_id = ?', [
+        requestId
+      ]);
+      const rInfo = await tx.run(
+        `INSERT INTO reversals
+         (reversal_code, original_request_id, original_receipt_number, original_ledger_entry_id, counter_ledger_entry_id, amount, reason, requested_by_id, requested_by_name, approved_by_id, approved_by_name, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'POSTED', ?)`,
+        [
+          revCode,
+          requestId,
+          String(origReceipt?.receipt_number || ''),
+          Number(origLedger.id),
+          counterId,
+          amt,
+          reason,
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          now
+        ]
+      );
+
+      await tx.run("UPDATE transaction_requests SET status = 'REVERSED', updated_at = ? WHERE id = ?", [now, requestId]);
+      await tx.run("UPDATE receipts SET status = 'REVERSED' WHERE request_id = ?", [requestId]);
+
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: 'admin' },
+        'CONTROLLED_REVERSAL_POSTED',
+        'reversals',
+        revCode,
+        reason,
+        { original_request_code: origReq.request_code, amount: amt, counter_entry_code: entryCode },
+        tx
+      );
+
+      reversalRow = (await tx.get<Record<string, any>>('SELECT * FROM reversals WHERE id = ?', [rInfo.lastInsertRowid])) || null;
+      counterEntryRow = (await tx.get<Record<string, any>>('SELECT * FROM ledger_entries WHERE id = ?', [counterId])) || null;
+    });
+
+    res.json({ success: true, reversal: reversalRow, counterEntry: counterEntryRow });
+  })
+);
+
+// 8. Business Consultation & Business Partnership Advisory Pipeline
+app.put(
+  '/api/staff/enquiries/:id',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid advisory enquiry ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM advisory_enquiries WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Advisory enquiry not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const status = String(b.status ?? existing.status).trim().toUpperCase();
+    const assignedId = b.assigned_staff_id !== undefined ? parsePositiveId(b.assigned_staff_id) : existing.assigned_staff_id;
+    let assignedName = String(b.assigned_staff_name ?? existing.assigned_staff_name).trim();
+    if (assignedId && !b.assigned_staff_name) {
+      const staff = await db.get<{ name: string }>('SELECT name FROM admin_users WHERE id = ?', [assignedId]);
+      if (staff) assignedName = staff.name;
+    }
+    const feeReqId = b.fee_request_id !== undefined ? parsePositiveId(b.fee_request_id) : existing.fee_request_id;
+    const notes = String(b.notes ?? existing.notes).trim().slice(0, 1000);
+
+    await db.run(
+      `UPDATE advisory_enquiries SET status = ?, assigned_staff_id = ?, assigned_staff_name = ?, fee_request_id = ?, notes = ?, updated_at = ? WHERE id = ?`,
+      [status, assignedId || null, assignedName, feeReqId || null, notes, nowTimestampISO(), id]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'ADVISORY_ENQUIRY_UPDATED',
+      'advisory_enquiries',
+      String(existing.enquiry_code),
+      '',
+      { status, assigned_staff_name: assignedName, balance_impact: 0 }
+    );
+    const updated = await db.get('SELECT * FROM advisory_enquiries WHERE id = ?', [id]);
+    res.json({ enquiry: updated, balance_impact: 0 });
+  })
+);
+
+// 9. Central SMS & WhatsApp Client Communications Module
+app.post(
+  '/api/staff/comms/consent',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const phone = normalizePhone(String(b.phone || ''));
+    if (!phone) {
+      res.status(400).json({ error: 'Valid phone number is required.' });
+      return;
+    }
+    const member = await db.get<{ id: number; name: string }>('SELECT id, name FROM members WHERE phone = ?', [phone]);
+    const now = nowTimestampISO();
+    await db.run(
+      `INSERT INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(phone) DO UPDATE SET
+         member_id = COALESCE(excluded.member_id, communications_consent.member_id),
+         member_name = CASE WHEN excluded.member_name <> '' THEN excluded.member_name ELSE communications_consent.member_name END,
+         sms_opt_in = excluded.sms_opt_in,
+         whatsapp_opt_in = excluded.whatsapp_opt_in,
+         promotional_opt_in = excluded.promotional_opt_in,
+         preferred_channel = excluded.preferred_channel,
+         opted_out = excluded.opted_out,
+         updated_at = excluded.updated_at`,
+      [
+        phone,
+        member ? Number(member.id) : null,
+        String(b.member_name || member?.name || ''),
+        b.sms_opt_in === false || b.sms_opt_in === 0 ? 0 : 1,
+        b.whatsapp_opt_in ? 1 : 0,
+        b.promotional_opt_in === false || b.promotional_opt_in === 0 ? 0 : 1,
+        String(b.preferred_channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+        b.opted_out ? 1 : 0,
+        now
+      ]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'COMMS_CONSENT_UPDATED',
+      'communications_consent',
+      phone
+    );
+    const consent = await db.get('SELECT * FROM communications_consent WHERE phone = ?', [phone]);
+    res.json({ consent });
+  })
+);
+
+app.post(
+  '/api/staff/comms/templates',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 120);
+    const category = String(b.category || 'company_announcement').trim();
+    const channel = String(b.channel || 'SMS').toUpperCase();
+    const body = String(b.body || '').trim().slice(0, 600);
+    if (!title || !body) {
+      res.status(400).json({ error: 'Template title and message body are required.' });
+      return;
+    }
+    const credErr = containsCredentialLeak(body);
+    if (credErr) {
+      res.status(400).json({ error: credErr });
+      return;
+    }
+    const code = String(b.template_code || `TPL-${Date.now().toString(36).toUpperCase()}`).trim().toUpperCase();
+    const info = await db.run(
+      `INSERT INTO message_templates (template_code, version, title, category, channel, body, is_active, created_at)
+       VALUES (?, 1, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(template_code) DO UPDATE SET
+         version = message_templates.version + 1,
+         title = excluded.title,
+         category = excluded.category,
+         channel = excluded.channel,
+         body = excluded.body`,
+      [code, title, category, channel, body, nowTimestampISO()]
+    );
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'MESSAGE_TEMPLATE_SAVED',
+      'message_templates',
+      code
+    );
+    const row = await db.get('SELECT * FROM message_templates WHERE template_code = ?', [code]);
+    res.status(201).json({ id: info.lastInsertRowid, template: row });
+  })
+);
+
+app.post(
+  '/api/staff/comms/send-single',
+  requireStaffRole('operations', 'manager', 'finance', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const phone = normalizePhone(String(b.recipient_phone || ''));
+    const body = String(b.body || '').trim();
+    const category = String(b.category || 'payment_demand').trim();
+    const channel = String(b.channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS';
+    if (!phone || !body) {
+      res.status(400).json({ error: 'Recipient phone and message body are required.' });
+      return;
+    }
+    const credErr = containsCredentialLeak(body);
+    if (credErr) {
+      res.status(400).json({ error: credErr });
+      return;
+    }
+    const member = await db.get<{ name: string }>('SELECT name FROM members WHERE phone = ?', [phone]);
+    const isTransactional = ['transaction_notice', 'payment_demand', 'account_welcome'].includes(category);
+    const result = await dispatchClientMessage({
+      category,
+      recipientPhone: phone,
+      recipientName: String(b.recipient_name || member?.name || 'Member'),
+      body,
+      senderName: String(req.authSession!.staff_name || req.authSession!.identifier),
+      forceChannel: channel,
+      isTransactional
+    });
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'SINGLE_MESSAGE_DISPATCHED',
+      'message_deliveries',
+      phone,
+      '',
+      { category, channel, smsStatus: result.smsStatus, whatsappStatus: result.whatsappStatus }
+    );
+    res.json({ success: true, ...result });
+  })
+);
+
+app.post(
+  '/api/staff/comms/campaigns',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const action = String(b.action || 'create').trim().toLowerCase(); // 'create' | 'preview' | 'test_send' | 'approve' | 'execute'
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+
+    const resolveSegmentRecipients = async (filter: Record<string, any>) => {
+      const product = String(filter.product || 'ALL').trim();
+      const channel = String(filter.channel || 'SMS').toUpperCase();
+      const members = await db.all<Record<string, any>>("SELECT id, name, phone, status FROM members WHERE LOWER(COALESCE(status, 'active')) = 'active'");
+      const accounts = await db.all<Record<string, any>>('SELECT member_id, product_type, status FROM accounts');
+      const consents = await db.all<Record<string, any>>('SELECT * FROM communications_consent');
+      const consentByPhone = new Map(consents.map((c) => [normalizePhone(String(c.phone)), c]));
+
+      const eligible: Array<{ member_id: number; name: string; phone: string }> = [];
+      let excludedOptOut = 0;
+
+      for (const m of members) {
+        const ph = normalizePhone(String(m.phone || ''));
+        if (!ph) continue;
+        if (product && product !== 'ALL') {
+          const hasProd = accounts.some(
+            (a) =>
+              Number(a.member_id) === Number(m.id) &&
+              String(a.status || 'ACTIVE') === 'ACTIVE' &&
+              String(a.product_type || '').toLowerCase().includes(product.toLowerCase())
+          );
+          if (!hasProd) continue;
+        }
+        const c = consentByPhone.get(ph);
+        if (c) {
+          if (Number(c.opted_out || 0) === 1 || Number(c.promotional_opt_in ?? 1) === 0) {
+            excludedOptOut += 1;
+            continue;
+          }
+          if (channel === 'WHATSAPP' && Number(c.whatsapp_opt_in || 0) === 0) {
+            excludedOptOut += 1;
+            continue;
+          }
+        } else if (channel === 'WHATSAPP') {
+          excludedOptOut += 1;
+          continue;
+        }
+        eligible.push({ member_id: Number(m.id), name: String(m.name || 'Member'), phone: ph });
+      }
+      return { eligible, excludedOptOut };
+    };
+
+    if (action === 'preview' || action === 'create') {
+      const title = String(b.title || 'SHIMOGY Client Campaign').trim().slice(0, 140);
+      const category = String(b.category || 'company_announcement').trim();
+      const channel = String(b.channel || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS';
+      const body = String(b.body || '').trim().slice(0, 600);
+      if (!body) {
+        res.status(400).json({ error: 'Campaign message body is required.' });
+        return;
+      }
+      const sensitiveErr = containsSensitiveBulkData(body);
+      if (sensitiveErr) {
+        res.status(400).json({ error: sensitiveErr });
+        return;
+      }
+      const segFilter = typeof b.segment_filter === 'object' && b.segment_filter !== null ? { ...b.segment_filter, channel } : { product: 'ALL', channel };
+      const { eligible, excludedOptOut } = await resolveSegmentRecipients(segFilter);
+      if (action === 'preview') {
+        res.json({
+          recipient_count: eligible.length,
+          excluded_opt_out: excludedOptOut,
+          sample_recipients: eligible.slice(0, 5),
+          safe_for_bulk: true
+        });
+        return;
+      }
+
+      const code = `CMP-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const info = await db.run(
+        `INSERT INTO message_campaigns
+         (campaign_code, title, category, channel, template_id, body, segment_filter_json, recipient_count, status, created_by_id, created_by_name, scheduled_at, rate_limit_per_min, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?)`,
+        [
+          code,
+          title,
+          category,
+          channel,
+          parsePositiveId(b.template_id) || null,
+          body,
+          JSON.stringify(segFilter),
+          eligible.length,
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          String(b.scheduled_at || ''),
+          Math.max(10, Math.min(200, Math.round(Number(b.rate_limit_per_min || 60)))),
+          now
+        ]
+      );
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'CAMPAIGN_CREATED',
+        'message_campaigns',
+        code,
+        '',
+        { recipient_count: eligible.length, excluded_opt_out: excludedOptOut }
+      );
+      const campaign = await db.get('SELECT * FROM message_campaigns WHERE id = ?', [info.lastInsertRowid]);
+      res.status(201).json({ campaign, excluded_opt_out: excludedOptOut });
+      return;
+    }
+
+    const campaignId = parsePositiveId(b.campaign_id);
+    if (!campaignId) {
+      res.status(400).json({ error: 'Valid campaign ID is required.' });
+      return;
+    }
+    const camp = await db.get<Record<string, any>>('SELECT * FROM message_campaigns WHERE id = ?', [campaignId]);
+    if (!camp) {
+      res.status(404).json({ error: 'Campaign not found.' });
+      return;
+    }
+
+    if (action === 'test_send') {
+      const testPhone = normalizePhone(String(b.test_phone || ''));
+      if (!testPhone) {
+        res.status(400).json({ error: 'Enter a valid test phone number.' });
+        return;
+      }
+      const resTest = await dispatchClientMessage({
+        category: String(camp.category),
+        recipientPhone: testPhone,
+        recipientName: 'Campaign Test Recipient',
+        body: `[TEST] ${camp.body}`,
+        senderName: String(session.staff_name || session.identifier),
+        forceChannel: String(camp.channel) === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+        isTransactional: true
+      });
+      await db.run('UPDATE message_campaigns SET test_sent_at = ? WHERE id = ?', [now, campaignId]);
+      res.json({ success: true, testDelivery: resTest });
+      return;
+    }
+
+    if (action === 'approve') {
+      if (!['manager', 'admin'].includes(String(session.role))) {
+        res.status(403).json({ error: 'Only Manager or Admin can approve bulk campaigns.' });
+        return;
+      }
+      await db.run(
+        `UPDATE message_campaigns SET status = 'APPROVED', approved_by_id = ?, approved_by_name = ? WHERE id = ?`,
+        [Number(session.user_id), String(session.staff_name || session.identifier), campaignId]
+      );
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'CAMPAIGN_APPROVED',
+        'message_campaigns',
+        String(camp.campaign_code)
+      );
+      res.json({ campaign: await db.get('SELECT * FROM message_campaigns WHERE id = ?', [campaignId]) });
+      return;
+    }
+
+    if (action === 'execute') {
+      if (!['manager', 'admin'].includes(String(session.role))) {
+        res.status(403).json({ error: 'Only Manager or Admin can execute bulk campaigns.' });
+        return;
+      }
+      if (String(camp.status) !== 'APPROVED') {
+        res.status(409).json({ error: 'Campaign must be approved by Manager or Admin before sending.' });
+        return;
+      }
+      const sensitiveErr = containsSensitiveBulkData(String(camp.body));
+      if (sensitiveErr) {
+        res.status(400).json({ error: sensitiveErr });
+        return;
+      }
+      let segFilter: Record<string, any> = {};
+      try {
+        segFilter = JSON.parse(String(camp.segment_filter_json || '{}'));
+      } catch {}
+      const { eligible, excludedOptOut } = await resolveSegmentRecipients(segFilter);
+      const batchLimit = Math.min(eligible.length, Number(camp.rate_limit_per_min || 60));
+      let sentCount = 0;
+      for (let i = 0; i < batchLimit; i++) {
+        const rec = eligible[i];
+        await dispatchClientMessage({
+          category: String(camp.category),
+          recipientPhone: rec.phone,
+          recipientName: rec.name,
+          body: String(camp.body),
+          senderName: String(session.staff_name || session.identifier),
+          approverName: String(camp.approved_by_name || ''),
+          campaignId,
+          forceChannel: String(camp.channel) === 'WHATSAPP' ? 'WHATSAPP' : 'SMS',
+          isTransactional: false
+        });
+        sentCount += 1;
+      }
+      await db.run(
+        `UPDATE message_campaigns SET status = 'SENT', executed_at = ?, recipient_count = ? WHERE id = ?`,
+        [now, sentCount, campaignId]
+      );
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'CAMPAIGN_EXECUTED',
+        'message_campaigns',
+        String(camp.campaign_code),
+        '',
+        { sent_count: sentCount, excluded_opt_out: excludedOptOut }
+      );
+      res.json({
+        success: true,
+        sent_count: sentCount,
+        excluded_opt_out: excludedOptOut,
+        campaign: await db.get('SELECT * FROM message_campaigns WHERE id = ?', [campaignId])
+      });
+    }
+  })
+);
+
+// 10. Permission-Checked & Audit-Logged Reports Export and Backup Status
+app.get(
+  '/api/staff/reports/export',
+  requireStaffRole('manager', 'finance', 'admin'),
+  asyncHandler(async (req, res) => {
+    const reportType = String(req.query.type || 'ledger').trim().toLowerCase();
+    const format = String(req.query.format || 'csv').trim().toLowerCase();
+    const session = req.authSession!;
+
+    // Audit report restricted to Admin & Manager
+    if (reportType === 'audit' && !['admin', 'manager'].includes(session.role)) {
+      res.status(403).json({ error: 'Only Manager or Admin may export system audit logs.' });
+      return;
+    }
+
+    let rows: Array<Record<string, any>> = [];
+    if (reportType === 'ledger') {
+      rows = await db.all('SELECT entry_code, member_id, account_number, ledger_bucket, transaction_type, direction, amount, balance_before, balance_after, is_reversal, posted_by_name, posted_at FROM ledger_entries ORDER BY id DESC');
+    } else if (reportType === 'receipts') {
+      rows = await db.all('SELECT receipt_number, member_name, member_phone, account_number, service_name, transaction_type, amount, payment_reference, channel, provider, status, issued_by_name, issued_at FROM receipts ORDER BY id DESC');
+    } else if (reportType === 'executions') {
+      rows = await db.all('SELECT request_code, finance_user_name, actual_channel, provider, provider_tx_id, actual_amount, actual_beneficiary, status, failure_reason, execution_timestamp FROM finance_executions ORDER BY id DESC');
+    } else if (reportType === 'transactions') {
+      rows = await db.all('SELECT request_code, member_name, member_phone, account_number, service_code, transaction_type, amount, status, created_by_name, manager_name, decision_reason, created_at FROM transaction_requests ORDER BY id DESC');
+    } else if (reportType === 'enquiries') {
+      rows = await db.all('SELECT enquiry_code, service_type, reporting_category, applicant_name, applicant_phone, organization_name, status, assigned_staff_name, created_at FROM advisory_enquiries ORDER BY id DESC');
+    } else if (reportType === 'deliveries') {
+      rows = await db.all('SELECT category, channel, recipient_phone, recipient_name, delivery_status, failure_reason, related_receipt_number, sent_at FROM message_deliveries ORDER BY id DESC');
+    } else if (reportType === 'audit') {
+      rows = await db.all('SELECT event_code, actor_name, actor_role, action, entity_type, entity_id, reason, created_at FROM audit_events ORDER BY id DESC');
+    } else {
+      res.status(400).json({ error: 'Unknown report type.' });
+      return;
+    }
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'REPORT_EXPORTED',
+      'reports',
+      reportType,
+      '',
+      { format, row_count: rows.length }
+    );
+
+    if (format === 'json') {
+      res.json({ reportType, exportedAt: nowTimestampISO(), rowCount: rows.length, rows });
+      return;
+    }
+
+    const headers = rows.length ? Object.keys(rows[0]) : ['empty'];
+    const lines = [
+      headers.map(csvCell).join(','),
+      ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="shimogy_${reportType}_${todayISO()}.csv"`);
+    res.send(lines.join('\n'));
+  })
+);
+
+app.post(
+  '/api/staff/backups/verify',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const sqlDump = await db.generateSupabaseExportSql(false, true);
+    await writeStaticSupabaseSchemaFile(db);
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'BACKUP_SNAPSHOT_VERIFIED',
+      'system_backup',
+      todayISO(),
+      '',
+      { database_mode: db.mode, sql_bytes: Buffer.byteLength(sqlDump, 'utf8') }
+    );
+    res.json({
+      success: true,
+      databaseMode: db.mode,
+      verifiedAt: nowTimestampISO(),
+      sqlBytes: Buffer.byteLength(sqlDump, 'utf8')
+    });
   })
 );
 
