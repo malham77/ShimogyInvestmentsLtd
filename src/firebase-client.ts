@@ -331,7 +331,7 @@ async function seedCloudFromLocalDefaults(): Promise<void> {
     social_tiktok: s.social_tiktok || 'https://www.tiktok.com',
     social_youtube: s.social_youtube || 'https://www.youtube.com',
     social_instagram: s.social_instagram || 'https://www.instagram.com',
-    logo_url: s.logo_url || 'assets/shimogy/logo2_be71428a.jpg',
+    logo_url: s.logo_url || 'assets/shimogy/shimogy_app_logo.jpg',
     about_mission: s.about_mission || '',
     about_vision: s.about_vision || '',
     about_story: s.about_story || '',

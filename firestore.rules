@@ -55,7 +55,7 @@ service cloud.firestore {
     function isAdmin() {
       return isVerifiedUser() && (
         isBootstrappedAdminEmail() ||
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && staffRole() == 'admin')
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && staffRole() in ['admin', 'md_board'])
       );
     }
 
@@ -65,7 +65,7 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
-        && data.role in ['operations', 'manager', 'finance', 'admin']
+        && data.role in ['operations', 'manager', 'finance', 'tech_market', 'md_board', 'admin']
         && (!('approval_limit' in data) || (data.approval_limit is number && data.approval_limit >= 0))
         && (!('is_active' in data) || (data.is_active is number))
         && data.createdAt is timestamp
@@ -549,6 +549,65 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    function isValidStaffGroupMessage(data) {
+      return data.keys().hasAll(['channel', 'sender_name', 'sender_role', 'createdAt'])
+        && data.keys().hasOnly(['channel', 'sender_uid', 'sender_name', 'sender_role', 'message', 'reference_code', 'attachment_url', 'createdAt'])
+        && data.channel in ['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership']
+        && (!('sender_uid' in data) || (data.sender_uid is string && data.sender_uid.size() <= 128))
+        && data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120
+        && data.sender_role is string && data.sender_role.size() >= 1 && data.sender_role.size() <= 40
+        && (!('message' in data) || (data.message is string && data.message.size() <= 2000))
+        && (!('reference_code' in data) || (data.reference_code is string && data.reference_code.size() <= 80))
+        && (!('attachment_url' in data) || (data.attachment_url is string && data.attachment_url.size() <= 120000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClientSupportMessage(data) {
+      return data.keys().hasAll(['memberId', 'sender_type', 'sender_name', 'message', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'memberUid', 'sender_type', 'sender_name', 'message', 'is_read_by_admin', 'is_read_by_member', 'createdAt'])
+        && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128
+        && (!('memberUid' in data) || (data.memberUid is string && data.memberUid.size() <= 128))
+        && data.sender_type in ['member', 'admin']
+        && data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && (!('is_read_by_admin' in data) || data.is_read_by_admin is number)
+        && (!('is_read_by_member' in data) || data.is_read_by_member is number)
+        && data.createdAt is timestamp;
+    }
+
+    // Staff WhatsApp-style Group Chat (#leadership strictly Admin/MD only)
+    match /staff_group_messages/{messageId} {
+      allow get: if isValidId(messageId) && isStaff() && (existing().channel != 'leadership' || isAdmin());
+      allow list: if isStaff() && (resource.data.channel != 'leadership' || isAdmin());
+      allow create: if isValidId(messageId) && isStaff() && isValidStaffGroupMessage(incoming())
+        && (incoming().channel != 'leadership' || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // Private 1-to-1 Client <-> MD/Admin Live Chat (strictly isolated from other staff departments)
+    match /client_support_messages/{messageId} {
+      allow get: if isValidId(messageId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().memberUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.memberUid == request.auth.uid);
+      allow create: if isValidId(messageId) && isValidClientSupportMessage(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isAdmin() && incoming().sender_type == 'admin') ||
+          (isVerifiedUser() && incoming().memberUid == request.auth.uid && incoming().sender_type == 'member')
+        );
+      allow update: if isValidId(messageId) && (
+        isAdmin() ||
+        (isVerifiedUser()
+          && existing().memberUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['is_read_by_member'])
+          && incoming().is_read_by_member == 1)
+      );
+      allow delete: if isValidId(messageId) && isAdmin();
     }
   }
 }

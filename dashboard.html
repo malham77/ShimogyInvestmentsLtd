@@ -13,9 +13,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="SHIMOGY" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3" />
   <script>try{if(localStorage.getItem('shimogy_theme')==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="css/style.css" />
@@ -28,7 +28,7 @@
   <header class="site-header" role="banner">
     <div class="header-inner">
       <a href="index.html" class="brand-link" aria-label="SHIMOGY Investment Group Home">
-        <img src="assets/shimogy/logo2_be71428a.jpg" alt="SHIMOGY Investment Group crest" class="brand-logo" width="44" height="44" decoding="async" />
+        <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY Investment Group crest" class="brand-logo" width="44" height="44" decoding="async" />
         <span>SHIMOGY</span>
       </a>
       <button type="button" id="mobileMenuBtn" class="mobile-menu-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primaryNav">
@@ -214,18 +214,27 @@
     </section>
 
     <!-- Authenticated Member Workspace -->
-    <section id="memberPortalSection" class="section" style="display:none;padding-top:36px;">
+    <section id="memberPortalSection" class="section" style="display:none;padding-top:32px;">
       <div class="container">
-        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:28px;">
-          <div>
-            <span class="eyebrow-text">Verified Client Ledger</span>
-            <h1 id="portalWelcomeTitle" style="font-size:2rem;">Welcome</h1>
-            <p id="portalMemberMeta" style="color:var(--text-muted);font-size:0.92rem;"></p>
+        <div class="dash-topbar-card">
+          <div class="dash-topbar-left">
+            <button type="button" id="clientDrawerToggleBtn" class="drawer-trigger-btn" aria-label="Open quick access slide bar" aria-expanded="false" aria-controls="clientQuickDrawer" title="Quick Access Menu">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line>
+              </svg>
+              <span id="drawerUnreadBadge" class="drawer-trigger-badge">0</span>
+            </button>
+            <div style="min-width:0;">
+              <span class="eyebrow-text">Verified Client Ledger</span>
+              <h1 id="portalWelcomeTitle" style="font-size:1.85rem;margin-bottom:2px;">Welcome</h1>
+              <p id="portalMemberMeta" style="color:var(--text-muted);font-size:0.88rem;margin:0;"></p>
+            </div>
           </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button type="button" id="openChangePassBtn" class="btn btn-outline btn-sm">Change Password</button>
-            <button type="button" id="openMemberDelBtn" class="btn btn-danger btn-sm">Request Data Deletion</button>
-            <button type="button" id="refreshPortalBtn" class="btn btn-primary btn-sm">Refresh Records</button>
+          <div class="portal-quick-actions">
+            <button type="button" id="openWithdrawModalBtn" class="btn btn-accent btn-sm">Withdraw Savings</button>
+            <button type="button" id="openMemberServiceBtn" class="btn btn-primary btn-sm">Request Service</button>
+            <button type="button" id="openQuickChatBtn" class="btn btn-outline btn-sm">Chat Admin</button>
+            <button type="button" id="refreshPortalBtn" class="btn btn-outline btn-sm">Refresh</button>
             <button type="button" id="portalSignOutBtn" class="btn btn-outline btn-sm">Sign Out</button>
           </div>
         </div>
@@ -243,7 +252,7 @@
         </div>
 
         <!-- Client Notifications (Cycle Exits & Approvals) -->
-        <div id="memberNotificationsSection" class="panel-card member-notifications-card" style="display:none;margin-bottom:24px;">
+        <div id="memberNotificationsSection" class="panel-card member-notifications-card" style="display:none;margin-bottom:20px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
             <h2 style="margin-bottom:0;font-size:1.15rem;">Cycle Alerts &amp; Notifications</h2>
             <button type="button" id="markAllNotifsReadBtn" class="btn btn-outline btn-sm" style="display:none;">Mark All Read</button>
@@ -252,7 +261,7 @@
         </div>
 
         <!-- KPI Strip -->
-        <div class="kpi-strip" style="margin-bottom:28px;">
+        <div class="kpi-strip" style="margin-bottom:22px;">
           <div class="kpi-box">
             <div class="kpi-num tabular-nums" id="kpiTotalInvested">UGX 0</div>
             <div class="kpi-label">Total Invested Capital</div>
@@ -271,203 +280,380 @@
           </div>
         </div>
 
-        <!-- Portfolio Visual Analytics: Pie/Doughnut & Bar Chart -->
-        <div class="charts-grid">
-          <div class="chart-card">
-            <div>
-              <h3>Portfolio Capital Allocation</h3>
-              <p class="chart-sub">Distribution across your investments, savings balances, cycle contributions, and active loans.</p>
+        <!-- Organized Client Portal Workspace Navigation -->
+        <div class="workspace-subtabs" role="tablist" aria-label="Client Portal Workspaces">
+          <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="mem-tab-overview">Overview &amp; Graphs</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-savings">Savings &amp; Withdraw <span class="subtab-count" id="memCountSavings">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-investments">Investments &amp; Cycles <span class="subtab-count" id="memCountInv">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-loans">Loans <span class="subtab-count" id="memCountLoans">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-requests">Requests &amp; Receipts <span class="subtab-count" id="memCountReq">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-admin-chat">Chat Admin <span class="subtab-count" id="memChatUnreadBadge">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-settings">Alerts &amp; Settings</button>
+        </div>
+
+        <!-- SUBTAB 1: Overview & 4 Charts -->
+        <div id="mem-tab-overview" class="subtab-panel active">
+          <div class="charts-grid">
+            <div class="chart-card">
+              <div>
+                <h3>Portfolio Capital Allocation</h3>
+                <p class="chart-sub">Distribution across your investments, savings balances, cycle contributions, and active loans.</p>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="memberPortfolioPie" aria-label="Portfolio Allocation Doughnut Chart" role="img"></canvas>
+              </div>
             </div>
-            <div class="chart-canvas-wrap">
-              <canvas id="memberPortfolioPie" aria-label="Portfolio Allocation Pie Chart" role="img"></canvas>
+
+            <div class="chart-card">
+              <div>
+                <h3>Investment Capital vs Projected Payouts</h3>
+                <p class="chart-sub">Side-by-side comparison of committed funds and estimated returns.</p>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="memberPlansBar" aria-label="Investment Plans Bar Chart" role="img"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div>
+                <h3>Savings Liquidity Breakdown</h3>
+                <p class="chart-sub">Withdrawable Current Account savings versus Locked Fixed savings.</p>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="memberSavingsDoughnut" aria-label="Savings Liquidity Chart" role="img"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div>
+                <h3>Loans &amp; Cycle Commitments</h3>
+                <p class="chart-sub">Active loan principal commitments alongside rotating cycle pools.</p>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="memberObligationsBar" aria-label="Loans and Cycles Chart" role="img"></canvas>
+              </div>
             </div>
           </div>
 
-          <div class="chart-card">
-            <div>
-              <h3>Investment Capital vs Projected Payouts</h3>
-              <p class="chart-sub">Side-by-side comparison of committed funds and estimated cycle returns.</p>
+          <div class="panel-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+              <h2 style="margin-bottom:0;">Latest SHIMOGY Updates</h2>
+              <a href="updates.html" class="btn btn-outline btn-sm">Open Newsroom</a>
             </div>
-            <div class="chart-canvas-wrap">
-              <canvas id="memberPlansBar" aria-label="Investment Plans Bar Chart" role="img"></canvas>
+            <div id="portalUpdatesList" class="clean-list"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Savings & Withdraw -->
+        <div id="mem-tab-savings" class="subtab-panel">
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <div>
+                <h2>My Savings Accounts</h2>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Current Accounts are withdrawable via Manager approval &amp; Finance execution. Fixed Accounts are locked until maturity.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="openWithdrawModalBtn2" class="btn btn-accent btn-sm">Request Withdrawal</button>
+                <a href="savings.html" class="btn btn-outline btn-sm">Open Savings Account</a>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Account Type</th>
+                    <th>Balance</th>
+                    <th>Open Date</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="memberSavingsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <h2>My SHIMOGY Accounts (<span class="font-mono-num">SHM-...</span>)</h2>
+              <span style="font-size:0.82rem;color:var(--text-muted);">Official posted ledger account balances</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Account Number</th>
+                    <th>Product Category</th>
+                    <th>Posted Balance</th>
+                    <th>Activated</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="memberAccountsBody"></tbody>
+              </table>
             </div>
           </div>
         </div>
 
-        <!-- My Investments -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">My Investment Plans</h2>
-            <a href="investments.html" class="btn btn-outline btn-sm">Explore More Plans</a>
+        <!-- SUBTAB 3: Investments & Cycles -->
+        <div id="mem-tab-investments" class="subtab-panel">
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <h2>My Investment Plans</h2>
+              <a href="investments.html" class="btn btn-outline btn-sm">Explore More Plans</a>
+            </div>
+            <div class="table-toolbar">
+              <div class="table-toolbar-controls">
+                <input type="search" id="memInvSearch" class="table-toolbar-search" placeholder="Search investment plan..." />
+              </div>
+              <span id="memInvMeta" class="table-toolbar-meta">0 records</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Investment Plan</th>
+                    <th>Capital Amount</th>
+                    <th>Expected Return</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                    <th>Returns Date</th>
+                  </tr>
+                </thead>
+                <tbody id="memberInvestmentsBody"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Investment Plan</th>
-                  <th>Capital Amount</th>
-                  <th>Expected Return</th>
-                  <th>Duration</th>
-                  <th>Status</th>
-                  <th>Returns Date</th>
-                </tr>
-              </thead>
-              <tbody id="memberInvestmentsBody"></tbody>
-            </table>
+
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <h2>My Savings Cycles</h2>
+              <a href="cycles.html" class="btn btn-outline btn-sm">View Public Cycles</a>
+            </div>
+            <div id="memberCycleFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Cycle Name</th>
+                    <th>Shared With (Clients)</th>
+                    <th>Contribution</th>
+                    <th>Pay Out Duration</th>
+                    <th>Clients</th>
+                    <th>My Cycle Number</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="memberCyclesBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 
-        <!-- My Savings -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">My Savings Accounts</h2>
-            <a href="savings.html" class="btn btn-outline btn-sm">Open Savings Account</a>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Account Type</th>
-                  <th>Balance</th>
-                  <th>Open Date</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="memberSavingsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- My Loans -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">My Loans</h2>
-            <a href="loans.html" class="btn btn-outline btn-sm">Apply for Loan</a>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Loan Amount</th>
-                  <th>Purpose</th>
-                  <th>Repayment Duration</th>
-                  <th>Interest Rate</th>
-                  <th>Returning Date</th>
-                  <th>Daily Countdown</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="memberLoansBody"></tbody>
-            </table>
+        <!-- SUBTAB 4: Loans -->
+        <div id="mem-tab-loans" class="subtab-panel">
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <h2>My Loans &amp; Repayment Countdowns</h2>
+              <a href="loans.html" class="btn btn-outline btn-sm">Apply for Loan</a>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Loan Amount</th>
+                    <th>Purpose</th>
+                    <th>Repayment Duration</th>
+                    <th>Interest Rate</th>
+                    <th>Returning Date</th>
+                    <th>Daily Countdown</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="memberLoansBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 
-        <!-- My Savings Cycles -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">My Savings Cycles</h2>
-            <a href="cycles.html" class="btn btn-outline btn-sm">View Public Cycles</a>
-          </div>
-          <div id="memberCycleFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Cycle Name</th>
-                  <th>Shared With (Clients)</th>
-                  <th>Contribution</th>
-                  <th>Pay Out Duration</th>
-                  <th>Clients</th>
-                  <th>My Cycle Number</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="memberCyclesBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- My SHIMOGY Accounts (SHM-...) -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">My SHIMOGY Accounts</h2>
-            <span style="font-size:0.82rem;color:var(--text-muted);">Assigned <span class="font-mono-num">SHM-...</span> Account Ledger Balances</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Account Number</th>
-                  <th>Product Category</th>
-                  <th>Posted Balance</th>
-                  <th>Activated</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="memberAccountsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Official Payment Receipts (SHM-R-...) -->
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-            <h2 style="margin-bottom:0;">Official Payment Receipts</h2>
-            <span style="font-size:0.82rem;color:var(--text-muted);">Issued exclusively upon Finance Execution confirmation</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Receipt #</th>
-                  <th>Service</th>
-                  <th>Amount</th>
-                  <th>Channel &amp; Ref</th>
-                  <th>Issued On</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="memberReceiptsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- SMS & WhatsApp Communication Preferences -->
-        <div class="panel-card">
-          <h2>SMS &amp; WhatsApp Communication Preferences</h2>
-          <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Manage your consent for transaction receipts, loan reminders, cycle updates, and SHIMOGY announcements.</p>
-          <form id="memberCommPrefForm">
-            <div class="form-grid" style="margin-bottom:12px;">
-              <div class="form-field" style="margin-bottom:0;">
-                <label for="memPrefChannel">Preferred Notification Channel</label>
-                <select id="memPrefChannel">
-                  <option value="SMS">SMS Alerts</option>
-                  <option value="WHATSAPP">WhatsApp Alerts</option>
+        <!-- SUBTAB 5: Requests & Receipts -->
+        <div id="mem-tab-requests" class="subtab-panel">
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <div>
+                <h2>My Requests &amp; Withdrawals</h2>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Live status of your portal withdrawals and service enquiries (Balance impact: UGX 0 until Finance posts).</p>
+              </div>
+              <button type="button" id="openMemberServiceBtn2" class="btn btn-primary btn-sm">New Service Request</button>
+            </div>
+            <div class="table-toolbar">
+              <div class="table-toolbar-controls">
+                <input type="search" id="memReqSearch" class="table-toolbar-search" placeholder="Filter by code, type, destination..." />
+                <select id="memReqFilter" class="table-toolbar-filter">
+                  <option value="all">All Requests</option>
+                  <option value="withdrawals">Withdrawals Only</option>
+                  <option value="services">Service Requests Only</option>
                 </select>
               </div>
-              <div class="form-field" style="margin-bottom:0;">
-                <label>Notification Opt-Ins</label>
-                <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px;font-size:0.9rem;">
-                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefSms" /> SMS</label>
-                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefWa" /> WhatsApp</label>
-                  <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefPromo" /> Promotions</label>
-                  <label style="display:inline-flex;align-items:center;gap:6px;color:var(--danger-text);font-weight:600;"><input type="checkbox" id="memPrefOptOut" /> Global Opt-Out</label>
-                </div>
-              </div>
+              <span id="memReqMeta" class="table-toolbar-meta">0 records</span>
             </div>
-            <div id="memberCommPrefFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
-            <button type="submit" class="btn btn-primary btn-sm">Save Communication Preferences</button>
-          </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Reference</th>
+                    <th>Category</th>
+                    <th>Summary / Destination</th>
+                    <th>Amount</th>
+                    <th>Submitted</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="memberRequestsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header-bar">
+              <h2>Official Payment Receipts (<span class="font-mono-num">SHM-R-...</span>)</h2>
+              <span style="font-size:0.82rem;color:var(--text-muted);">Issued strictly after Finance execution confirmation</span>
+            </div>
+            <div class="table-toolbar">
+              <div class="table-toolbar-controls">
+                <input type="search" id="memRecSearch" class="table-toolbar-search" placeholder="Search receipt #, service, or payment ref..." />
+              </div>
+              <span id="memRecMeta" class="table-toolbar-meta">0 receipts</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Receipt #</th>
+                    <th>Service</th>
+                    <th>Amount</th>
+                    <th>Channel &amp; Ref</th>
+                    <th>Issued On</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="memberReceiptsBody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
-        <!-- Latest Company Bulletins -->
-        <div class="panel-card">
-          <h2>Latest SHIMOGY Updates</h2>
-          <div id="portalUpdatesList" class="clean-list"></div>
+        <!-- SUBTAB 6: Real-Time Direct Chat with SHIMOGY Admin -->
+        <div id="mem-tab-admin-chat" class="subtab-panel">
+          <div class="wa-chat-shell wa-chat-single">
+            <div class="wa-chat-main">
+              <div class="wa-chat-header">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY Admin" width="38" height="38" style="border-radius:6px;object-fit:contain;border:1px solid var(--border-light);background:#FFFFFF;" />
+                  <div>
+                    <h3>SHIMOGY Administration Support</h3>
+                    <div class="wa-chat-header-sub">Private real-time chat directly with SHIMOGY Admin (MD &amp; Management)</div>
+                  </div>
+                </div>
+                <button type="button" id="refreshClientChatBtn" class="btn btn-outline btn-sm">Refresh Chat</button>
+              </div>
+              <div id="clientAdminChatMessages" class="wa-chat-messages" role="log" aria-live="polite"></div>
+              <div id="clientChatTypingIndicator" class="wa-chat-typing"></div>
+              <form id="clientAdminChatForm" class="wa-chat-composer">
+                <div class="wa-composer-main">
+                  <input type="text" id="clientAdminChatInput" required maxlength="2000" placeholder="Write a direct message to SHIMOGY Admin..." autocomplete="off" />
+                  <button type="submit" id="clientAdminChatSendBtn" class="btn btn-primary">Send</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 7: Alerts & Settings -->
+        <div id="mem-tab-settings" class="subtab-panel">
+          <div class="panel-card">
+            <h2>SMS &amp; WhatsApp Communication Preferences</h2>
+            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Manage your consent for transaction receipts, loan reminders, cycle updates, and SHIMOGY announcements.</p>
+            <form id="memberCommPrefForm">
+              <div class="form-grid" style="margin-bottom:12px;">
+                <div class="form-field" style="margin-bottom:0;">
+                  <label for="memPrefChannel">Preferred Notification Channel</label>
+                  <select id="memPrefChannel">
+                    <option value="SMS">SMS Alerts</option>
+                    <option value="WHATSAPP">WhatsApp Alerts</option>
+                  </select>
+                </div>
+                <div class="form-field" style="margin-bottom:0;">
+                  <label>Notification Opt-Ins</label>
+                  <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px;font-size:0.9rem;">
+                    <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefSms" /> SMS</label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefWa" /> WhatsApp</label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="memPrefPromo" /> Promotions</label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;color:var(--danger-text);font-weight:600;"><input type="checkbox" id="memPrefOptOut" /> Global Opt-Out</label>
+                  </div>
+                </div>
+              </div>
+              <div id="memberCommPrefFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
+              <button type="submit" class="btn btn-primary btn-sm">Save Communication Preferences</button>
+            </form>
+          </div>
+
+          <div class="panel-card">
+            <h2>Account Security &amp; Data Privacy</h2>
+            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Update your Client Portal login password or submit a formal data deletion request to our Compliance Team.</p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" id="openChangePassBtn" class="btn btn-outline btn-sm">Change Password</button>
+              <button type="button" id="openMemberDelBtn" class="btn btn-danger btn-sm">Request Data Deletion</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
+
+    <!-- Client Quick-Access Slide Bar Drawer -->
+    <div id="clientDrawerBackdrop" class="client-drawer-backdrop" aria-hidden="true"></div>
+    <aside id="clientQuickDrawer" class="client-quick-drawer" aria-label="Client Quick Access Navigation" aria-hidden="true">
+      <div class="client-drawer-header">
+        <div class="client-drawer-brand">
+          <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY crest" width="36" height="36" />
+          <div class="client-drawer-user">
+            <strong id="drawerMemberName">Client Portal</strong>
+            <span id="drawerMemberMeta">SHIMOGY Investment Group</span>
+          </div>
+        </div>
+        <button type="button" id="closeClientDrawerBtn" class="modal-close-btn" aria-label="Close quick access slide bar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="client-drawer-body">
+        <div class="drawer-group-label">Portfolio Sections</div>
+        <button type="button" class="drawer-nav-btn active" data-drawer-subtab="mem-tab-overview">Overview &amp; Graphs</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-savings">Savings &amp; Withdraw</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-investments">Investments &amp; Cycles</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-loans">Loans &amp; Countdowns</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-requests">Requests &amp; Receipts</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-admin-chat">
+          <span>Chat Admin (Live)</span>
+          <span class="wa-unread-count is-zero" id="drawerUnreadChatCount">0</span>
+        </button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-settings">Alerts &amp; Settings</button>
+
+        <div class="drawer-group-label">Quick Actions</div>
+        <button type="button" class="drawer-nav-btn" data-drawer-action="withdraw">Withdraw Savings</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-action="service">Request Service</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-action="alerts">Test Device Alerts</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-action="password">Change Password</button>
+        <button type="button" class="drawer-nav-btn danger-link" data-drawer-action="logout">Sign Out</button>
+
+        <div class="drawer-group-label">SHIMOGY Pages</div>
+        <a href="index.html" class="drawer-nav-btn">Homepage</a>
+        <a href="investments.html" class="drawer-nav-btn">Investment Plans</a>
+        <a href="savings.html" class="drawer-nav-btn">Savings Accounts</a>
+        <a href="cycles.html" class="drawer-nav-btn">Savings Cycles</a>
+        <a href="loans.html" class="drawer-nav-btn">Loan Brackets</a>
+        <a href="updates.html" class="drawer-nav-btn">News &amp; Updates</a>
+      </div>
+    </aside>
   </main>
 
   <!-- Change Password Modal -->
@@ -530,6 +716,93 @@
       <div class="receipt-no-print" style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
         <button type="button" id="printClientReceiptBtn" class="btn btn-primary btn-sm">Print / Save Receipt</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Savings Withdrawal Request Modal -->
+  <div id="withdrawModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="withdrawModalTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="withdrawModalTitle">Request Savings Withdrawal</h3>
+        <button type="button" id="closeWithdrawModalBtn" class="modal-close-btn" aria-label="Close withdrawal modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
+        <strong>Balance impact: NONE on submission.</strong> Withdrawals require Manager Approval and Finance Execution before funds are disbursed and a receipt (<span class="font-mono-num">SHM-R-...</span>) is issued. Locked Fixed accounts cannot be withdrawn early.
+      </div>
+      <form id="withdrawForm">
+        <div class="form-field">
+          <label for="wdSavingsSelect">Savings Account</label>
+          <select id="wdSavingsSelect" required></select>
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="wdAmountInput">Withdrawal Amount (UGX)</label>
+            <input type="number" id="wdAmountInput" min="1000" step="500" required placeholder="e.g., 100000" />
+          </div>
+          <div class="form-field">
+            <label for="wdChannelSelect">Payout Channel</label>
+            <select id="wdChannelSelect" required>
+              <option value="MOMO">Mobile Money (MTN / Airtel)</option>
+              <option value="CASH">Cash Desk (Kawempe Tula)</option>
+              <option value="BANK">Bank Transfer</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="wdDestinationInput">Payout Number / Destination</label>
+          <input type="text" id="wdDestinationInput" placeholder="Mobile money number, bank account, or Self Cash Desk" />
+        </div>
+        <div class="form-field">
+          <label for="wdPurposeInput">Reason / Notes</label>
+          <input type="text" id="wdPurposeInput" placeholder="Optional withdrawal note" />
+        </div>
+        <div id="withdrawFeedback" role="status" aria-live="polite"></div>
+        <button type="submit" id="wdSubmitBtn" class="btn btn-primary btn-full">Submit Withdrawal Request</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Client Portal Service Request Modal (No WhatsApp opt-in) -->
+  <div id="memberServiceModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="memberServiceModalTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="memberServiceModalTitle">Submit Service Request</h3>
+        <button type="button" id="closeMemberServiceModalBtn" class="modal-close-btn" aria-label="Close service request modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">
+        Send a direct request to the Operations Desk for a new Investment Plan, Savings Account, Savings Cycle, or Loan. Updates appear immediately in <strong>Requests &amp; Receipts</strong>.
+      </p>
+      <form id="memberServiceForm">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="msTypeSelect">Service Category</label>
+            <select id="msTypeSelect" required>
+              <option value="investment">Investment Plan</option>
+              <option value="savings">Savings Account</option>
+              <option value="cycle">Savings Cycle</option>
+              <option value="loan">Client Loan</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="msAmountInput">Amount (UGX, Optional)</label>
+            <input type="number" id="msAmountInput" min="0" step="1000" placeholder="e.g., 250000" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="msTitleInput">Request Title / Plan or Product</label>
+          <input type="text" id="msTitleInput" required placeholder="e.g., Join Agribusiness Plan or Open Current Savings" />
+        </div>
+        <div class="form-field">
+          <label for="msNotesInput">Details &amp; Preferred Terms</label>
+          <textarea id="msNotesInput" rows="3" placeholder="Share preferred duration, cycle, or payout details..."></textarea>
+        </div>
+        <div id="memberServiceFeedback" role="status" aria-live="polite"></div>
+        <button type="submit" id="msSubmitBtn" class="btn btn-primary btn-full">Submit Service Request</button>
+      </form>
     </div>
   </div>
 

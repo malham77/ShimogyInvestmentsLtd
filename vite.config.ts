@@ -49,6 +49,10 @@ export default defineConfig(() => {
               fs.copyFileSync(srcFile, path.resolve(distDir, page));
             }
           }
+          const cnameSrc = path.resolve(__dirname, 'CNAME');
+          if (fs.existsSync(cnameSrc)) {
+            fs.copyFileSync(cnameSrc, path.resolve(distDir, 'CNAME'));
+          }
           const distAssetsRoot = path.resolve(distDir, 'assets');
           if (fs.existsSync(distAssetsRoot)) {
             for (const entry of fs.readdirSync(distAssetsRoot)) {

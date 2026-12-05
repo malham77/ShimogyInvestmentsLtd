@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '2.0.0';
-var CACHE_VERSION = 'shimogy-pwa-v2';
+var APP_VERSION = '3.0.0';
+var CACHE_VERSION = 'shimogy-pwa-v3';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -18,16 +18,16 @@ var SHELL_ASSETS = [
   './css/style.css',
   './js/supabase-bridge.js',
   './js/standalone-db.js',
+  './js/chart.umd.min.js',
   './js/site.js',
   './js/pwa.js',
   './js/dashboard.js',
   './manifest.webmanifest',
-  './pwa-192x192.png?v=2',
-  './pwa-512x512.png?v=2',
-  './pwa-maskable-512x512.png?v=2',
-  './pwa-badge-96x96.png?v=2',
-  './apple-touch-icon.png?v=2',
-  './assets/shimogy/logo2_be71428a.jpg',
+  './pwa-192x192.png?v=3',
+  './pwa-512x512.png?v=3',
+  './pwa-maskable-512x512.png?v=3',
+  './pwa-badge-96x96.png?v=3',
+  './apple-touch-icon.png?v=3',
   './assets/shimogy/shimogy_app_logo.jpg'
 ];
 
@@ -76,8 +76,8 @@ self.addEventListener('activate', function (event) {
             client.postMessage({
               type: 'SHIMOGY_APP_UPDATED',
               version: APP_VERSION,
-              title: 'SHIMOGY App Update Available',
-              message: 'SHIMOGY v2.0 is ready with the new SIG logo and faster mobile speed. Tap Refresh to apply.'
+              title: 'SHIMOGY App Update Available (v3.0)',
+              message: 'SHIMOGY v3.0 is ready with our updated SIG logo, organized portal graphs, and new service controls. Tap Refresh to apply.'
             });
           } catch (_e) {}
         });
@@ -85,14 +85,14 @@ self.addEventListener('activate', function (event) {
 
       var notifyDevice = Promise.resolve();
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && self.registration && typeof self.registration.showNotification === 'function') {
-        notifyDevice = self.registration.showNotification('SHIMOGY App Update Ready (v2.0)', {
-          body: 'Tap to open the updated SHIMOGY app with our new SIG logo and faster mobile performance.',
-          icon: './pwa-192x192.png?v=2',
-          badge: './pwa-badge-96x96.png?v=2',
-          tag: 'shimogy-app-update-v2',
+        notifyDevice = self.registration.showNotification('SHIMOGY App Update Ready (v3.0)', {
+          body: 'Tap to open SHIMOGY v3.0 with the updated SIG logo and enhanced Client Portal tools.',
+          icon: './assets/shimogy/shimogy_app_logo.jpg',
+          badge: './pwa-badge-96x96.png?v=3',
+          tag: 'shimogy-app-update-v3',
           renotify: true,
           vibrate: [140, 70, 140],
-          data: { url: './index.html?updated=2' }
+          data: { url: './index.html?updated=3' }
         }).catch(function () {});
       }
       return Promise.all([notifyClients, notifyDevice]);
@@ -191,8 +191,9 @@ self.addEventListener('push', function (event) {
     body: 'You have a new SHIMOGY update or account reminder.',
     url: './dashboard.html',
     tag: 'shimogy-push',
-    icon: './pwa-192x192.png?v=2',
-    badge: './pwa-badge-96x96.png?v=2'
+    icon: './assets/shimogy/shimogy_app_logo.jpg',
+    badge: './pwa-badge-96x96.png?v=3',
+    image: ''
   };
 
   if (event.data) {
@@ -209,16 +210,21 @@ self.addEventListener('push', function (event) {
     }
   }
 
+  var notifOptions = {
+    body: payload.body,
+    icon: './assets/shimogy/shimogy_app_logo.jpg',
+    badge: './pwa-badge-96x96.png?v=3',
+    tag: payload.tag || 'shimogy-push',
+    renotify: true,
+    vibrate: [180, 90, 180],
+    data: { url: payload.url || './index.html' }
+  };
+  if (payload.image && typeof payload.image === 'string') {
+    notifOptions.image = payload.image;
+  }
+
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: './pwa-192x192.png?v=2',
-      badge: './pwa-badge-96x96.png?v=2',
-      tag: payload.tag || 'shimogy-push',
-      renotify: true,
-      vibrate: [180, 90, 180],
-      data: { url: payload.url || './index.html' }
-    })
+    self.registration.showNotification(payload.title, notifOptions)
   );
 });
 

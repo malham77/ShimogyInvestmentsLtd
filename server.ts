@@ -3,9 +3,11 @@ import compression from 'compression';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { WebSocketServer, WebSocket } from 'ws';
 import type WebPushType from 'web-push';
 
 const require = createRequire(import.meta.url);
@@ -63,7 +65,7 @@ app.use((req, res, next) => {
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com",
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https: http:",
-      "connect-src 'self' https://ihgfsvkcpgxklotjmokl.supabase.co https://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://*.tile.openstreetmap.org",
+      "connect-src 'self' ws: wss: https://ihgfsvkcpgxklotjmokl.supabase.co https://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://*.tile.openstreetmap.org",
       "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
       "object-src 'none'",
       "base-uri 'self'"
@@ -320,7 +322,20 @@ function asyncHandler(fn: (req: AuthenticatedRequest, res: Response, next: NextF
   };
 }
 
-const STAFF_ROLES = new Set(['operations', 'manager', 'finance', 'admin']);
+const STAFF_ROLES = new Set(['operations', 'manager', 'finance', 'tech_market', 'md_board', 'admin']);
+
+function isMdOrAdmin(role: string): boolean {
+  const r = String(role || '').toLowerCase();
+  return r === 'admin' || r === 'md_board';
+}
+
+function normalizeDepartmentKey(role: string): string {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'admin' || r === 'md_board' || r === 'md' || r === 'board') return 'md_board';
+  if (r === 'tech' || r === 'marketing' || r === 'tech_market' || r === 'tech_marketing') return 'tech_market';
+  if (r === 'ops' || r === 'teller' || r === 'operations') return 'operations';
+  return r;
+}
 
 async function logAuditEvent(
   actor: { id?: number; name?: string; role?: string } | null | undefined,
@@ -355,14 +370,64 @@ async function logAuditEvent(
   }
 }
 
-async function getSessionFromHeader(req: Request) {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (!token) return null;
+const ALLOWED_STAFF_CHAT_CHANNELS = new Set(['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership']);
 
-  if (token.startsWith('sb_adm_') || token.startsWith('sb_mem_')) {
-    const isAdm = token.startsWith('sb_adm_');
-    const jwt = token.slice(7).trim();
+interface WsClientCtx {
+  ws: WebSocket;
+  userId: number;
+  role: string;
+  deptKey: string;
+  name: string;
+  isStaff: boolean;
+  isAdmin: boolean;
+  rooms: Set<string>;
+  isAlive: boolean;
+}
+
+const wsClients = new Map<WebSocket, WsClientCtx>();
+
+function broadcastToWsRoom(room: string, payload: unknown, excludeWs?: WebSocket) {
+  const serialized = JSON.stringify(payload);
+  for (const [sock, ctx] of wsClients.entries()) {
+    if (excludeWs && sock === excludeWs) continue;
+    if (ctx.rooms.has(room) && sock.readyState === WebSocket.OPEN) {
+      try {
+        sock.send(serialized);
+      } catch {}
+    }
+  }
+}
+
+function getOnlineStaffList() {
+  const byId = new Map<number, { id: number; name: string; role: string; dept: string }>();
+  for (const ctx of wsClients.values()) {
+    if (!ctx.isStaff || ctx.ws.readyState !== WebSocket.OPEN) continue;
+    if (!byId.has(ctx.userId)) {
+      byId.set(ctx.userId, {
+        id: ctx.userId,
+        name: ctx.name,
+        role: ctx.role,
+        dept: ctx.deptKey
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function broadcastStaffPresence() {
+  broadcastToWsRoom('staff:group:general', {
+    type: 'staff:presence',
+    onlineUsers: getOnlineStaffList()
+  });
+}
+
+async function resolveSessionFromToken(token: string) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return null;
+
+  if (cleanToken.startsWith('sb_adm_') || cleanToken.startsWith('sb_mem_')) {
+    const isAdm = cleanToken.startsWith('sb_adm_');
+    const jwt = cleanToken.slice(7).trim();
     const sbUser = await verifySupabaseAccessToken(jwt);
     if (!sbUser || !sbUser.email) return null;
 
@@ -373,7 +438,7 @@ async function getSessionFromHeader(req: Request) {
         ? String(admin.role || 'admin').toLowerCase()
         : 'admin';
       return {
-        token,
+        token: cleanToken,
         role,
         user_id: Number(admin.id),
         identifier: String(admin.email),
@@ -382,23 +447,24 @@ async function getSessionFromHeader(req: Request) {
       };
     }
 
-    const member = await db.get<{ id: number; phone: string }>(
-      'SELECT id, phone FROM members WHERE lower(email) = lower(?) LIMIT 1',
+    const member = await db.get<{ id: number; phone: string; name: string }>(
+      'SELECT id, phone, name FROM members WHERE lower(email) = lower(?) LIMIT 1',
       [sbUser.email]
     );
     if (!member) return null;
     return {
-      token,
+      token: cleanToken,
       role: 'member',
       user_id: Number(member.id),
-      identifier: String(member.phone)
+      identifier: String(member.phone),
+      staff_name: String(member.name || 'Client')
     };
   }
 
   const nowIso = new Date().toISOString();
   const row = await db.get<{ token: string; role: string; user_id: number; identifier: string; expires_at: string }>(
     'SELECT token, role, user_id, identifier, expires_at FROM auth_sessions WHERE token = ? AND expires_at > ?',
-    [token, nowIso]
+    [cleanToken, nowIso]
   );
   if (!row) return null;
   if (STAFF_ROLES.has(String(row.role || '').toLowerCase())) {
@@ -417,13 +483,23 @@ async function getSessionFromHeader(req: Request) {
       approval_limit: Number(staffRow.approval_limit || 0)
     };
   }
-  return row;
+  const memberRow = await db.get<{ name: string }>('SELECT name FROM members WHERE id = ?', [row.user_id]);
+  return {
+    ...row,
+    staff_name: String(memberRow?.name || row.identifier)
+  };
+}
+
+async function getSessionFromHeader(req: Request) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  return resolveSessionFromToken(token);
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   getSessionFromHeader(req)
     .then((session) => {
-      if (!session || session.role !== 'admin') {
+      if (!session || !isMdOrAdmin(session.role)) {
         res.status(401).json({ error: 'Administrator authentication required.' });
         return;
       }
@@ -438,13 +514,16 @@ function requireStaffRole(...allowedRoles: string[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     getSessionFromHeader(req)
       .then((session) => {
-        if (!session || !STAFF_ROLES.has(String(session.role || '').toLowerCase())) {
+        const roleLower = String(session?.role || '').toLowerCase();
+        if (!session || !STAFF_ROLES.has(roleLower)) {
           res.status(401).json({ error: 'Staff authentication required.' });
           return;
         }
-        if (allowed.size > 0 && !allowed.has(String(session.role).toLowerCase())) {
+        const allowsAdmin = allowed.has('admin') || allowed.has('md_board');
+        const permitted = allowed.size === 0 || allowed.has(roleLower) || (allowsAdmin && isMdOrAdmin(roleLower));
+        if (!permitted) {
           res.status(403).json({
-            error: `Access denied for role "${session.role}". Required role: ${Array.from(allowed).join(' or ')}.`
+            error: `Access denied for department "${session.role}". Required department: ${Array.from(allowed).join(' or ')}.`
           });
           return;
         }
@@ -596,10 +675,16 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     returns_date: inv.returns_date || computeReturnsDate(String(inv.created_at || todayISO()), String(inv.duration || '60 Days'))
   }));
 
-  const [rawAccounts, rawReceipts, commConsent] = await Promise.all([
+  const [rawAccounts, rawReceipts, commConsent, rawTxRequests, rawServiceRequests] = await Promise.all([
     db.all('SELECT * FROM accounts WHERE member_id = ? ORDER BY id DESC', [memberId]),
     db.all("SELECT * FROM receipts WHERE member_id = ? AND status IN ('EXECUTED_POSTED', 'REVERSED') ORDER BY id DESC LIMIT 40", [memberId]),
-    db.get('SELECT * FROM communications_consent WHERE member_id = ? OR phone = ? LIMIT 1', [memberId, matchPhone])
+    db.get('SELECT * FROM communications_consent WHERE member_id = ? OR phone = ? LIMIT 1', [memberId, matchPhone]),
+    db.all('SELECT * FROM transaction_requests WHERE member_id = ? ORDER BY id DESC LIMIT 40', [memberId]),
+    db.all("SELECT * FROM service_requests WHERE (? <> '' AND (applicant_phone = ? OR applicant_phone = ?)) ORDER BY id DESC LIMIT 40", [
+      matchPhone,
+      phone,
+      normSelfPhone
+    ])
   ]);
 
   const profile: Record<string, any> = {
@@ -611,6 +696,8 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     notifications,
     accounts: rawAccounts,
     receipts: rawReceipts,
+    transaction_requests: rawTxRequests,
+    service_requests: rawServiceRequests,
     comm_consent: commConsent || {
       phone: member.phone,
       sms_opt_in: 1,
@@ -863,6 +950,7 @@ interface PushNoticePayload {
   url?: string;
   tag?: string;
   category?: string;
+  image?: string;
 }
 
 async function dispatchWebPushRows(
@@ -874,16 +962,19 @@ async function dispatchWebPushRows(
   }
   if (!vapidReady || !rows.length) return { sent: 0, failed: 0 };
 
-  const payloadStr = JSON.stringify({
+  const cleanImage = notice.image ? sanitizeUrl(String(notice.image), '', true) : '';
+  const payloadObj: Record<string, unknown> = {
     title: String(notice.title || 'SHIMOGY Investment Group').slice(0, 120),
     body: String(notice.body || '').slice(0, 320),
     url: String(notice.url || './index.html'),
     tag: String(notice.tag || 'shimogy-alert-' + Date.now()),
     category: String(notice.category || 'general'),
-    icon: './pwa-192x192.png?v=2',
-    badge: './pwa-badge-96x96.png?v=2',
+    icon: './pwa-192x192.png?v=3',
+    badge: './pwa-badge-96x96.png?v=3',
     timestamp: Date.now()
-  });
+  };
+  if (cleanImage) payloadObj.image = cleanImage;
+  const payloadStr = JSON.stringify(payloadObj);
 
   let sent = 0;
   let failed = 0;
@@ -1700,6 +1791,210 @@ app.post(
   })
 );
 
+// Client Portal Withdrawal Request (Zero balance/ledger change until Finance Execution)
+app.post(
+  '/api/member/withdraw',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const amountNum = toNonNegativeNumber(b.amount);
+    if (!amountNum || amountNum <= 0) {
+      res.status(400).json({ error: 'Withdrawal amount must be a positive UGX integer.' });
+      return;
+    }
+
+    const savingsId = parsePositiveId(b.savings_id);
+    const accountId = parsePositiveId(b.account_id);
+    const normPhone = normalizePhone(String(member.phone || ''));
+    const memberSavings = await db.all<Record<string, any>>(
+      "SELECT * FROM savings WHERE member_id = ? OR (member_id IS NULL AND ? <> '' AND (member_phone = ? OR member_phone = ?))",
+      [member.id, normPhone, member.phone || '', normPhone]
+    );
+
+    if (savingsId) {
+      const targetSav = memberSavings.find((s) => Number(s.id) === savingsId);
+      if (!targetSav) {
+        res.status(404).json({ error: 'Selected savings record was not found.' });
+        return;
+      }
+      const st = normalizeSavingsStatus(String(targetSav.account_type || ''), String(targetSav.status || ''));
+      if (st === 'Locked') {
+        res.status(409).json({
+          error: 'Withdrawal blocked: Fixed Deposit accounts are Locked until maturity.'
+        });
+        return;
+      }
+      if (amountNum > Math.round(Number(targetSav.balance || 0))) {
+        res.status(400).json({
+          error: `Requested withdrawal (UGX ${amountNum.toLocaleString('en-US')}) exceeds available account balance (UGX ${Math.round(Number(targetSav.balance || 0)).toLocaleString('en-US')}).`
+        });
+        return;
+      }
+    } else {
+      let availSavings = 0;
+      let lockedSavings = 0;
+      for (const s of memberSavings) {
+        const st = normalizeSavingsStatus(String(s.account_type || ''), String(s.status || ''));
+        if (st === 'Locked') lockedSavings += Math.round(Number(s.balance || 0));
+        else if (st === 'Available') availSavings += Math.round(Number(s.balance || 0));
+      }
+      if (memberSavings.length > 0 && availSavings <= 0 && lockedSavings > 0) {
+        res.status(409).json({
+          error: 'Withdrawal blocked: Your funds are held in a Locked Fixed Account and cannot be withdrawn before maturity.'
+        });
+        return;
+      }
+      const accRows = await db.all<Record<string, any>>('SELECT * FROM accounts WHERE member_id = ?', [member.id]);
+      const savingsAccounts = accRows.filter((a) => !String(a.product_type || '').toLowerCase().includes('loan'));
+      const accTotal = savingsAccounts.reduce((acc, a) => acc + Math.round(Number(a.balance || 0)), 0);
+      const maxWithdrawable = memberSavings.length > 0 ? availSavings : (accTotal || Math.round(Number(member.balance || 0)));
+      if (amountNum > maxWithdrawable) {
+        res.status(400).json({
+          error: `Requested withdrawal (UGX ${amountNum.toLocaleString('en-US')}) exceeds withdrawable Available balance (UGX ${maxWithdrawable.toLocaleString('en-US')}).`
+        });
+        return;
+      }
+    }
+
+    let chosenAccountId = accountId;
+    let chosenAccountNum = '';
+    if (chosenAccountId) {
+      const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE id = ? AND member_id = ?', [
+        chosenAccountId,
+        member.id
+      ]);
+      if (acc) chosenAccountNum = acc.account_number;
+      else chosenAccountId = null;
+    } else {
+      const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
+        member.id
+      ]);
+      if (acc) {
+        chosenAccountId = Number(acc.id);
+        chosenAccountNum = acc.account_number;
+      }
+    }
+
+    const rawChan = String(b.channel || 'MOMO').trim().toUpperCase();
+    const proposedChannel = rawChan === 'CASH' ? 'CASH' : rawChan === 'BANK' ? 'BANK' : 'MOMO';
+    const destination = String(b.destination || member.name || '').trim().slice(0, 160);
+    const purpose = String(b.purpose || 'Client Portal withdrawal request').trim().slice(0, 400);
+    const reqCode = `SG-WDR-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+
+    const info = await db.run(
+      `INSERT INTO transaction_requests
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'secure_savings', 'withdrawal', ?, ?, ?, ?, '', '[]', 'PENDING', 0, ?, 'client', ?, ?)`,
+      [
+        reqCode,
+        member.id,
+        String(member.name || 'Client'),
+        String(member.phone || ''),
+        chosenAccountId || null,
+        chosenAccountNum,
+        amountNum,
+        purpose,
+        destination,
+        proposedChannel,
+        `${member.name || 'Client'} (Portal)`,
+        now,
+        now
+      ]
+    );
+
+    await db.run(
+      `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+       VALUES (?, ?, 'withdrawal_request', ?, ?, ?, 0)`,
+      [
+        member.id,
+        member.phone,
+        reqCode,
+        'Withdrawal Request Submitted',
+        `Your withdrawal request (${reqCode}) for UGX ${amountNum.toLocaleString('en-US')} via ${proposedChannel} is pending Manager review & Finance execution.`
+      ]
+    );
+
+    await logAuditEvent(
+      { id: Number(member.id), name: String(member.name), role: 'member' },
+      'CLIENT_WITHDRAWAL_REQUESTED',
+      'transaction_requests',
+      reqCode,
+      '',
+      { amount: amountNum, channel: proposedChannel, ledger_impact: 'NONE' }
+    );
+
+    const created = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({
+      request: created,
+      ledger_impact: 'NONE',
+      message: 'Withdrawal request submitted. Your balance remains unchanged until Finance Execution is confirmed.'
+    });
+  })
+);
+
+// Client Portal In-App Service Request (Zero WhatsApp requirement)
+app.post(
+  '/api/member/service-requests',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const requestType = String(b.request_type || 'investment').trim().slice(0, 60);
+    const title = String(b.title || requestType).trim().slice(0, 140);
+    const notes = String(b.notes || '').trim().slice(0, 600);
+    const amount = b.amount ? toNonNegativeNumber(b.amount, 0) : 0;
+    const detailsPayload = {
+      source: 'client_portal',
+      member_id: member.id,
+      title,
+      amount: amount || 0,
+      notes,
+      ...(typeof b.details === 'object' && b.details !== null ? b.details : {})
+    };
+
+    const info = await db.run(
+      `INSERT INTO service_requests (request_type, applicant_name, applicant_phone, details_json, age_confirmed, guardian_name, status)
+       VALUES (?, ?, ?, ?, 1, '', 'pending')`,
+      [requestType, String(member.name || 'Client'), String(member.phone || ''), JSON.stringify(detailsPayload)]
+    );
+
+    await logAuditEvent(
+      { id: Number(member.id), name: String(member.name), role: 'member' },
+      'CLIENT_SERVICE_REQUEST_CREATED',
+      'service_requests',
+      info.lastInsertRowid,
+      '',
+      { request_type: requestType }
+    );
+
+    const row = await db.get('SELECT * FROM service_requests WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({
+      request: row,
+      message: 'Service request received by Operations Desk.'
+    });
+  })
+);
+
 app.post(
   '/api/logout',
   asyncHandler(async (req, res) => {
@@ -1766,13 +2061,18 @@ app.post(
   '/api/admin/login',
   loginLimiter,
   asyncHandler(async (req, res) => {
-    const { email, password } = req.body || {};
+    const { email, password, department, selected_department } = req.body || {};
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
     const cleanEmail = String(email).trim().toLowerCase();
     const rawPass = String(password);
+    const requestedDept = String(selected_department || department || '').trim().toLowerCase();
+    if (!requestedDept || requestedDept === 'all' || !STAFF_ROLES.has(requestedDept)) {
+      res.status(400).json({ error: 'Please select your specific Staff Department before signing in.' });
+      return;
+    }
     const admin = await db.get<Record<string, any>>(
       'SELECT * FROM admin_users WHERE lower(email) = lower(?)',
       [cleanEmail]
@@ -1792,6 +2092,12 @@ app.post(
       const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
         ? String(admin.role || 'admin').toLowerCase()
         : 'admin';
+      if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
+        res.status(403).json({
+          error: `Access denied: Your staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
+        });
+        return;
+      }
       const token = await createSession(staffRole, Number(admin.id), admin.email);
       await logAuditEvent(
         { id: Number(admin.id), name: String(admin.name), role: staffRole },
@@ -1832,6 +2138,12 @@ app.post(
       const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
         ? String(authorizedAdmin.role || 'admin').toLowerCase()
         : 'admin';
+      if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
+        res.status(403).json({
+          error: `Access denied: Your staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
+        });
+        return;
+      }
       await logAuditEvent(
         { id: Number(authorizedAdmin.id), name: String(authorizedAdmin.name), role: staffRole },
         'STAFF_LOGIN_SUPABASE',
@@ -1862,9 +2174,14 @@ app.post(
   '/api/admin/google-login',
   loginLimiter,
   asyncHandler(async (req, res) => {
-    const { idToken } = req.body || {};
+    const { idToken, department, selected_department } = req.body || {};
     if (!idToken) {
       res.status(400).json({ error: 'Google verification token is required.' });
+      return;
+    }
+    const requestedDept = String(selected_department || department || '').trim().toLowerCase();
+    if (!requestedDept || requestedDept === 'all' || !STAFF_ROLES.has(requestedDept)) {
+      res.status(400).json({ error: 'Please select your specific Staff Department before signing in with Google.' });
       return;
     }
     const gUser = await verifyFirebaseGoogleIdToken(String(idToken));
@@ -1898,6 +2215,12 @@ app.post(
     const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
       ? String(admin.role || 'admin').toLowerCase()
       : 'admin';
+    if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
+      res.status(403).json({
+        error: `Access denied: Your Google staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
+      });
+      return;
+    }
     const token = await createSession(staffRole, Number(admin.id), admin.email);
     res.json({
       token,
@@ -2109,8 +2432,20 @@ app.get(
 
 app.get(
   '/api/admin/overview',
-  requireAdmin,
-  asyncHandler(async (_req, res) => {
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const dept = normalizeDepartmentKey(String(req.authSession!.role || ''));
+    if (dept === 'finance') {
+      res.status(403).json({
+        error: 'Access denied: Finance Execution Officers only access /api/staff/dashboard execution and ledger workspaces.'
+      });
+      return;
+    }
+
+    const isMdAdmin = dept === 'md_board';
+    const isTechMarket = dept === 'tech_market';
+    const isOpsOrMgr = dept === 'operations' || dept === 'manager';
+
     const [
       settingsRows,
       rawMembers,
@@ -2129,20 +2464,26 @@ app.get(
       passwordChanges
     ] = await Promise.all([
       db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings'),
-      db.all('SELECT * FROM members ORDER BY id DESC'),
-      db.all('SELECT * FROM investments ORDER BY id DESC'),
-      db.all('SELECT * FROM savings ORDER BY id DESC'),
-      db.all('SELECT * FROM loans ORDER BY id DESC'),
-      db.all('SELECT * FROM member_cycles ORDER BY id DESC'),
-      db.all('SELECT * FROM investment_plans ORDER BY price ASC, id ASC'),
-      db.all('SELECT * FROM public_cycles ORDER BY id ASC'),
-      db.all('SELECT * FROM updates ORDER BY published_date DESC, id DESC'),
-      db.all('SELECT * FROM hero_slides ORDER BY sort_order ASC, id ASC'),
-      db.all('SELECT * FROM testimonials ORDER BY sort_order ASC, id ASC'),
-      db.all('SELECT * FROM service_requests ORDER BY id DESC'),
-      db.all('SELECT * FROM deletion_requests ORDER BY id DESC'),
-      db.all('SELECT * FROM cycle_exit_requests ORDER BY id DESC'),
-      db.all('SELECT id, member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at FROM client_password_changes ORDER BY id DESC LIMIT 100')
+      isMdAdmin ? db.all('SELECT * FROM members ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM investments ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM savings ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM loans ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM member_cycles ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin || isTechMarket || isOpsOrMgr
+        ? db.all('SELECT * FROM investment_plans ORDER BY price ASC, id ASC')
+        : Promise.resolve([]),
+      isMdAdmin || isTechMarket || isOpsOrMgr
+        ? db.all('SELECT * FROM public_cycles ORDER BY id ASC')
+        : Promise.resolve([]),
+      isMdAdmin || isTechMarket ? db.all('SELECT * FROM updates ORDER BY published_date DESC, id DESC') : Promise.resolve([]),
+      isMdAdmin || isTechMarket ? db.all('SELECT * FROM hero_slides ORDER BY sort_order ASC, id ASC') : Promise.resolve([]),
+      isMdAdmin || isTechMarket ? db.all('SELECT * FROM testimonials ORDER BY sort_order ASC, id ASC') : Promise.resolve([]),
+      isMdAdmin || isOpsOrMgr ? db.all('SELECT * FROM service_requests ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM deletion_requests ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin ? db.all('SELECT * FROM cycle_exit_requests ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin
+        ? db.all('SELECT id, member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at FROM client_password_changes ORDER BY id DESC LIMIT 100')
+        : Promise.resolve([])
     ]);
 
     const settings: Record<string, string> = {};
@@ -2186,7 +2527,7 @@ app.get(
 
 app.put(
   '/api/admin/settings',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const updates = (req.body || {}) as Record<string, unknown>;
     const linkKeys = new Set(['social_facebook', 'social_tiktok', 'social_youtube', 'social_instagram']);
@@ -2263,7 +2604,7 @@ app.get(
 
 app.post(
   '/api/admin/upload',
-  requireAdmin,
+  requireStaffRole(),
   asyncHandler(async (req, res) => {
     const { filename, dataUrl } = req.body || {};
     if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
@@ -2300,7 +2641,7 @@ app.post(
 // Hero Slides CRUD
 app.post(
   '/api/admin/hero-slides',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const { badge_text, title, subtitle, cta_text, cta_link, image_url, image_alt, sort_order, is_active } = req.body || {};
     if (!title || !subtitle || !image_url) {
@@ -2328,7 +2669,7 @@ app.post(
 
 app.put(
   '/api/admin/hero-slides/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -2358,7 +2699,7 @@ app.put(
 
 app.delete(
   '/api/admin/hero-slides/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -2373,7 +2714,7 @@ app.delete(
 // Testimonials CRUD
 app.post(
   '/api/admin/testimonials',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const { client_name, role, location, quote, photo_url, photo_alt, sort_order, is_active } = req.body || {};
     if (!client_name || !quote) {
@@ -2400,7 +2741,7 @@ app.post(
 
 app.put(
   '/api/admin/testimonials/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -2429,7 +2770,7 @@ app.put(
 
 app.delete(
   '/api/admin/testimonials/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3301,7 +3642,7 @@ app.delete(
 // Investment Plans CRUD (public catalog)
 app.post(
   '/api/admin/plans',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     if (!b.name || !b.price) {
@@ -3347,7 +3688,7 @@ app.post(
 
 app.put(
   '/api/admin/plans/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3395,7 +3736,7 @@ app.put(
 
 app.delete(
   '/api/admin/plans/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3410,7 +3751,7 @@ app.delete(
 // Public Cycles CRUD
 app.post(
   '/api/admin/public-cycles',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     if (!b.name || !b.contribution) {
@@ -3447,7 +3788,7 @@ app.post(
 
 app.put(
   '/api/admin/public-cycles/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3484,7 +3825,7 @@ app.put(
 
 app.delete(
   '/api/admin/public-cycles/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3499,13 +3840,14 @@ app.delete(
 // Updates CRUD
 app.post(
   '/api/admin/updates',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     if (!b.title || !b.excerpt || !b.detail) {
       res.status(400).json({ error: 'Title, excerpt, and full detail are required.' });
       return;
     }
+    const imgUrl = sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true);
     const info = await db.run(
       `INSERT INTO updates (title, category, excerpt, detail, image_url, image_alt, published_date, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'published')`,
@@ -3514,7 +3856,7 @@ app.post(
         String(b.category || 'news'),
         String(b.excerpt).trim(),
         String(b.detail).trim(),
-        sanitizeUrl(String(b.image_url || '/assets/shimogy/graph_ddbd7244.jpg'), '/assets/shimogy/graph_ddbd7244.jpg', true),
+        imgUrl,
         String(b.image_alt || b.title).trim(),
         String(b.published_date || todayISO())
       ]
@@ -3524,7 +3866,8 @@ app.post(
       body: String(b.excerpt).trim(),
       url: './updates.html',
       tag: 'update-' + info.lastInsertRowid,
-      category: 'update'
+      category: 'update',
+      image: imgUrl
     });
     res.status(201).json({ id: info.lastInsertRowid });
   })
@@ -3532,12 +3875,13 @@ app.post(
 
 app.post(
   '/api/admin/pwa/broadcast',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     const title = String(b.title || '').trim().slice(0, 120);
     const message = String(b.body !== undefined ? b.body : (b.message || '')).trim().slice(0, 320);
     const url = sanitizeSameOriginPath(String(b.url || './updates.html'), './updates.html');
+    const image = sanitizeUrl(String(b.image || b.image_url || ''), '', true);
     if (!title || !message) {
       res.status(400).json({ error: 'Notification title and message are required.' });
       return;
@@ -3547,15 +3891,24 @@ app.post(
       body: message,
       url,
       tag: 'admin-broadcast-' + Date.now(),
-      category: 'broadcast'
+      category: 'broadcast',
+      image
     });
-    res.json({ success: true, sent: pushRes.sent, failed: pushRes.failed });
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'PWA_PUSH_BROADCAST',
+      'push_subscriptions',
+      title,
+      '',
+      { sent: pushRes.sent, failed: pushRes.failed, has_image: Boolean(image) }
+    );
+    res.json({ success: true, sent: pushRes.sent, failed: pushRes.failed, image });
   })
 );
 
 app.delete(
   '/api/admin/updates/:id',
-  requireAdmin,
+  requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3570,7 +3923,7 @@ app.delete(
 // Service Requests
 app.put(
   '/api/admin/requests/:id',
-  requireAdmin,
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3585,7 +3938,7 @@ app.put(
 
 app.delete(
   '/api/admin/requests/:id',
-  requireAdmin,
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -3594,6 +3947,135 @@ app.delete(
     }
     await db.run('DELETE FROM service_requests WHERE id = ?', [id]);
     res.json({ success: true });
+  })
+);
+
+// Route Inbound Service Request directly into Transaction Request or Account Application
+app.post(
+  '/api/staff/service-requests/:id/route',
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid service request ID.' });
+      return;
+    }
+    const sr = await db.get<Record<string, any>>('SELECT * FROM service_requests WHERE id = ?', [id]);
+    if (!sr) {
+      res.status(404).json({ error: 'Service request not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const routeTo = String(b.route_to || (String(sr.request_type || '').toLowerCase().includes('sav') ? 'account' : 'transaction')).toLowerCase();
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    let parsedDetails: Record<string, any> = {};
+    try {
+      parsedDetails = JSON.parse(String(sr.details_json || '{}'));
+    } catch {}
+
+    const normPhone = normalizePhone(String(sr.applicant_phone || ''));
+    let member = await db.get<Record<string, any>>('SELECT * FROM members WHERE phone = ? OR id = ? LIMIT 1', [
+      normPhone,
+      Number(parsedDetails.member_id || 0)
+    ]);
+
+    if (routeTo === 'account') {
+      const appCode = `ACC-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const productType = String(b.product_type || parsedDetails.product_type || 'Secure Savings').trim();
+      const info = await db.run(
+        `INSERT INTO account_applications
+         (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, product_type, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 'DRAFT', ?, ?, 0, ?, ?)`,
+        [
+          appCode,
+          member ? Number(member.id) : null,
+          member ? Number(member.id) : null,
+          String(sr.applicant_name || 'Applicant'),
+          normPhone,
+          ACCOUNT_PRODUCT_PREFIX[productType] ? productType : 'Secure Savings',
+          Number(session.user_id),
+          String(session.staff_name || session.identifier),
+          now,
+          now
+        ]
+      );
+      await db.run("UPDATE service_requests SET status = 'routed' WHERE id = ?", [id]);
+      await logAuditEvent(
+        { id: session.user_id, name: session.staff_name, role: session.role },
+        'SERVICE_REQUEST_ROUTED_ACCOUNT',
+        'account_applications',
+        appCode,
+        '',
+        { source_request_id: id }
+      );
+      const record = await db.get('SELECT * FROM account_applications WHERE id = ?', [info.lastInsertRowid]);
+      res.status(201).json({ routedTo: 'account', record });
+      return;
+    }
+
+    if (!member) {
+      res.status(409).json({
+        error: `No active Client profile found for ${sr.applicant_name} (${sr.applicant_phone}). Route as "Open Account" first to register and KYC this client.`
+      });
+      return;
+    }
+
+    const reqType = String(sr.request_type || '').toLowerCase();
+    const serviceCode = reqType.includes('loan')
+      ? 'smart_loans'
+      : reqType.includes('cycle')
+      ? 'saving_cycles'
+      : reqType.includes('invest')
+      ? 'smart_investments'
+      : 'secure_savings';
+    const txType = reqType.includes('loan')
+      ? 'loan_disbursement'
+      : reqType.includes('withdraw')
+      ? 'withdrawal'
+      : reqType.includes('invest')
+      ? 'investment_contribution'
+      : 'deposit';
+    const amountNum = Math.max(1000, Math.round(Number(b.amount || parsedDetails.amount || 50000)));
+    const accRow = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
+      member.id
+    ]);
+    const reqCode = `SG-RT-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const info = await db.run(
+      `INSERT INTO transaction_requests
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MOMO', ?, '[]', 'PENDING', ?, ?, ?, ?, ?)`,
+      [
+        reqCode,
+        member.id,
+        String(member.name),
+        String(member.phone),
+        accRow ? accRow.id : null,
+        accRow ? accRow.account_number : '',
+        serviceCode,
+        txType,
+        amountNum,
+        String(parsedDetails.title || parsedDetails.notes || `Routed from enquiry #${id}`).slice(0, 380),
+        String(member.name),
+        `SR-${id}`,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        String(session.role || 'operations'),
+        now,
+        now
+      ]
+    );
+    await db.run("UPDATE service_requests SET status = 'routed' WHERE id = ?", [id]);
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'SERVICE_REQUEST_ROUTED_TX',
+      'transaction_requests',
+      reqCode,
+      '',
+      { source_request_id: id, amount: amountNum }
+    );
+    const record = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ routedTo: 'transaction', record });
   })
 );
 
@@ -4078,14 +4560,29 @@ app.get(
       [session.user_id]
     );
     const role = String(staffRow?.role || session.role || 'operations').toLowerCase();
+    const dept = normalizeDepartmentKey(role);
+    const isMdAdmin = dept === 'md_board';
+    const isTechMarket = dept === 'tech_market';
+    const isFinance = dept === 'finance';
+    const isManager = dept === 'manager';
+    const isOperations = dept === 'operations';
+
+    const emptyRecon = () => ({
+      CASH: { pending_count: 0, pending_amount: 0, posted_count: 0, posted_amount: 0 },
+      MOMO: { pending_count: 0, pending_amount: 0, posted_count: 0, posted_amount: 0 },
+      BANK: { pending_count: 0, pending_amount: 0, posted_count: 0, posted_amount: 0 },
+      Cash: { count: 0, total_ugx: 0 },
+      'Mobile Money': { count: 0, total_ugx: 0 },
+      Bank: { count: 0, total_ugx: 0 }
+    });
 
     const [
       servicesCatalogue,
       routingRules,
       rawMembers,
-      accounts,
+      rawAccounts,
       accountApplications,
-      transactionRequests,
+      rawTransactionRequests,
       financeExecutions,
       ledgerEntries,
       receipts,
@@ -4096,35 +4593,201 @@ app.get(
       campaigns,
       deliveries,
       auditEvents,
-      staffDirectory
+      boardRoomMessages,
+      staffDirectory,
+      cmsCountsRow,
+      clientChatUnreadRow
     ] = await Promise.all([
       db.all('SELECT * FROM services_catalogue ORDER BY sort_order ASC'),
       db.all('SELECT * FROM transaction_routing_rules ORDER BY transaction_type ASC'),
-      db.all('SELECT * FROM members ORDER BY id DESC'),
-      db.all('SELECT * FROM accounts ORDER BY id DESC'),
-      db.all('SELECT * FROM account_applications ORDER BY id DESC LIMIT 150'),
-      db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 200'),
-      db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 150'),
-      db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 250'),
-      db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 200'),
-      db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 100'),
-      db.all('SELECT * FROM advisory_enquiries ORDER BY id DESC LIMIT 150'),
-      db.all('SELECT * FROM communications_consent ORDER BY id DESC LIMIT 200'),
-      db.all('SELECT * FROM message_templates ORDER BY id ASC'),
-      db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 80'),
-      db.all('SELECT * FROM message_deliveries ORDER BY id DESC LIMIT 200'),
-      db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 250'),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT id, name, phone, group_name, balance, total_invested, status, age_verified, created_at FROM members ORDER BY id DESC')
+        : Promise.resolve([]),
+      !isTechMarket
+        ? db.all('SELECT * FROM accounts ORDER BY id DESC')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM account_applications ORDER BY id DESC LIMIT 150')
+        : Promise.resolve([]),
+      !isTechMarket
+        ? db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 200')
+        : Promise.resolve([]),
+      isMdAdmin || isFinance || isManager
+        ? db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 150')
+        : Promise.resolve([]),
+      !isTechMarket
+        ? db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 250')
+        : Promise.resolve([]),
+      !isTechMarket
+        ? db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 200')
+        : Promise.resolve([]),
+      isMdAdmin || isFinance
+        ? db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 100')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM advisory_enquiries ORDER BY id DESC LIMIT 150')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM communications_consent ORDER BY id DESC LIMIT 200')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM message_templates ORDER BY id ASC')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 80')
+        : Promise.resolve([]),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM message_deliveries ORDER BY id DESC LIMIT 200')
+        : Promise.resolve([]),
+      isMdAdmin || isManager
+        ? db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 250')
+        : Promise.resolve([]),
+      db.all('SELECT * FROM board_room_messages ORDER BY id DESC LIMIT 150'),
       db.all(
-        role === 'admin'
+        isMdAdmin
           ? "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
           : "SELECT id, name, COALESCE(role, 'admin') AS role, COALESCE(staff_code, '') AS staff_code, COALESCE(is_active, 1) AS is_active FROM admin_users ORDER BY id ASC"
-      )
+      ),
+      isTechMarket || isMdAdmin
+        ? db.get<Record<string, any>>(`
+            SELECT
+              (SELECT COUNT(*) FROM investment_plans) AS plans_count,
+              (SELECT COUNT(*) FROM public_cycles) AS cycles_count,
+              (SELECT COUNT(*) FROM updates) AS updates_count,
+              (SELECT COUNT(*) FROM hero_slides WHERE is_active = 1) AS slides_count,
+              (SELECT COUNT(*) FROM testimonials WHERE is_active = 1) AS testimonials_count
+          `)
+        : Promise.resolve(null),
+      isMdAdmin
+        ? db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM client_support_messages WHERE sender_type = 'member' AND is_read_by_admin = 0")
+        : Promise.resolve({ cnt: 0 })
     ]);
 
-    const members = rawMembers.map(sanitizeMember);
+    const members = isMdAdmin
+      ? rawMembers.map(sanitizeMember)
+      : rawMembers.map((m: any) => ({
+          id: m.id,
+          name: m.name,
+          phone: m.phone,
+          group_name: m.group_name,
+          balance: m.balance,
+          total_invested: m.total_invested,
+          status: m.status
+        }));
+
+    const accounts = isFinance
+      ? rawAccounts.map((a: any) => ({
+          id: a.id,
+          account_number: a.account_number,
+          member_id: a.member_id,
+          member_name: a.member_name,
+          product_type: a.product_type,
+          status: a.status,
+          balance: a.balance
+        }))
+      : rawAccounts;
+
+    const receiptByRequestId = new Map<number, string>();
+    for (const rc of receipts) {
+      if (rc.request_id) receiptByRequestId.set(Number(rc.request_id), String(rc.receipt_number || ''));
+    }
+
+    const financeAllowedStatuses = new Set([
+      'APPROVED_AWAITING_FINANCE',
+      'APPROVED_PENDING_EXECUTION',
+      'IN_PROGRESS',
+      'EXECUTION_IN_PROGRESS',
+      'EXECUTED_POSTED',
+      'FAILED',
+      'EXECUTION_FAILED',
+      'RETURNED_FOR_CORRECTION',
+      'REVERSED'
+    ]);
+
+    const transactionRequests: any[] = rawTransactionRequests
+      .filter((tr: any) => !isFinance || financeAllowedStatuses.has(String(tr.status || '')))
+      .map((tr: any) => ({
+        ...tr,
+        maker_id: tr.created_by_id,
+        maker_name: tr.created_by_name,
+        approver_id: tr.manager_id,
+        approver_name: tr.manager_name,
+        return_reason: tr.decision_reason,
+        supporting_docs: tr.supporting_docs_json,
+        receipt_number: receiptByRequestId.get(Number(tr.id)) || ''
+      }));
+
+    if (isTechMarket) {
+      res.json({
+        staffUser: {
+          id: Number(staffRow?.id || session.user_id),
+          email: String(staffRow?.email || session.identifier),
+          name: String(staffRow?.name || session.staff_name || session.identifier),
+          role,
+          approval_limit: 0,
+          staff_code: String(staffRow?.staff_code || '')
+        },
+        kpis: {
+          activeMembers: 0,
+          totalSavingsLedger: 0,
+          totalLoanPortfolio: 0,
+          totalInvestmentsLedger: 0,
+          totalCyclesLedger: 0,
+          pendingApprovals: 0,
+          pendingTxApprovals: 0,
+          pendingAcctApprovals: 0,
+          awaitingFinance: 0,
+          executedToday: 0,
+          exceptionsCount: 0,
+          auditEventsCount: 0,
+          receiptsCount: 0,
+          smsDeliveryRate: 100,
+          tx_submitted: 0,
+          tx_approved_pending: 0,
+          tx_posted: 0,
+          accounts_pending: 0,
+          enquiries_new: 0,
+          plansCount: Number(cmsCountsRow?.plans_count || 0),
+          cyclesCount: Number(cmsCountsRow?.cycles_count || 0),
+          updatesCount: Number(cmsCountsRow?.updates_count || 0),
+          slidesCount: Number(cmsCountsRow?.slides_count || 0),
+          testimonialsCount: Number(cmsCountsRow?.testimonials_count || 0)
+        },
+        channelReconciliation: emptyRecon(),
+        servicesCatalogue,
+        routingRules,
+        members: [],
+        accounts: [],
+        accountApplications: [],
+        transactionRequests: [],
+        financeExecutions: [],
+        ledgerEntries: [],
+        receipts: [],
+        reversals: [],
+        advisoryEnquiries: [],
+        commConsent: [],
+        templates: [],
+        campaigns: [],
+        deliveries: [],
+        auditEvents: [],
+        boardRoomMessages,
+        staffUsers: staffDirectory,
+        clientChatUnreadCount: 0,
+        onlineStaffUsers: getOnlineStaffList(),
+        backupStatus: {
+          databaseMode: db.mode,
+          lastVerifiedAt: nowTimestampISO(),
+          smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL),
+          whatsappConfigured: Boolean(process.env.WHATSAPP_API_URL)
+        }
+      });
+      return;
+    }
 
     // Reproducible KPI aggregates from posted ledgers & accounts
-    const activeMembers = members.filter((m) => String(m.status || 'active').toLowerCase() === 'active').length;
+    const activeMembers = isFinance
+      ? 0
+      : members.filter((m) => String(m.status || 'active').toLowerCase() === 'active').length;
     let totalSavingsLedger = 0;
     let totalLoanPortfolio = 0;
     let totalInvestmentsLedger = 0;
@@ -4138,14 +4801,20 @@ app.get(
       else totalSavingsLedger += bal;
     }
 
-    const pendingTxApprovals = transactionRequests.filter((t) => String(t.status) === 'PENDING').length;
-    const pendingAcctApprovals = accountApplications.filter((a) => String(a.status) === 'PENDING_MANAGER').length;
+    const pendingTxApprovals = isFinance
+      ? 0
+      : transactionRequests.filter((t) => ['PENDING', 'SUBMITTED'].includes(String(t.status))).length;
+    const pendingAcctApprovals = accountApplications.filter((a) =>
+      ['PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL'].includes(String(a.status))
+    ).length;
     const awaitingFinance = transactionRequests.filter((t) =>
-      ['APPROVED_AWAITING_FINANCE', 'IN_PROGRESS'].includes(String(t.status))
+      ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(t.status))
     ).length;
+    const txPosted = transactionRequests.filter((t) => String(t.status) === 'EXECUTED_POSTED').length;
     const exceptionsCount = transactionRequests.filter((t) =>
-      ['FAILED', 'RETURNED_FOR_CORRECTION'].includes(String(t.status))
+      ['FAILED', 'EXECUTION_FAILED', 'RETURNED_FOR_CORRECTION'].includes(String(t.status))
     ).length;
+    const enquiriesNew = advisoryEnquiries.filter((e) => String(e.status || 'NEW').toUpperCase() === 'NEW').length;
     const todayPrefix = todayISO();
     const executedToday = financeExecutions.filter(
       (f) => String(f.status) === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').startsWith(todayPrefix)
@@ -4155,18 +4824,29 @@ app.get(
     const smsSent = smsDeliveries.filter((d) => String(d.delivery_status) === 'SENT').length;
     const smsDeliveryRate = smsDeliveries.length > 0 ? Math.round((smsSent / smsDeliveries.length) * 1000) / 10 : 100;
 
-    // Channel reconciliation summary (today)
-    const channelReconciliation: Record<string, { count: number; total_ugx: number }> = {
-      Cash: { count: 0, total_ugx: 0 },
-      'Mobile Money': { count: 0, total_ugx: 0 },
-      Bank: { count: 0, total_ugx: 0 }
+    const normChannelCode = (val: unknown): 'CASH' | 'MOMO' | 'BANK' => {
+      const s = String(val || '').trim().toLowerCase();
+      if (s === 'cash') return 'CASH';
+      if (s === 'bank' || s.includes('bank')) return 'BANK';
+      return 'MOMO';
     };
+    const channelReconciliation: Record<string, any> = emptyRecon();
+    for (const tr of transactionRequests) {
+      if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(tr.status))) {
+        const key = normChannelCode(tr.proposed_channel);
+        channelReconciliation[key].pending_count += 1;
+        channelReconciliation[key].pending_amount += Math.round(Number(tr.amount || 0));
+      }
+    }
     for (const fx of financeExecutions) {
       if (String(fx.status) !== 'EXECUTED_POSTED') continue;
-      const ch = String(fx.actual_channel || 'Mobile Money');
-      if (!channelReconciliation[ch]) channelReconciliation[ch] = { count: 0, total_ugx: 0 };
-      channelReconciliation[ch].count += 1;
-      channelReconciliation[ch].total_ugx += Math.round(Number(fx.actual_amount || 0));
+      const code = normChannelCode(fx.actual_channel);
+      const disp = code === 'CASH' ? 'Cash' : code === 'BANK' ? 'Bank' : 'Mobile Money';
+      const amt = Math.round(Number(fx.actual_amount || 0));
+      channelReconciliation[code].posted_count += 1;
+      channelReconciliation[code].posted_amount += amt;
+      channelReconciliation[disp].count += 1;
+      channelReconciliation[disp].total_ugx += amt;
     }
 
     res.json({
@@ -4192,7 +4872,17 @@ app.get(
         exceptionsCount,
         auditEventsCount: auditEvents.length,
         receiptsCount: receipts.length,
-        smsDeliveryRate
+        smsDeliveryRate,
+        tx_submitted: pendingTxApprovals,
+        tx_approved_pending: awaitingFinance,
+        tx_posted: txPosted,
+        accounts_pending: pendingAcctApprovals,
+        enquiries_new: enquiriesNew,
+        plansCount: Number(cmsCountsRow?.plans_count || 0),
+        cyclesCount: Number(cmsCountsRow?.cycles_count || 0),
+        updatesCount: Number(cmsCountsRow?.updates_count || 0),
+        slidesCount: Number(cmsCountsRow?.slides_count || 0),
+        testimonialsCount: Number(cmsCountsRow?.testimonials_count || 0)
       },
       channelReconciliation,
       servicesCatalogue,
@@ -4211,7 +4901,10 @@ app.get(
       campaigns,
       deliveries,
       auditEvents,
+      boardRoomMessages,
       staffUsers: staffDirectory,
+      clientChatUnreadCount: Number(clientChatUnreadRow?.cnt || 0),
+      onlineStaffUsers: getOnlineStaffList(),
       backupStatus: {
         databaseMode: db.mode,
         lastVerifiedAt: nowTimestampISO(),
@@ -4286,8 +4979,8 @@ app.put(
     const nextActive = b.is_active === false || b.is_active === 0 ? 0 : 1;
     const nextPhone = String(b.phone ?? existing.phone ?? '').trim().slice(0, 32);
 
-    if (id === Number(req.authSession!.user_id) && (nextActive === 0 || nextRole !== 'admin')) {
-      res.status(400).json({ error: 'You cannot suspend or downgrade your own active Admin account.' });
+    if (id === Number(req.authSession!.user_id) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
+      res.status(400).json({ error: 'You cannot suspend or downgrade your own active MD/Admin account.' });
       return;
     }
 
@@ -4574,7 +5267,7 @@ app.post(
     const overrideReason = String(b.override_reason || '').trim();
 
     if (Number(existing.created_by_id) === Number(session.user_id)) {
-      if (session.role !== 'admin' || overrideReason.length < 8) {
+      if (!isMdOrAdmin(session.role) || overrideReason.length < 8) {
         res.status(403).json({
           error: 'Separation of duties: You cannot review an account application you initiated.'
         });
@@ -4890,7 +5583,7 @@ app.put(
       return;
     }
     const session = req.authSession!;
-    if (session.role !== 'admin' && Number(existing.created_by_id) !== Number(session.user_id)) {
+    if (!isMdOrAdmin(session.role) && Number(existing.created_by_id) !== Number(session.user_id)) {
       res.status(403).json({ error: 'You may only edit drafts or returned requests that you initiated.' });
       return;
     }
@@ -4942,7 +5635,7 @@ app.post(
       res.status(404).json({ error: 'Transaction request not found.' });
       return;
     }
-    if (!['PENDING', 'RETURNED_FOR_CORRECTION'].includes(String(existing.status))) {
+    if (!['PENDING', 'SUBMITTED', 'RETURNED_FOR_CORRECTION'].includes(String(existing.status))) {
       res.status(409).json({ error: `Cannot decide request in status "${existing.status}".` });
       return;
     }
@@ -4960,7 +5653,7 @@ app.post(
 
     // Strict Maker-Checker separation
     if (Number(existing.created_by_id) === Number(session.user_id)) {
-      if (session.role !== 'admin' || overrideReason.length < 8) {
+      if (!isMdOrAdmin(session.role) || overrideReason.length < 8) {
         res.status(403).json({
           error: 'Maker-checker enforcement: The initiator cannot approve or decide their own transaction request.'
         });
@@ -5083,7 +5776,7 @@ app.post(
       Number(reqRow.created_by_id) === Number(session.user_id) ||
       Number(reqRow.manager_id || 0) === Number(session.user_id);
     if (isSelfInvolved) {
-      if (session.role !== 'admin' || overrideReason.length < 8) {
+      if (!isMdOrAdmin(session.role) || overrideReason.length < 8) {
         res.status(403).json({
           error: 'Maker-checker-execution separation: You cannot execute a request you created or approved.'
         });
@@ -5957,8 +6650,8 @@ app.post(
     }
 
     if (action === 'approve') {
-      if (!['manager', 'admin'].includes(String(session.role))) {
-        res.status(403).json({ error: 'Only Manager or Admin can approve bulk campaigns.' });
+      if (String(session.role) !== 'manager' && !isMdOrAdmin(session.role)) {
+        res.status(403).json({ error: 'Only Manager or MD/Admin can approve bulk campaigns.' });
         return;
       }
       await db.run(
@@ -5976,8 +6669,8 @@ app.post(
     }
 
     if (action === 'execute') {
-      if (!['manager', 'admin'].includes(String(session.role))) {
-        res.status(403).json({ error: 'Only Manager or Admin can execute bulk campaigns.' });
+      if (String(session.role) !== 'manager' && !isMdOrAdmin(session.role)) {
+        res.status(403).json({ error: 'Only Manager or MD/Admin can execute bulk campaigns.' });
         return;
       }
       if (String(camp.status) !== 'APPROVED') {
@@ -6033,7 +6726,549 @@ app.post(
   })
 );
 
-// 10. Permission-Checked & Audit-Logged Reports Export and Backup Status
+// 10. Inter-Department Board Room Communication Hub
+app.get(
+  '/api/staff/board-room',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const dept = String(req.query.department || '').trim().toLowerCase();
+    const status = String(req.query.status || '').trim().toUpperCase();
+    let sql = 'SELECT * FROM board_room_messages WHERE 1=1';
+    const params: unknown[] = [];
+    if (dept && dept !== 'all') {
+      sql += ' AND (LOWER(target_department) = ? OR LOWER(sender_role) = ?)';
+      params.push(dept, dept);
+    }
+    if (status) {
+      sql += ' AND UPPER(status) = ?';
+      params.push(status);
+    }
+    sql += ' ORDER BY id DESC LIMIT 150';
+    const messages = await db.all(sql, params);
+    res.json({ messages });
+  })
+);
+
+app.post(
+  '/api/staff/board-room',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const parentId = parsePositiveId(b.parent_id) || null;
+    const subject = String(b.subject || '').trim().slice(0, 160) || (parentId ? 'Thread Reply' : '');
+    const message = String(b.message || '').trim().slice(0, 2000);
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Subject and message body are required.' });
+      return;
+    }
+    const targetDeptRaw = String(b.target_department || 'all').trim().toLowerCase();
+    const targetDept = ['all', 'operations', 'manager', 'finance', 'tech_market', 'md_board'].includes(targetDeptRaw)
+      ? targetDeptRaw
+      : 'all';
+    const priorityRaw = String(b.priority || 'normal').trim().toLowerCase();
+    const priority = ['normal', 'urgent', 'escalation'].includes(priorityRaw) ? priorityRaw : 'normal';
+    const referenceCode = String(b.reference_code || '').trim().slice(0, 80);
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const threadCode = `BRD-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+
+    const info = await db.run(
+      `INSERT INTO board_room_messages
+       (thread_code, parent_id, sender_id, sender_name, sender_role, target_department, priority, subject, message, reference_code, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
+      [
+        threadCode,
+        parentId,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        normalizeDepartmentKey(String(session.role || 'operations')),
+        targetDept,
+        priority,
+        subject,
+        message,
+        referenceCode,
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'BOARD_ROOM_MESSAGE_POSTED',
+      'board_room_messages',
+      threadCode,
+      '',
+      { target_department: targetDept, priority, parent_id: parentId }
+    );
+
+    const row = await db.get('SELECT * FROM board_room_messages WHERE id = ?', [info.lastInsertRowid]);
+    broadcastToWsRoom('staff:group:general', { type: 'board_room:new', message: row });
+    res.status(201).json({ message: row });
+  })
+);
+
+app.put(
+  '/api/staff/board-room/:id',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid board room message ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM board_room_messages WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Board room thread not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const statusRaw = String(b.status || 'RESOLVED').trim().toUpperCase();
+    const status = ['OPEN', 'IN_REVIEW', 'RESOLVED'].includes(statusRaw) ? statusRaw : 'RESOLVED';
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+
+    await db.run(
+      `UPDATE board_room_messages SET status = ?, resolved_by_name = ?, resolved_at = ?, updated_at = ? WHERE id = ?`,
+      [
+        status,
+        status === 'RESOLVED' ? String(session.staff_name || session.identifier) : String(existing.resolved_by_name || ''),
+        status === 'RESOLVED' ? now : String(existing.resolved_at || ''),
+        now,
+        id
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'BOARD_ROOM_MESSAGE_UPDATED',
+      'board_room_messages',
+      String(existing.thread_code),
+      '',
+      { status }
+    );
+    const updated = await db.get('SELECT * FROM board_room_messages WHERE id = ?', [id]);
+    res.json({ message: updated });
+  })
+);
+
+// 10b. Real-Time Staff WhatsApp-Style Group Chat APIs
+app.get(
+  '/api/staff/group-chat',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const channelRaw = String(req.query.channel || 'general').trim().toLowerCase();
+    const afterId = parsePositiveId(req.query.afterId) || 0;
+    const limit = Math.min(200, Math.max(20, Number(req.query.limit || 100) || 100));
+
+    if (channelRaw === 'leadership' && !isAdmin) {
+      res.status(403).json({ error: 'Access denied: #leadership channel is restricted to Managing Director & Admin.' });
+      return;
+    }
+
+    let sql = `
+      SELECT m.*,
+        r.sender_name AS reply_sender_name,
+        r.message AS reply_message
+      FROM staff_group_messages m
+      LEFT JOIN staff_group_messages r ON r.id = m.reply_to_id
+      WHERE 1=1
+    `;
+    const params: unknown[] = [];
+
+    if (channelRaw && channelRaw !== 'all') {
+      const ch = ALLOWED_STAFF_CHAT_CHANNELS.has(channelRaw) ? channelRaw : 'general';
+      sql += ' AND m.channel = ?';
+      params.push(ch);
+    } else if (!isAdmin) {
+      sql += " AND m.channel <> 'leadership'";
+    }
+
+    if (afterId > 0) {
+      sql += ' AND m.id > ?';
+      params.push(afterId);
+    }
+
+    sql += ` ORDER BY m.id DESC LIMIT ${limit}`;
+    const rows = await db.all(sql, params);
+    res.json({
+      messages: rows.reverse(),
+      onlineUsers: getOnlineStaffList(),
+      channels: ['general', 'operations', 'manager', 'finance', 'tech_market', ...(isAdmin ? ['leadership'] : [])]
+    });
+  })
+);
+
+app.post(
+  '/api/staff/group-chat',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const b = req.body || {};
+    const channelRaw = String(b.channel || 'general').trim().toLowerCase();
+    const channel = ALLOWED_STAFF_CHAT_CHANNELS.has(channelRaw) ? channelRaw : 'general';
+
+    if (channel === 'leadership' && !isAdmin) {
+      res.status(403).json({ error: 'Access denied: Only Managing Director & Admin can post in #leadership.' });
+      return;
+    }
+
+    const message = String(b.message || '').trim().slice(0, 2000);
+    const attachmentUrl = sanitizeUrl(String(b.attachment_url || '').trim(), '', true);
+    const referenceCode = String(b.reference_code || '').trim().slice(0, 80);
+    const replyToId = parsePositiveId(b.reply_to_id) || null;
+    const clientMsgId = String(b.client_msg_id || '').trim().slice(0, 80);
+
+    if (!message && !attachmentUrl) {
+      res.status(400).json({ error: 'Message text or image attachment is required.' });
+      return;
+    }
+
+    if (clientMsgId) {
+      const existingDup = await db.get<Record<string, any>>(
+        `SELECT m.*, r.sender_name AS reply_sender_name, r.message AS reply_message
+         FROM staff_group_messages m
+         LEFT JOIN staff_group_messages r ON r.id = m.reply_to_id
+         WHERE m.client_msg_id = ? AND m.sender_id = ? LIMIT 1`,
+        [clientMsgId, Number(session.user_id)]
+      );
+      if (existingDup) {
+        res.status(200).json({ message: existingDup, duplicate: true });
+        return;
+      }
+    }
+
+    let validReplyId: number | null = null;
+    if (replyToId) {
+      const replyTarget = await db.get<{ id: number; channel: string }>(
+        'SELECT id, channel FROM staff_group_messages WHERE id = ?',
+        [replyToId]
+      );
+      if (replyTarget && (replyTarget.channel !== 'leadership' || isAdmin)) {
+        validReplyId = replyTarget.id;
+      }
+    }
+
+    const msgCode = `SGC-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+    const senderDept = normalizeDepartmentKey(String(session.role || 'operations'));
+
+    const info = await db.run(
+      `INSERT INTO staff_group_messages
+       (message_code, channel, sender_id, sender_name, sender_role, message, reply_to_id, reference_code, attachment_url, client_msg_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        msgCode,
+        channel,
+        Number(session.user_id),
+        String(session.staff_name || session.identifier).slice(0, 120),
+        senderDept,
+        message,
+        validReplyId,
+        referenceCode,
+        attachmentUrl,
+        clientMsgId,
+        now
+      ]
+    );
+
+    const saved = await db.get<Record<string, any>>(
+      `SELECT m.*, r.sender_name AS reply_sender_name, r.message AS reply_message
+       FROM staff_group_messages m
+       LEFT JOIN staff_group_messages r ON r.id = m.reply_to_id
+       WHERE m.id = ?`,
+      [info.lastInsertRowid]
+    );
+
+    broadcastToWsRoom(`staff:group:${channel}`, {
+      type: 'staff:chat:message',
+      channel,
+      message: saved
+    });
+
+    res.status(201).json({ message: saved });
+  })
+);
+
+// 10c. Real-Time Client <-> Admin Direct Live Chat APIs
+app.get(
+  '/api/member/support-chat',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const memberId = Number(session.user_id);
+    const messages = await db.all(
+      'SELECT * FROM client_support_messages WHERE member_id = ? ORDER BY id ASC LIMIT 200',
+      [memberId]
+    );
+    const unreadRow = await db.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM client_support_messages WHERE member_id = ? AND sender_type = 'admin' AND is_read_by_member = 0",
+      [memberId]
+    );
+    res.json({ messages, unreadCount: Number(unreadRow?.cnt || 0) });
+  })
+);
+
+app.post(
+  '/api/member/support-chat',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<{ id: number; name: string; phone: string }>(
+      'SELECT id, name, phone FROM members WHERE id = ?',
+      [session.user_id]
+    );
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+
+    const b = req.body || {};
+    const message = String(b.message || '').trim().slice(0, 2000);
+    const clientMsgId = String(b.client_msg_id || '').trim().slice(0, 80);
+    if (!message) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+
+    if (clientMsgId) {
+      const existing = await db.get<Record<string, any>>(
+        "SELECT * FROM client_support_messages WHERE member_id = ? AND sender_type = 'member' AND client_msg_id = ? LIMIT 1",
+        [member.id, clientMsgId]
+      );
+      if (existing) {
+        res.status(200).json({ message: existing, duplicate: true });
+        return;
+      }
+    }
+
+    const msgCode = `CSM-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+
+    const info = await db.run(
+      `INSERT INTO client_support_messages
+       (message_code, member_id, member_name, member_phone, sender_type, sender_id, sender_name, message, attachment_url, is_read_by_admin, is_read_by_member, client_msg_id, created_at)
+       VALUES (?, ?, ?, ?, 'member', ?, ?, ?, '', 0, 1, ?, ?)`,
+      [msgCode, member.id, member.name, member.phone, member.id, member.name, message, clientMsgId, now]
+    );
+
+    const saved = await db.get<Record<string, any>>(
+      'SELECT * FROM client_support_messages WHERE id = ?',
+      [info.lastInsertRowid]
+    );
+
+    const payload = { type: 'support:chat:message', memberId: member.id, message: saved };
+    broadcastToWsRoom(`support:member:${member.id}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+
+    res.status(201).json({ message: saved });
+  })
+);
+
+app.post(
+  '/api/member/support-chat/read',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const memberId = Number(session.user_id);
+    await db.run(
+      "UPDATE client_support_messages SET is_read_by_member = 1 WHERE member_id = ? AND sender_type = 'admin' AND is_read_by_member = 0",
+      [memberId]
+    );
+    broadcastToWsRoom('support:admin', { type: 'support:chat:read', memberId, by: 'member' });
+    res.json({ success: true });
+  })
+);
+
+// MD/Admin Client Support Live Chat Inbox (strictly forbidden to other staff departments)
+app.get(
+  '/api/staff/client-chat',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (_req, res) => {
+    const [members, allMsgs] = await Promise.all([
+      db.all<{ id: number; name: string; phone: string; balance: number; status: string }>(
+        'SELECT id, name, phone, balance, status FROM members ORDER BY name ASC'
+      ),
+      db.all<Record<string, any>>('SELECT * FROM client_support_messages ORDER BY id DESC LIMIT 1000')
+    ]);
+
+    const statsByMember = new Map<number, { unreadCount: number; lastMessage: string; lastSenderType: string; lastAt: string }>();
+    for (const msg of allMsgs) {
+      const mid = Number(msg.member_id);
+      if (!statsByMember.has(mid)) {
+        statsByMember.set(mid, {
+          unreadCount: 0,
+          lastMessage: String(msg.message || ''),
+          lastSenderType: String(msg.sender_type || 'member'),
+          lastAt: String(msg.created_at || '')
+        });
+      }
+      if (String(msg.sender_type) === 'member' && Number(msg.is_read_by_admin || 0) === 0) {
+        statsByMember.get(mid)!.unreadCount += 1;
+      }
+    }
+
+    const threads = members.map((m) => {
+      const st = statsByMember.get(Number(m.id));
+      return {
+        member_id: Number(m.id),
+        member_name: String(m.name || ''),
+        member_phone: String(m.phone || ''),
+        balance: Number(m.balance || 0),
+        status: String(m.status || 'active'),
+        unread_count: st ? st.unreadCount : 0,
+        last_message: st ? st.lastMessage : '',
+        last_sender_type: st ? st.lastSenderType : '',
+        last_at: st ? st.lastAt : ''
+      };
+    });
+
+    threads.sort((a, b) => {
+      if (b.unread_count !== a.unread_count) return b.unread_count - a.unread_count;
+      if (b.last_at && a.last_at && b.last_at !== a.last_at) return b.last_at.localeCompare(a.last_at);
+      if (b.last_at && !a.last_at) return 1;
+      if (a.last_at && !b.last_at) return -1;
+      return a.member_name.localeCompare(b.member_name);
+    });
+
+    const totalUnread = threads.reduce((acc, t) => acc + t.unread_count, 0);
+    res.json({ threads, totalUnread });
+  })
+);
+
+app.get(
+  '/api/staff/client-chat/:memberId',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const memberId = parsePositiveId(req.params.memberId);
+    if (!memberId) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const member = await db.get<{ id: number; name: string; phone: string; balance: number; status: string }>(
+      'SELECT id, name, phone, balance, status FROM members WHERE id = ?',
+      [memberId]
+    );
+    if (!member) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+    const messages = await db.all(
+      'SELECT * FROM client_support_messages WHERE member_id = ? ORDER BY id ASC LIMIT 250',
+      [memberId]
+    );
+    res.json({ member, messages });
+  })
+);
+
+app.post(
+  '/api/staff/client-chat/:memberId',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const memberId = parsePositiveId(req.params.memberId);
+    if (!memberId) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const member = await db.get<{ id: number; name: string; phone: string }>(
+      'SELECT id, name, phone FROM members WHERE id = ?',
+      [memberId]
+    );
+    if (!member) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const b = req.body || {};
+    const message = String(b.message || '').trim().slice(0, 2000);
+    const clientMsgId = String(b.client_msg_id || '').trim().slice(0, 80);
+    if (!message) {
+      res.status(400).json({ error: 'Reply message cannot be empty.' });
+      return;
+    }
+
+    if (clientMsgId) {
+      const existing = await db.get<Record<string, any>>(
+        "SELECT * FROM client_support_messages WHERE member_id = ? AND sender_type = 'admin' AND client_msg_id = ? LIMIT 1",
+        [memberId, clientMsgId]
+      );
+      if (existing) {
+        res.status(200).json({ message: existing, duplicate: true });
+        return;
+      }
+    }
+
+    const msgCode = `CSM-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+    const senderName = String(session.staff_name || 'SHIMOGY Admin').slice(0, 120);
+
+    const info = await db.run(
+      `INSERT INTO client_support_messages
+       (message_code, member_id, member_name, member_phone, sender_type, sender_id, sender_name, message, attachment_url, is_read_by_admin, is_read_by_member, client_msg_id, created_at)
+       VALUES (?, ?, ?, ?, 'admin', ?, ?, ?, '', 1, 0, ?, ?)`,
+      [msgCode, member.id, member.name, member.phone, Number(session.user_id), senderName, message, clientMsgId, now]
+    );
+
+    await db.run(
+      "UPDATE client_support_messages SET is_read_by_admin = 1 WHERE member_id = ? AND sender_type = 'member' AND is_read_by_admin = 0",
+      [member.id]
+    );
+
+    const saved = await db.get<Record<string, any>>(
+      'SELECT * FROM client_support_messages WHERE id = ?',
+      [info.lastInsertRowid]
+    );
+
+    const payload = { type: 'support:chat:message', memberId: member.id, message: saved };
+    broadcastToWsRoom(`support:member:${member.id}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+
+    void sendPushToMember(member.id, member.phone, {
+      title: 'Message from SHIMOGY Admin',
+      body: message.slice(0, 180),
+      url: './dashboard.html',
+      tag: `shimogy-admin-chat-${member.id}`,
+      category: 'support_chat'
+    });
+
+    res.status(201).json({ message: saved });
+  })
+);
+
+app.post(
+  '/api/staff/client-chat/:memberId/read',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const memberId = parsePositiveId(req.params.memberId);
+    if (!memberId) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    await db.run(
+      "UPDATE client_support_messages SET is_read_by_admin = 1 WHERE member_id = ? AND sender_type = 'member' AND is_read_by_admin = 0",
+      [memberId]
+    );
+    broadcastToWsRoom(`support:member:${memberId}`, { type: 'support:chat:read', memberId, by: 'admin' });
+    broadcastToWsRoom('support:admin', { type: 'support:chat:read', memberId, by: 'admin' });
+    res.json({ success: true });
+  })
+);
+
+// 11. Permission-Checked & Audit-Logged Reports Export and Backup Status
 app.get(
   '/api/staff/reports/export',
   requireStaffRole('manager', 'finance', 'admin'),
@@ -6042,9 +7277,9 @@ app.get(
     const format = String(req.query.format || 'csv').trim().toLowerCase();
     const session = req.authSession!;
 
-    // Audit report restricted to Admin & Manager
-    if (reportType === 'audit' && !['admin', 'manager'].includes(session.role)) {
-      res.status(403).json({ error: 'Only Manager or Admin may export system audit logs.' });
+    // Audit report restricted to MD/Admin & Manager
+    if (reportType === 'audit' && !isMdOrAdmin(session.role) && String(session.role) !== 'manager') {
+      res.status(403).json({ error: 'Only Manager or MD/Admin may export system audit logs.' });
       return;
     }
 
@@ -6117,8 +7352,65 @@ app.post(
 );
 
 // ============================================================
-// STARTUP & FRONTEND SERVING
+// STARTUP, WEBSOCKETS & FRONTEND SERVING
 // ============================================================
+
+async function attachWsClient(ws: WebSocket, token: string): Promise<WsClientCtx | null> {
+  const session = await resolveSessionFromToken(token);
+  if (!session) return null;
+
+  const roleLower = String(session.role || '').toLowerCase();
+  const isStaff = STAFF_ROLES.has(roleLower);
+  const isAdmin = isStaff && isMdOrAdmin(roleLower);
+  const deptKey = isStaff ? normalizeDepartmentKey(roleLower) : 'member';
+  const rooms = new Set<string>();
+
+  if (isStaff) {
+    rooms.add('staff:group:general');
+    rooms.add('staff:group:operations');
+    rooms.add('staff:group:manager');
+    rooms.add('staff:group:finance');
+    rooms.add('staff:group:tech_market');
+    if (isAdmin) {
+      rooms.add('staff:group:leadership');
+      rooms.add('support:admin');
+    }
+  } else if (roleLower === 'member') {
+    rooms.add(`support:member:${Number(session.user_id)}`);
+  } else {
+    return null;
+  }
+
+  const ctx: WsClientCtx = {
+    ws,
+    userId: Number(session.user_id),
+    role: roleLower,
+    deptKey,
+    name: String((session as any).staff_name || session.identifier || 'User'),
+    isStaff,
+    isAdmin,
+    rooms,
+    isAlive: true
+  };
+  wsClients.set(ws, ctx);
+
+  try {
+    ws.send(
+      JSON.stringify({
+        type: 'ws:ready',
+        userId: ctx.userId,
+        role: ctx.role,
+        deptKey: ctx.deptKey,
+        onlineUsers: isStaff ? getOnlineStaffList() : undefined
+      })
+    );
+  } catch {}
+
+  if (isStaff) {
+    broadcastStaffPresence();
+  }
+  return ctx;
+}
 
 async function startServer() {
   await db.initialize();
@@ -6158,7 +7450,176 @@ async function startServer() {
     app.use(express.static(publicDir, staticOpts));
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const reqUrl = String(request.url || '');
+    if (!reqUrl.startsWith('/ws')) {
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
+  });
+
+  wss.on('connection', (ws, req) => {
+    let ctx: WsClientCtx | null = null;
+    let authTimer: NodeJS.Timeout | null = setTimeout(() => {
+      if (!ctx) {
+        try {
+          ws.close(4001, 'Authentication timeout');
+        } catch {}
+      }
+    }, 5000);
+
+    const parsedUrl = new URL(String(req.url || '/ws'), 'http://localhost');
+    const initialToken = parsedUrl.searchParams.get('token') || '';
+    if (initialToken) {
+      void attachWsClient(ws, initialToken).then((bound) => {
+        if (authTimer) {
+          clearTimeout(authTimer);
+          authTimer = null;
+        }
+        if (!bound) {
+          try {
+            ws.close(4003, 'Invalid authentication token');
+          } catch {}
+          return;
+        }
+        ctx = bound;
+      });
+    }
+
+    ws.on('pong', () => {
+      if (ctx) ctx.isAlive = true;
+    });
+
+    ws.on('message', (rawData) => {
+      let msg: any = null;
+      try {
+        msg = JSON.parse(String(rawData || ''));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'auth' && typeof msg.token === 'string') {
+        void attachWsClient(ws, msg.token).then((bound) => {
+          if (authTimer) {
+            clearTimeout(authTimer);
+            authTimer = null;
+          }
+          if (!bound) {
+            try {
+              ws.close(4003, 'Invalid authentication token');
+            } catch {}
+            return;
+          }
+          ctx = bound;
+        });
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        if (ctx) ctx.isAlive = true;
+        try {
+          ws.send(JSON.stringify({ type: 'pong' }));
+        } catch {}
+        return;
+      }
+
+      if (!ctx) return;
+
+      if (msg.type === 'staff:chat:typing' && ctx.isStaff) {
+        const chRaw = String(msg.channel || 'general').trim().toLowerCase();
+        const ch = ALLOWED_STAFF_CHAT_CHANNELS.has(chRaw) ? chRaw : 'general';
+        if (ch === 'leadership' && !ctx.isAdmin) return;
+        broadcastToWsRoom(
+          `staff:group:${ch}`,
+          {
+            type: 'staff:chat:typing',
+            channel: ch,
+            userId: ctx.userId,
+            name: ctx.name,
+            dept: ctx.deptKey,
+            isTyping: Boolean(msg.isTyping)
+          },
+          ws
+        );
+      } else if (msg.type === 'support:chat:typing') {
+        if (ctx.role === 'member') {
+          broadcastToWsRoom(
+            'support:admin',
+            {
+              type: 'support:chat:typing',
+              memberId: ctx.userId,
+              senderType: 'member',
+              name: ctx.name,
+              isTyping: Boolean(msg.isTyping)
+            },
+            ws
+          );
+        } else if (ctx.isAdmin) {
+          const targetId = parsePositiveId(msg.memberId);
+          if (targetId) {
+            broadcastToWsRoom(
+              `support:member:${targetId}`,
+              {
+                type: 'support:chat:typing',
+                memberId: targetId,
+                senderType: 'admin',
+                name: ctx.name,
+                isTyping: Boolean(msg.isTyping)
+              },
+              ws
+            );
+          }
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (authTimer) {
+        clearTimeout(authTimer);
+        authTimer = null;
+      }
+      const prev = wsClients.get(ws);
+      wsClients.delete(ws);
+      if (prev?.isStaff) {
+        broadcastStaffPresence();
+      }
+    });
+
+    ws.on('error', () => {
+      const prev = wsClients.get(ws);
+      wsClients.delete(ws);
+      if (prev?.isStaff) {
+        broadcastStaffPresence();
+      }
+    });
+  });
+
+  const wsHeartbeat = setInterval(() => {
+    for (const [sock, ctx] of wsClients.entries()) {
+      if (!ctx.isAlive) {
+        wsClients.delete(sock);
+        try {
+          sock.terminate();
+        } catch {}
+        if (ctx.isStaff) broadcastStaffPresence();
+        continue;
+      }
+      ctx.isAlive = false;
+      try {
+        sock.ping();
+      } catch {}
+    }
+  }, 25000);
+
+  httpServer.on('close', () => clearInterval(wsHeartbeat));
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SHIMOGY Investment Group server running on http://localhost:${PORT} [DB: ${db.mode}]`);
   });
 }

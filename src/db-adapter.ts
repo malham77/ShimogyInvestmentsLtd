@@ -833,6 +833,57 @@ CREATE TABLE IF NOT EXISTS audit_events (
   metadata_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
+
+CREATE TABLE IF NOT EXISTS board_room_messages (
+  id BIGSERIAL PRIMARY KEY,
+  thread_code TEXT UNIQUE NOT NULL,
+  parent_id BIGINT,
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  sender_role TEXT NOT NULL DEFAULT 'operations',
+  target_department TEXT NOT NULL DEFAULT 'all',
+  priority TEXT NOT NULL DEFAULT 'normal',
+  subject TEXT NOT NULL,
+  message TEXT NOT NULL,
+  reference_code TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  resolved_by_name TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS staff_group_messages (
+  id BIGSERIAL PRIMARY KEY,
+  message_code TEXT UNIQUE NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'general',
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  sender_role TEXT NOT NULL DEFAULT 'operations',
+  message TEXT NOT NULL DEFAULT '',
+  reply_to_id BIGINT,
+  reference_code TEXT NOT NULL DEFAULT '',
+  attachment_url TEXT NOT NULL DEFAULT '',
+  client_msg_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS client_support_messages (
+  id BIGSERIAL PRIMARY KEY,
+  message_code TEXT UNIQUE NOT NULL,
+  member_id BIGINT NOT NULL,
+  member_name TEXT NOT NULL DEFAULT '',
+  member_phone TEXT NOT NULL DEFAULT '',
+  sender_type TEXT NOT NULL DEFAULT 'member',
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  attachment_url TEXT NOT NULL DEFAULT '',
+  is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+  is_read_by_member INTEGER NOT NULL DEFAULT 0,
+  client_msg_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
 `;
 
 export const PG_RLS_SQL = `
@@ -873,6 +924,9 @@ ALTER TABLE message_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE message_campaigns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE message_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE board_room_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE staff_group_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE client_support_messages ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -884,7 +938,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   deletion_requests, media_files, cycle_exit_requests, client_notifications, client_password_changes,
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
-  communications_consent, message_templates, message_campaigns, message_deliveries, audit_events
+  communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
+  staff_group_messages, client_support_messages
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -1117,6 +1172,15 @@ CREATE POLICY "Admin full message_deliveries" ON message_deliveries FOR ALL TO a
 DROP POLICY IF EXISTS "Admin full audit_events" ON audit_events;
 CREATE POLICY "Admin full audit_events" ON audit_events FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
+DROP POLICY IF EXISTS "Admin full board_room_messages" ON board_room_messages;
+CREATE POLICY "Admin full board_room_messages" ON board_room_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full staff_group_messages" ON staff_group_messages;
+CREATE POLICY "Admin full staff_group_messages" ON staff_group_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full client_support_messages" ON client_support_messages;
+CREATE POLICY "Admin full client_support_messages" ON client_support_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;
 CREATE POLICY "Client read own member" ON members FOR SELECT TO authenticated USING (id = public.shimogy_member_id());
@@ -1158,6 +1222,19 @@ DROP POLICY IF EXISTS "Client mark own notifications read" ON client_notificatio
 CREATE POLICY "Client mark own notifications read" ON client_notifications FOR UPDATE TO authenticated
   USING (member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone()))
   WITH CHECK ((member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone())) AND is_read = 1);
+
+DROP POLICY IF EXISTS "Client read own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client read own client_support_messages" ON client_support_messages FOR SELECT TO authenticated
+  USING (member_id = public.shimogy_member_id());
+
+DROP POLICY IF EXISTS "Client insert own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client insert own client_support_messages" ON client_support_messages FOR INSERT TO authenticated
+  WITH CHECK (member_id = public.shimogy_member_id() AND sender_type = 'member');
+
+DROP POLICY IF EXISTS "Client mark own client_support_messages read" ON client_support_messages;
+CREATE POLICY "Client mark own client_support_messages read" ON client_support_messages FOR UPDATE TO authenticated
+  USING (member_id = public.shimogy_member_id())
+  WITH CHECK (member_id = public.shimogy_member_id() AND is_read_by_member = 1);
 
 -- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
 CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()
@@ -1655,6 +1732,9 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS message_campaigns (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_code TEXT UNIQUE NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'SMS', template_id INTEGER, body TEXT NOT NULL, segment_filter_json TEXT NOT NULL DEFAULT '{}', recipient_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', approved_by_id INTEGER, approved_by_name TEXT NOT NULL DEFAULT '', scheduled_at TEXT NOT NULL DEFAULT '', executed_at TEXT NOT NULL DEFAULT '', rate_limit_per_min INTEGER NOT NULL DEFAULT 60, test_sent_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS message_deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER, category TEXT NOT NULL, channel TEXT NOT NULL, recipient_phone TEXT NOT NULL, recipient_name TEXT NOT NULL DEFAULT '', template_version TEXT NOT NULL DEFAULT 'v1', message_body TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', approver_name TEXT NOT NULL DEFAULT '', provider_message_id TEXT NOT NULL DEFAULT '', delivery_status TEXT NOT NULL DEFAULT 'QUEUED', failure_reason TEXT NOT NULL DEFAULT '', related_receipt_number TEXT NOT NULL DEFAULT '', sent_at TEXT DEFAULT (datetime('now')), delivered_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_code TEXT NOT NULL, actor_id INTEGER NOT NULL DEFAULT 0, actor_name TEXT NOT NULL DEFAULT 'System', actor_role TEXT NOT NULL DEFAULT 'system', action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS board_room_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_code TEXT UNIQUE NOT NULL, parent_id INTEGER, sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', target_department TEXT NOT NULL DEFAULT 'all', priority TEXT NOT NULL DEFAULT 'normal', subject TEXT NOT NULL, message TEXT NOT NULL, reference_code TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', resolved_by_name TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
     `);
 
     this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
@@ -1724,7 +1804,7 @@ export class DatabaseManager {
       social_tiktok: 'https://tiktok.com/@shimogygroup.com',
       social_youtube: 'https://youtube.com/@shimogygroup',
       social_instagram: 'https://www.instagram.com/shimogygroup',
-      logo_url: '/assets/shimogy/logo2_be71428a.jpg',
+      logo_url: '/assets/shimogy/shimogy_app_logo.jpg',
       about_mission: 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.',
       about_vision: 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.',
       about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
@@ -1740,7 +1820,7 @@ export class DatabaseManager {
     for (const [k, v] of Object.entries(defaultSettings)) {
       upsertSetting.run(k, v);
     }
-    this.sqliteDb.prepare("UPDATE site_settings SET value = '/assets/shimogy/logo2_be71428a.jpg' WHERE key = 'logo_url' AND value = '/assets/shimogy/logobg_263a028d.png'").run();
+    this.sqliteDb.prepare("UPDATE site_settings SET value = '/assets/shimogy/shimogy_app_logo.jpg' WHERE key = 'logo_url' AND (value LIKE '%logo2_be71428a%' OR value LIKE '%logobg_263a028d%' OR value LIKE '%logo_0d5f0bde%' OR value LIKE '%logobg_e003f953%' OR value = '')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://www.facebook.com/share/r/1CR2Q4xdwC/' WHERE key = 'social_facebook' AND (value = '' OR value = 'https://www.facebook.com')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://tiktok.com/@shimogygroup.com' WHERE key = 'social_tiktok' AND (value = '' OR value = 'https://www.tiktok.com')").run();
     this.sqliteDb.prepare("UPDATE site_settings SET value = 'https://youtube.com/@shimogygroup' WHERE key = 'social_youtube' AND (value = '' OR value = 'https://www.youtube.com')").run();
@@ -1751,9 +1831,18 @@ export class DatabaseManager {
     const seededAdminHash = hasConfiguredEnvPass
       ? hashPassword(envPass)
       : `unclaimed:${crypto.randomBytes(32).toString('hex')}`;
-    const insertAdminIgnore = this.sqliteDb.prepare('INSERT OR IGNORE INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)');
+    const insertAdminIgnore = this.sqliteDb.prepare('INSERT OR IGNORE INTO admin_users (email, name, password_hash, role, approval_limit, is_active, staff_code) VALUES (?, ?, ?, ?, ?, 1, ?)');
     for (const em of [process.env.ADMIN_EMAIL || 'admin@shimogy.com', 'maleham06@gmail.com', 'mal77ham@gmail.com']) {
-      insertAdminIgnore.run(em.toLowerCase(), 'SHIMOGY Administrator', seededAdminHash);
+      insertAdminIgnore.run(em.toLowerCase(), 'SHIMOGY Managing Director', seededAdminHash, 'admin', 0, 'STF-MD-001');
+    }
+    const deptStaffSeeds: [string, string, string, number, string][] = [
+      ['operations@shimogy.com', 'Operations & Teller Officer', 'operations', 0, 'STF-OPE-001'],
+      ['manager@shimogy.com', 'Credit & Operations Manager', 'manager', 5000000, 'STF-MGR-001'],
+      ['finance@shimogy.com', 'Finance Execution Officer', 'finance', 0, 'STF-FIN-001'],
+      ['tech@shimogy.com', 'Tech & Marketing Lead', 'tech_market', 0, 'STF-MKT-001']
+    ];
+    for (const [dEmail, dName, dRole, dLimit, dCode] of deptStaffSeeds) {
+      insertAdminIgnore.run(dEmail, dName, seededAdminHash, dRole, dLimit, dCode);
     }
 
     const heroCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM hero_slides').get() as { c: number };
@@ -2005,7 +2094,8 @@ export class DatabaseManager {
         );
       }
 
-      // Migrate legacy folder paths & heavy PNG extension in live PostgreSQL rows
+      // Migrate legacy folder paths, old logo paths & heavy PNG extension in live PostgreSQL rows
+      await pool.query("UPDATE site_settings SET value = '/assets/shimogy/shimogy_app_logo.jpg' WHERE key = 'logo_url' AND (value LIKE '%logo2_be71428a%' OR value LIKE '%logobg_263a028d%' OR value LIKE '%logo_0d5f0bde%' OR value LIKE '%logobg_e003f953%' OR value = '')");
       await pool.query("UPDATE site_settings SET value = REPLACE(REPLACE(value, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE value LIKE '%assets/aistudio/%'");
       await pool.query("UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'");
       await pool.query("UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE photo_url LIKE '%assets/aistudio/%'");
@@ -2047,7 +2137,9 @@ export class DatabaseManager {
       { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
       { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
       { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true },
-      { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true }
+      { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true },
+      { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'created_at'], hasId: true },
+      { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'created_at'], hasId: true }
     ];
 
     const client = await pool.connect();
@@ -2193,6 +2285,7 @@ export class DatabaseManager {
             { name: 'message_campaigns', cols: ['id', 'campaign_code', 'title', 'category', 'channel', 'template_id', 'body', 'segment_filter_json', 'recipient_count', 'status', 'created_by_id', 'created_by_name', 'approved_by_id', 'approved_by_name', 'scheduled_at', 'executed_at', 'rate_limit_per_min', 'test_sent_at', 'created_at'], hasId: true },
             { name: 'message_deliveries', cols: ['id', 'campaign_id', 'category', 'channel', 'recipient_phone', 'recipient_name', 'template_version', 'message_body', 'sender_name', 'approver_name', 'provider_message_id', 'delivery_status', 'failure_reason', 'related_receipt_number', 'sent_at', 'delivered_at', 'created_at'], hasId: true },
             { name: 'audit_events', cols: ['id', 'event_code', 'actor_id', 'actor_name', 'actor_role', 'action', 'entity_type', 'entity_id', 'reason', 'metadata_json', 'created_at'], hasId: true },
+            { name: 'board_room_messages', cols: ['id', 'thread_code', 'parent_id', 'sender_id', 'sender_name', 'sender_role', 'target_department', 'priority', 'subject', 'message', 'reference_code', 'status', 'resolved_by_name', 'resolved_at', 'created_at', 'updated_at'], hasId: true },
             { name: 'investments', cols: ['id', 'member_id', 'member_phone', 'member_name', 'plan_name', 'amount', 'expected_return', 'duration', 'returns_date', 'status', 'created_at'], hasId: true },
             { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
             { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
@@ -2201,7 +2294,9 @@ export class DatabaseManager {
             { name: 'deletion_requests', cols: ['id', 'full_name', 'phone', 'email', 'reason', 'status', 'requested_at', 'processed_at'], hasId: true },
             { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
             { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
-            { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true }
+            { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true },
+            { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'created_at'], hasId: true },
+            { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'created_at'], hasId: true }
           ]
         : [])
     ];

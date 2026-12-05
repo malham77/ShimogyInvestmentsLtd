@@ -3871,5 +3871,287 @@ html.dark .pwa-install-btn:hover {
   }
 }
 
+/* ================================================================
+   V3 ORGANIZED WORKSPACE SUB-TABS, TOOLBARS, 5-DEPT RBAC & BOARD ROOM
+   ================================================================ */
+.panel-card,
+.chart-card {
+  box-shadow: none;
+  border: 1px solid var(--border-light);
+}
+
+.workspace-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px;
+  margin-bottom: 20px;
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.subtab-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 9px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.subtab-btn:hover {
+  background-color: var(--bg-subtle);
+  color: var(--text-heading);
+}
+
+.subtab-btn.active {
+  background-color: var(--navy-900);
+  color: #FFFFFF;
+  border-color: var(--navy-900);
+}
+
+html.dark .subtab-btn.active {
+  background-color: var(--blue-primary);
+  border-color: var(--blue-primary);
+  color: #FFFFFF;
+}
+
+.subtab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background-color: rgba(15, 23, 42, 0.08);
+  color: inherit;
+}
+
+.subtab-btn.active .subtab-count {
+  background-color: rgba(255, 255, 255, 0.2);
+  color: #FFFFFF;
+}
+
+.subtab-panel {
+  display: none;
+}
+
+.subtab-panel.active {
+  display: block;
+}
+
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.table-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 280px;
+}
+
+.table-toolbar-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-input);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.88rem;
+}
+
+.table-toolbar-filter {
+  flex: 0 1 180px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-input);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.86rem;
+}
+
+.table-toolbar-meta {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.portal-quick-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.role-tag.role-tech_market {
+  background-color: rgba(14, 165, 233, 0.14);
+  color: #0369A1;
+  border-color: rgba(14, 165, 233, 0.35);
+}
+
+html.dark .role-tag.role-tech_market {
+  color: #7DD3FC;
+}
+
+.role-tag.role-md_board {
+  background-color: var(--navy-900);
+  color: #FFFFFF;
+  border-color: var(--navy-700);
+}
+
+html.dark .role-tag.role-md_board {
+  background-color: #1E3A8A;
+  border-color: #3B82F6;
+}
+
+.role-tag.status-active {
+  background-color: var(--success-bg);
+  color: var(--success-text);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.role-tag.status-pending {
+  background-color: var(--warning-bg);
+  color: var(--warning-text);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.role-tag.status-danger {
+  background-color: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.pwa-toast-media {
+  margin: 8px 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  background: var(--bg-subtle);
+}
+
+.pwa-toast-img {
+  display: block;
+  width: 100%;
+  max-height: 140px;
+  object-fit: cover;
+}
+
+.board-room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.board-room-thread {
+  border: 1px solid var(--border-light);
+  border-left: 4px solid var(--blue-primary);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-card);
+  padding: 16px 18px;
+}
+
+.board-room-thread.is-resolved {
+  border-left-color: #10B981;
+  opacity: 0.9;
+}
+
+.board-room-thread.priority-urgent {
+  border-left-color: #DC2626;
+}
+
+.board-room-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.board-room-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.board-room-body {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  line-height: 1.58;
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+
+.board-room-replies {
+  margin-top: 10px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-room-reply {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  font-size: 0.86rem;
+}
+
+.board-room-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+@media (max-width: 720px) {
+  .workspace-subtabs {
+    gap: 4px;
+    padding: 5px;
+  }
+
+  .subtab-btn {
+    padding: 8px 10px;
+    font-size: 0.8rem;
+  }
+}
+
+
 
 

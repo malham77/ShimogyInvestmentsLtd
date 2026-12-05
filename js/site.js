@@ -225,10 +225,15 @@
     },
 
     assetUrl: function (url) {
-      var clean = this.sanitizeUrl(url, 'assets/shimogy/logo2_be71428a.jpg', true);
-      if (!clean) return 'assets/shimogy/logo2_be71428a.jpg';
-      if (clean.indexOf('logobg_263a028d.png') !== -1) {
-        clean = 'assets/shimogy/logo2_be71428a.jpg';
+      var clean = this.sanitizeUrl(url, 'assets/shimogy/shimogy_app_logo.jpg', true);
+      if (!clean) return 'assets/shimogy/shimogy_app_logo.jpg';
+      if (
+        clean.indexOf('logobg_263a028d.png') !== -1 ||
+        clean.indexOf('logo2_be71428a.jpg') !== -1 ||
+        clean.indexOf('logo_0d5f0bde.jpg') !== -1 ||
+        clean.indexOf('logobg_e003f953.jpg') !== -1
+      ) {
+        clean = 'assets/shimogy/shimogy_app_logo.jpg';
       }
       if (clean.indexOf('/assets/') === 0) {
         return clean.slice(1);
@@ -318,7 +323,7 @@
           img.addEventListener('error', function () {
             if (!img.dataset.fallbackApplied) {
               img.dataset.fallbackApplied = '1';
-              img.setAttribute('src', self.assetUrl('assets/shimogy/logo2_be71428a.jpg'));
+              img.setAttribute('src', self.assetUrl('assets/shimogy/shimogy_app_logo.jpg'));
             }
             markLoaded();
           });
@@ -328,7 +333,7 @@
           setTimeout(markLoaded, Math.min(idx * 30, 180));
         } else if (img.complete && img.naturalWidth === 0 && img.getAttribute('src') && !img.dataset.fallbackApplied) {
           img.dataset.fallbackApplied = '1';
-          img.setAttribute('src', self.assetUrl('assets/shimogy/logo2_be71428a.jpg'));
+          img.setAttribute('src', self.assetUrl('assets/shimogy/shimogy_app_logo.jpg'));
           markLoaded();
         }
       });
@@ -605,7 +610,7 @@
         el.setAttribute('href', waDirectUrl);
       });
 
-      var logoSrc = this.assetUrl(s.logo_url || 'assets/shimogy/logo2_be71428a.jpg');
+      var logoSrc = this.assetUrl(s.logo_url || 'assets/shimogy/shimogy_app_logo.jpg');
       document.querySelectorAll('.brand-logo').forEach(function (img) {
         img.setAttribute('referrerpolicy', 'no-referrer');
         img.setAttribute('src', logoSrc);

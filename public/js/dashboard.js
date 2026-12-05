@@ -8,8 +8,21 @@
   var currentMember = null;
   var pieChartInstance = null;
   var barChartInstance = null;
+  var savingsChartInstance = null;
+  var obligationsChartInstance = null;
   var googleSignInRequested = false;
   var portalPollTimer = null;
+  var clientChatMessages = [];
+  var clientChatUnread = 0;
+  var clientWs = null;
+  var clientWsToken = '';
+  var clientWsReconnectTimer = null;
+  var clientWsAttempts = 0;
+  var clientWsEverOpened = false;
+  var clientTypingSent = false;
+  var clientTypingIdleTimer = null;
+  var clientRemoteTypingTimer = null;
+  var clientChatFallbackPollTimer = null;
 
   function syncClientAlertControls() {
     var statusEl = document.getElementById('clientAlertStatusText');
@@ -103,21 +116,321 @@
     return status || 'Active';
   }
 
+  function switchPortalSubtab(targetId) {
+    var portal = document.getElementById('memberPortalSection');
+    if (!portal) return;
+    portal.querySelectorAll('.subtab-btn[data-subtab]').forEach(function (b) {
+      var match = b.getAttribute('data-subtab') === targetId;
+      b.classList.toggle('active', match);
+      b.setAttribute('aria-selected', match ? 'true' : 'false');
+    });
+    portal.querySelectorAll('.subtab-panel').forEach(function (p) {
+      p.classList.toggle('active', p.id === targetId);
+    });
+    document.querySelectorAll('#clientQuickDrawer [data-drawer-subtab]').forEach(function (d) {
+      d.classList.toggle('active', d.getAttribute('data-drawer-subtab') === targetId);
+    });
+    if (targetId === 'mem-tab-overview') {
+      requestAnimationFrame(function () {
+        if (pieChartInstance) pieChartInstance.resize();
+        if (barChartInstance) barChartInstance.resize();
+        if (savingsChartInstance) savingsChartInstance.resize();
+        if (obligationsChartInstance) obligationsChartInstance.resize();
+      });
+    } else if (targetId === 'mem-tab-admin-chat') {
+      loadClientSupportChat().then(function () {
+        markClientChatRead();
+      });
+      var chatInp = document.getElementById('clientAdminChatInput');
+      if (chatInp) setTimeout(function () { chatInp.focus(); }, 60);
+    }
+  }
+
+  function initPortalSubtabs() {
+    var portal = document.getElementById('memberPortalSection');
+    if (!portal) return;
+    portal.querySelectorAll('.subtab-btn[data-subtab]').forEach(function (btn) {
+      if (btn.dataset.subtabBound) return;
+      btn.dataset.subtabBound = '1';
+      btn.addEventListener('click', function () {
+        switchPortalSubtab(btn.getAttribute('data-subtab'));
+      });
+    });
+  }
+
+  function openClientDrawer() {
+    var drawer = document.getElementById('clientQuickDrawer');
+    var backdrop = document.getElementById('clientDrawerBackdrop');
+    var toggle = document.getElementById('clientDrawerToggleBtn');
+    if (!drawer || !backdrop) return;
+    drawer.classList.add('open');
+    backdrop.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    backdrop.setAttribute('aria-hidden', 'false');
+    if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    var closeBtn = document.getElementById('closeClientDrawerBtn');
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeClientDrawer() {
+    var drawer = document.getElementById('clientQuickDrawer');
+    var backdrop = document.getElementById('clientDrawerBackdrop');
+    var toggle = document.getElementById('clientDrawerToggleBtn');
+    if (drawer) {
+      drawer.classList.remove('open');
+      drawer.setAttribute('aria-hidden', 'true');
+    }
+    if (backdrop) {
+      backdrop.classList.remove('open');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+  }
+
+  function updateClientChatUnreadBadges(count) {
+    clientChatUnread = Math.max(0, Number(count || 0));
+    var subBadge = document.getElementById('memChatUnreadBadge');
+    if (subBadge) subBadge.textContent = String(clientChatUnread);
+    var drawerTopBadge = document.getElementById('drawerUnreadBadge');
+    if (drawerTopBadge) {
+      drawerTopBadge.textContent = clientChatUnread > 99 ? '99+' : String(clientChatUnread);
+      drawerTopBadge.classList.toggle('has-unread', clientChatUnread > 0);
+    }
+    var drawerItemBadge = document.getElementById('drawerUnreadChatCount');
+    if (drawerItemBadge) {
+      drawerItemBadge.textContent = String(clientChatUnread);
+      drawerItemBadge.classList.toggle('is-zero', clientChatUnread === 0);
+    }
+  }
+
+  function isClientChatTabActive() {
+    var panel = document.getElementById('mem-tab-admin-chat');
+    return !!(panel && panel.classList.contains('active'));
+  }
+
+  function renderClientChatMessages() {
+    var box = document.getElementById('clientAdminChatMessages');
+    if (!box) return;
+    if (!clientChatMessages.length) {
+      box.innerHTML =
+        '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
+          '<h3 style="margin-bottom:6px;">Direct Support with SHIMOGY Admin</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Send a message here anytime to speak directly with the SHIMOGY Managing Director / Administration Desk in real time.</p>' +
+        '</div>';
+      return;
+    }
+    box.innerHTML = clientChatMessages.map(function (msg) {
+      var mine = String(msg.sender_type || '').toLowerCase() === 'member';
+      var senderLabel = mine ? 'You' : (msg.sender_name || 'SHIMOGY Admin');
+      var timeLabel = String(msg.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
+      var receiptTick = mine ? (Number(msg.is_read_by_admin) ? ' · Read' : (msg._pending ? ' · Sending' : ' · Sent')) : '';
+      return (
+        '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
+          '<div class="wa-msg-bubble">' +
+            '<div class="wa-msg-sender">' +
+              '<span>' + site.escapeHtml(senderLabel) + '</span>' +
+              (!mine ? '<span class="role-tag role-md_board" style="font-size:0.65rem;padding:1px 5px;">Admin</span>' : '') +
+            '</div>' +
+            '<div>' + site.escapeHtml(msg.message || '') + '</div>' +
+            '<div class="wa-msg-footer">' +
+              '<span class="font-mono-num">' + site.escapeHtml(timeLabel) + site.escapeHtml(receiptTick) + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function upsertClientChatMessage(msg) {
+    if (!msg) return;
+    var cid = String(msg.client_msg_id || '').trim();
+    var idx = clientChatMessages.findIndex(function (m) {
+      if (msg.id && m.id && String(m.id) === String(msg.id)) return true;
+      if (cid && m.client_msg_id && String(m.client_msg_id) === cid) return true;
+      return false;
+    });
+    if (idx !== -1) {
+      clientChatMessages[idx] = msg;
+    } else {
+      clientChatMessages.push(msg);
+    }
+  }
+
+  function markClientChatRead() {
+    var token = getToken();
+    if (!token) return Promise.resolve();
+    updateClientChatUnreadBadges(0);
+    return site.apiFetch('/api/member/support-chat/read', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token }
+    }).catch(function () {});
+  }
+
+  function loadClientSupportChat() {
+    var token = getToken();
+    if (!token) return Promise.resolve();
+    return site.apiFetch('/api/member/support-chat', {
+      headers: { Authorization: 'Bearer ' + token }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data) return;
+        clientChatMessages = Array.isArray(data.messages) ? data.messages : [];
+        if (isClientChatTabActive()) {
+          if (Number(data.unreadCount || 0) > 0) markClientChatRead();
+          else updateClientChatUnreadBadges(0);
+        } else {
+          updateClientChatUnreadBadges(data.unreadCount || 0);
+        }
+        renderClientChatMessages();
+      })
+      .catch(function () {});
+  }
+
+  function showClientRemoteTyping(name) {
+    var el = document.getElementById('clientChatTypingIndicator');
+    if (!el) return;
+    el.textContent = (name || 'SHIMOGY Admin') + ' is typing...';
+    if (clientRemoteTypingTimer) clearTimeout(clientRemoteTypingTimer);
+    clientRemoteTypingTimer = setTimeout(function () {
+      var target = document.getElementById('clientChatTypingIndicator');
+      if (target) target.textContent = '';
+    }, 3500);
+  }
+
+  function sendClientTypingFrame(isTyping) {
+    if (!clientWs || clientWs.readyState !== 1) return;
+    try {
+      clientWs.send(JSON.stringify({ type: 'support:chat:typing', isTyping: !!isTyping }));
+    } catch (_e) {}
+  }
+
+  function disconnectClientWebSocket() {
+    if (clientWsReconnectTimer) {
+      clearTimeout(clientWsReconnectTimer);
+      clientWsReconnectTimer = null;
+    }
+    if (clientChatFallbackPollTimer) {
+      clearInterval(clientChatFallbackPollTimer);
+      clientChatFallbackPollTimer = null;
+    }
+    clientWsToken = '';
+    if (clientWs) {
+      try {
+        clientWs.onclose = null;
+        clientWs.onerror = null;
+        clientWs.onmessage = null;
+        clientWs.close();
+      } catch (_e) {}
+      clientWs = null;
+    }
+  }
+
+  function startClientFallbackChatPoll() {
+    if (clientChatFallbackPollTimer) return;
+    clientChatFallbackPollTimer = setInterval(function () {
+      if (document.visibilityState === 'visible' && getToken() && isClientChatTabActive()) {
+        loadClientSupportChat();
+      }
+    }, 6500);
+  }
+
+  function connectClientWebSocket() {
+    var token = getToken();
+    if (!token || token.indexOf('cloud_') === 0 || window.location.protocol === 'file:' || window.__SHIMOGY_STATIC_HOST) {
+      startClientFallbackChatPoll();
+      return;
+    }
+    if (typeof window.WebSocket !== 'function') {
+      startClientFallbackChatPoll();
+      return;
+    }
+    if (clientWs && clientWsToken === token && (clientWs.readyState === 0 || clientWs.readyState === 1)) {
+      return;
+    }
+    disconnectClientWebSocket();
+    clientWsToken = token;
+    var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var wsUrl = proto + window.location.host + '/ws?token=' + encodeURIComponent(token);
+    try {
+      var sock = new window.WebSocket(wsUrl);
+      clientWs = sock;
+      sock.onopen = function () {
+        clientWsAttempts = 0;
+        clientWsEverOpened = true;
+      };
+      sock.onmessage = function (ev) {
+        var data = null;
+        try { data = JSON.parse(ev.data); } catch (_e) { return; }
+        if (!data || !data.type) return;
+        if (data.type === 'ws:ready') {
+          clientWsAttempts = 0;
+          clientWsEverOpened = true;
+          return;
+        }
+        if (data.type === 'support:chat:message' && data.message) {
+          upsertClientChatMessage(data.message);
+          renderClientChatMessages();
+          var el = document.getElementById('clientChatTypingIndicator');
+          if (el) el.textContent = '';
+          if (String(data.message.sender_type || '') === 'admin') {
+            if (isClientChatTabActive()) {
+              markClientChatRead();
+            } else {
+              updateClientChatUnreadBadges(clientChatUnread + 1);
+            }
+          }
+        } else if (data.type === 'support:chat:typing' && data.senderType === 'admin') {
+          if (data.isTyping) {
+            showClientRemoteTyping(data.name || 'SHIMOGY Admin');
+          } else {
+            var tel = document.getElementById('clientChatTypingIndicator');
+            if (tel) tel.textContent = '';
+          }
+        } else if (data.type === 'support:chat:read' && data.by === 'admin') {
+          clientChatMessages.forEach(function (m) {
+            if (String(m.sender_type) === 'member') m.is_read_by_admin = 1;
+          });
+          renderClientChatMessages();
+        }
+      };
+      sock.onclose = function () {
+        if (clientWs === sock) clientWs = null;
+        if (!getToken() || window.__SHIMOGY_STATIC_HOST) {
+          startClientFallbackChatPoll();
+          return;
+        }
+        clientWsAttempts += 1;
+        if (!clientWsEverOpened && clientWsAttempts >= 2) {
+          startClientFallbackChatPoll();
+          return;
+        }
+        var waitMs = Math.min(15000, 2000 * clientWsAttempts);
+        clientWsReconnectTimer = setTimeout(connectClientWebSocket, waitMs);
+      };
+      sock.onerror = function () {};
+    } catch (_e) {
+      startClientFallbackChatPoll();
+    }
+  }
+
   function renderMemberCharts(investments, savings, loans, cycles, displayBalance, totalInvested) {
     if (typeof window.Chart !== 'function') return;
 
     var pieCanvas = document.getElementById('memberPortfolioPie');
     var barCanvas = document.getElementById('memberPlansBar');
+    var savCanvas = document.getElementById('memberSavingsDoughnut');
+    var oblCanvas = document.getElementById('memberObligationsBar');
     if (!pieCanvas || !barCanvas) return;
 
-    if (pieChartInstance) {
-      pieChartInstance.destroy();
-      pieChartInstance = null;
-    }
-    if (barChartInstance) {
-      barChartInstance.destroy();
-      barChartInstance = null;
-    }
+    [pieChartInstance, barChartInstance, savingsChartInstance, obligationsChartInstance].forEach(function (ch) {
+      if (ch && typeof ch.destroy === 'function') ch.destroy();
+    });
+    pieChartInstance = null;
+    barChartInstance = null;
+    savingsChartInstance = null;
+    obligationsChartInstance = null;
 
     var isDark = document.documentElement.classList.contains('dark');
     var legendColor = isDark ? '#F1F5F9' : '#0A192F';
@@ -219,6 +532,77 @@
         }
       }
     });
+
+    if (savCanvas) {
+      var availTotal = 0;
+      var lockedTotal = 0;
+      savings.forEach(function (sv) {
+        var norm = site.normalizeSavingsStatus(sv.account_type, sv.status);
+        if (String(norm).toLowerCase() === 'locked') lockedTotal += Number(sv.balance || 0);
+        else availTotal += Number(sv.balance || 0);
+      });
+      var hasSav = availTotal > 0 || lockedTotal > 0;
+      savingsChartInstance = new window.Chart(savCanvas.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: hasSav ? ['Available (Withdrawable)', 'Locked (Fixed Term)'] : ['No Savings Balance'],
+          datasets: [{
+            data: hasSav ? [availTotal, lockedTotal] : [1],
+            backgroundColor: hasSav ? ['#10B981', '#F59E0B'] : [isDark ? '#334155' : '#CBD5E1'],
+            borderColor: pieBorder,
+            borderWidth: 2
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '62%',
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: { boxWidth: 12, padding: 14, color: legendColor, font: { family: 'Plus Jakarta Sans', size: 12, weight: '600' } }
+            }
+          }
+        }
+      });
+    }
+
+    if (oblCanvas) {
+      var activeLoanAmt = loans.filter(function (l) {
+        var st = String(l.status || 'active').toLowerCase();
+        return st !== 'paid' && st !== 'settled' && st !== 'closed';
+      }).reduce(function (acc, l) { return acc + Number(l.amount || 0); }, 0);
+      var settledLoanAmt = loans.filter(function (l) {
+        var st = String(l.status || '').toLowerCase();
+        return st === 'paid' || st === 'settled' || st === 'closed';
+      }).reduce(function (acc, l) { return acc + Number(l.amount || 0); }, 0);
+      obligationsChartInstance = new window.Chart(oblCanvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: ['Active Loans', 'Settled Loans', 'Active Cycle Pool'],
+          datasets: [{
+            label: 'Commitment (UGX)',
+            data: [activeLoanAmt, settledLoanAmt, cycleTotal],
+            backgroundColor: ['#F59E0B', '#10B981', '#0EA5E9'],
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: { boxWidth: 12, color: legendColor, font: { family: 'Plus Jakarta Sans', size: 12, weight: '600' } }
+            }
+          },
+          scales: {
+            y: { beginAtZero: true, ticks: { color: tickMuted, font: { size: 11 } }, grid: { color: gridColor } },
+            x: { ticks: { color: legendColor, font: { size: 11, weight: '600' } }, grid: { display: false } }
+          }
+        }
+      });
+    }
   }
 
   function renderMember(m) {
@@ -234,6 +618,10 @@
       (m.email ? ' · Email: ' + m.email : '') +
       (m.group_name ? ' · Primary Group: ' + m.group_name : '') +
       ' · Status: ' + String(m.status || 'active').toUpperCase();
+    var drawerName = document.getElementById('drawerMemberName');
+    var drawerMeta = document.getElementById('drawerMemberMeta');
+    if (drawerName) drawerName.textContent = m.name || 'Client Portal';
+    if (drawerMeta) drawerMeta.textContent = (m.phone || '') + (m.email ? ' · ' + m.email : '');
 
     var investments = m.investments || [];
     var savings = m.savings || [];
@@ -254,27 +642,20 @@
     document.getElementById('kpiActivePlans').textContent = String(investments.length);
     document.getElementById('kpiActiveLoans').textContent = String(loans.length);
 
+    initPortalSubtabs();
+    var cs = document.getElementById('memCountSavings');
+    var ci = document.getElementById('memCountInv');
+    var cl = document.getElementById('memCountLoans');
+    var cr = document.getElementById('memCountReq');
+    if (cs) cs.textContent = String(savings.length + (m.accounts || []).length);
+    if (ci) ci.textContent = String(investments.length + cycles.length);
+    if (cl) cl.textContent = String(loans.length);
+    if (cr) cr.textContent = String((m.transaction_requests || []).length + (m.service_requests || []).length + (m.receipts || []).length);
+
     renderMemberCharts(investments, savings, loans, cycles, displayBalance, totalInvested);
 
-    // Investments Table (Returns Date)
-    var invBody = document.getElementById('memberInvestmentsBody');
-    if (!investments.length) {
-      invBody.innerHTML = '<tr><td colspan="6">No investment plans recorded yet.</td></tr>';
-    } else {
-      invBody.innerHTML = investments.map(function (inv) {
-        var retDate = site.computeReturnsDate(inv);
-        return (
-          '<tr>' +
-            '<td><strong>' + site.escapeHtml(inv.plan_name || 'Investment Plan') + '</strong></td>' +
-            '<td class="tabular-nums">' + site.formatUGX(inv.amount) + '</td>' +
-            '<td class="tabular-nums">' + site.formatUGX(inv.expected_return) + '</td>' +
-            '<td>' + site.escapeHtml(inv.duration || '--') + '</td>' +
-            '<td><span class="status-text ' + statusClass(inv.status) + '">' + site.escapeHtml(inv.status || 'active') + '</span></td>' +
-            '<td class="font-mono-num">' + site.escapeHtml(retDate || '--') + '</td>' +
-          '</tr>'
-        );
-      }).join('');
-    }
+    // Investments Table (Returns Date + Filter)
+    renderMemberInvestmentsTable(investments);
 
     // Savings Table (Fixed -> Locked, Current -> Available)
     var savBody = document.getElementById('memberSavingsBody');
@@ -417,6 +798,8 @@
     site.observeReveals(portalSec);
     syncClientAlertControls();
     startPortalPolling();
+    connectClientWebSocket();
+    loadClientSupportChat();
     if (window.ShimogyPWA) {
       if (typeof window.ShimogyPWA.processMemberSnapshot === 'function') {
         window.ShimogyPWA.processMemberSnapshot(m);
@@ -458,6 +841,127 @@
     site.openModal(modal);
   }
 
+  function renderMemberInvestmentsTable(investmentsList) {
+    var invBody = document.getElementById('memberInvestmentsBody');
+    var invMeta = document.getElementById('memInvMeta');
+    if (!invBody) return;
+    var q = ((document.getElementById('memInvSearch') && document.getElementById('memInvSearch').value) || '').trim().toLowerCase();
+    var filtered = (investmentsList || []).filter(function (inv) {
+      return !q || String(inv.plan_name || '').toLowerCase().indexOf(q) !== -1 || String(inv.status || '').toLowerCase().indexOf(q) !== -1;
+    });
+    if (invMeta) invMeta.textContent = filtered.length + ' record' + (filtered.length === 1 ? '' : 's');
+    if (!filtered.length) {
+      invBody.innerHTML = '<tr><td colspan="6">No matching investment plans found.</td></tr>';
+      return;
+    }
+    invBody.innerHTML = filtered.map(function (inv) {
+      var retDate = site.computeReturnsDate(inv);
+      return (
+        '<tr>' +
+          '<td><strong>' + site.escapeHtml(inv.plan_name || 'Investment Plan') + '</strong></td>' +
+          '<td class="tabular-nums">' + site.formatUGX(inv.amount) + '</td>' +
+          '<td class="tabular-nums">' + site.formatUGX(inv.expected_return) + '</td>' +
+          '<td>' + site.escapeHtml(inv.duration || '--') + '</td>' +
+          '<td><span class="status-text ' + statusClass(inv.status) + '">' + site.escapeHtml(inv.status || 'active') + '</span></td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(retDate || '--') + '</td>' +
+        '</tr>'
+      );
+    }).join('');
+  }
+
+  function renderMemberRequestsTable(m) {
+    var reqBody = document.getElementById('memberRequestsBody');
+    var reqMeta = document.getElementById('memReqMeta');
+    if (!reqBody) return;
+    var q = ((document.getElementById('memReqSearch') && document.getElementById('memReqSearch').value) || '').trim().toLowerCase();
+    var flt = (document.getElementById('memReqFilter') && document.getElementById('memReqFilter').value) || 'all';
+
+    var txRows = (m.transaction_requests || []).map(function (t) {
+      return {
+        kind: 'withdrawals',
+        code: t.request_code || ('REQ-' + t.id),
+        category: t.transaction_type || 'WITHDRAWAL',
+        summary: (t.proposed_channel || 'MOMO') + ' · ' + (t.proposed_beneficiary || '') + (t.purpose ? ' — ' + t.purpose : ''),
+        amount: site.formatUGX(t.amount || 0),
+        date: String(t.created_at || '').slice(0, 10) || '--',
+        status: String(t.status || 'SUBMITTED')
+      };
+    });
+
+    var srvRows = (m.service_requests || []).map(function (s) {
+      var summaryTxt = s.title || s.details_json || 'Portal Service Request';
+      try {
+        var parsed = JSON.parse(s.details_json || '{}');
+        if (parsed && (parsed.title || parsed.notes)) {
+          summaryTxt = [parsed.title, parsed.notes].filter(Boolean).join(' — ');
+        }
+      } catch (_e) {}
+      var amt = Number(s.amount || 0);
+      return {
+        kind: 'services',
+        code: 'SRV-' + s.id,
+        category: String(s.request_type || 'SERVICE').toUpperCase(),
+        summary: summaryTxt,
+        amount: amt > 0 ? site.formatUGX(amt) : '--',
+        date: String(s.created_at || '').slice(0, 10) || '--',
+        status: String(s.status || 'pending').toUpperCase()
+      };
+    });
+
+    var combined = txRows.concat(srvRows).sort(function (a, b) {
+      return String(b.date).localeCompare(String(a.date));
+    }).filter(function (row) {
+      if (flt !== 'all' && row.kind !== flt) return false;
+      if (!q) return true;
+      return (row.code + ' ' + row.category + ' ' + row.summary + ' ' + row.status).toLowerCase().indexOf(q) !== -1;
+    });
+
+    if (reqMeta) reqMeta.textContent = combined.length + ' record' + (combined.length === 1 ? '' : 's');
+    reqBody.innerHTML = combined.map(function (r) {
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.code) + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.category) + '</td>' +
+          '<td style="max-width:280px;overflow-wrap:anywhere;">' + site.escapeHtml(r.summary) + '</td>' +
+          '<td class="tabular-nums">' + site.escapeHtml(r.amount) + '</td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(r.date) + '</td>' +
+          '<td><span class="status-text ' + statusClass(r.status) + '">' + site.escapeHtml(r.status) + '</span></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="6">No portal withdrawals or service requests submitted yet.</td></tr>';
+  }
+
+  function renderMemberReceiptsTable(receipts) {
+    var recBody = document.getElementById('memberReceiptsBody');
+    var recMeta = document.getElementById('memRecMeta');
+    if (!recBody) return;
+    var q = ((document.getElementById('memRecSearch') && document.getElementById('memRecSearch').value) || '').trim().toLowerCase();
+    var list = (receipts || []).filter(function (r) {
+      if (!q) return true;
+      return ((r.receipt_number || '') + ' ' + (r.service_name || '') + ' ' + (r.payment_reference || '') + ' ' + (r.channel || '')).toLowerCase().indexOf(q) !== -1;
+    });
+    if (recMeta) recMeta.textContent = list.length + ' receipt' + (list.length === 1 ? '' : 's');
+    recBody.innerHTML = list.map(function (r, idx) {
+      return (
+        '<tr>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.receipt_number || '') + '</strong></td>' +
+          '<td>' + site.escapeHtml(r.service_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type || '') + '</div></td>' +
+          '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount || 0) + '</strong></td>' +
+          '<td>' + site.escapeHtml((r.channel || '') + (r.payment_reference ? ' · ' + r.payment_reference : '')) + '</td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 10) || '--') + '</td>' +
+          '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View Receipt</button></td>' +
+        '</tr>'
+      );
+    }).join('') || '<tr><td colspan="6">No official payment receipts issued yet.</td></tr>';
+
+    recBody.querySelectorAll('.mem-view-receipt-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var rec = list[Number(btn.getAttribute('data-idx'))];
+        if (rec) openClientReceiptModal(rec);
+      });
+    });
+  }
+
   function renderMemberV2(m) {
     var accBody = document.getElementById('memberAccountsBody');
     var accounts = m.accounts || [];
@@ -475,29 +979,8 @@
       }).join('') || '<tr><td colspan="5">No SHIMOGY account numbers assigned yet.</td></tr>';
     }
 
-    var recBody = document.getElementById('memberReceiptsBody');
-    var receipts = m.receipts || [];
-    if (recBody) {
-      recBody.innerHTML = receipts.map(function (r, idx) {
-        return (
-          '<tr>' +
-            '<td class="font-mono-num"><strong>' + site.escapeHtml(r.receipt_number || '') + '</strong></td>' +
-            '<td>' + site.escapeHtml(r.service_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type || '') + '</div></td>' +
-            '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount || 0) + '</strong></td>' +
-            '<td>' + site.escapeHtml((r.channel || '') + (r.payment_reference ? ' · ' + r.payment_reference : '')) + '</td>' +
-            '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 10) || '--') + '</td>' +
-            '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View Receipt</button></td>' +
-          '</tr>'
-        );
-      }).join('') || '<tr><td colspan="6">No official payment receipts issued yet.</td></tr>';
-
-      recBody.querySelectorAll('.mem-view-receipt-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var rec = receipts[Number(btn.getAttribute('data-idx'))];
-          if (rec) openClientReceiptModal(rec);
-        });
-      });
-    }
+    renderMemberRequestsTable(m);
+    renderMemberReceiptsTable(m.receipts || []);
 
     var cc = m.comm_consent || {};
     var chEl = document.getElementById('memPrefChannel');
@@ -569,6 +1052,10 @@
 
   function showLogin() {
     stopPortalPolling();
+    disconnectClientWebSocket();
+    closeClientDrawer();
+    clientChatMessages = [];
+    updateClientChatUnreadBadges(0);
     currentMember = null;
     setToken('');
     document.getElementById('memberLoginSection').style.display = 'block';
@@ -687,6 +1174,8 @@
 
   function handleSignOutToMainSite() {
     stopPortalPolling();
+    disconnectClientWebSocket();
+    closeClientDrawer();
     var token = getToken();
     setToken('');
     var finish = function () {
@@ -952,6 +1441,288 @@
         })
         .catch(function () {
           if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error saving communication preferences.</div>';
+        });
+    });
+  }
+
+  // Withdraw Savings & Service Request Modals (Strict Ledger & No WhatsApp Opt-In)
+  var withdrawModal = document.getElementById('withdrawModal');
+  var memberServiceModal = document.getElementById('memberServiceModal');
+
+  function populateWithdrawSavingsSelect() {
+    var sel = document.getElementById('wdSavingsSelect');
+    if (!sel || !currentMember) return;
+    var savList = currentMember.savings || [];
+    if (!savList.length) {
+      sel.innerHTML = '<option value="">General Available Balance (' + site.formatUGX(currentMember.balance || 0) + ')</option>';
+      return;
+    }
+    sel.innerHTML = savList.map(function (s) {
+      var st = site.normalizeSavingsStatus(s.account_type, s.status);
+      return '<option value="' + site.escapeHtml(s.id) + '">' +
+        site.escapeHtml((s.account_type || 'Current Account') + ' · ' + site.formatUGX(s.balance || 0) + ' [' + st + ']') +
+      '</option>';
+    }).join('');
+  }
+
+  function openWithdrawModal() {
+    if (!withdrawModal) return;
+    var fb = document.getElementById('withdrawFeedback');
+    if (fb) fb.innerHTML = '';
+    populateWithdrawSavingsSelect();
+    var dest = document.getElementById('wdDestinationInput');
+    if (dest && currentMember && !dest.value) dest.value = currentMember.phone || '';
+    site.openModal(withdrawModal);
+  }
+
+  function openMemberServiceModal() {
+    if (!memberServiceModal) return;
+    var fb = document.getElementById('memberServiceFeedback');
+    if (fb) fb.innerHTML = '';
+    site.openModal(memberServiceModal);
+  }
+
+  ['openWithdrawModalBtn', 'openWithdrawModalBtn2'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', openWithdrawModal);
+  });
+  var closeWdBtn = document.getElementById('closeWithdrawModalBtn');
+  if (closeWdBtn && withdrawModal) closeWdBtn.addEventListener('click', function () { site.closeModal(withdrawModal); });
+
+  ['openMemberServiceBtn', 'openMemberServiceBtn2'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', openMemberServiceModal);
+  });
+  var closeMsBtn = document.getElementById('closeMemberServiceModalBtn');
+  if (closeMsBtn && memberServiceModal) closeMsBtn.addEventListener('click', function () { site.closeModal(memberServiceModal); });
+
+  var withdrawForm = document.getElementById('withdrawForm');
+  if (withdrawForm) {
+    withdrawForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('withdrawFeedback');
+      if (fb) fb.innerHTML = '';
+      var token = getToken();
+      if (!token) return;
+      var savId = document.getElementById('wdSavingsSelect').value;
+      var amt = Math.round(Number(document.getElementById('wdAmountInput').value || 0));
+      var chan = document.getElementById('wdChannelSelect').value;
+      var dest = document.getElementById('wdDestinationInput').value.trim();
+      var purpose = document.getElementById('wdPurposeInput').value.trim();
+      var btn = document.getElementById('wdSubmitBtn');
+      if (btn) btn.disabled = true;
+
+      site.apiFetch('/api/member/withdraw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({
+          savings_id: savId ? Number(savId) : null,
+          amount: amt,
+          channel: chan,
+          destination: dest,
+          purpose: purpose
+        })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Unable to submit withdrawal request.') + '</div>';
+            return;
+          }
+          withdrawForm.reset();
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Withdrawal request submitted for Manager approval (Ledger impact: NONE).') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting withdrawal request.</div>';
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
+  }
+
+  var memberServiceForm = document.getElementById('memberServiceForm');
+  if (memberServiceForm) {
+    memberServiceForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('memberServiceFeedback');
+      if (fb) fb.innerHTML = '';
+      var token = getToken();
+      if (!token) return;
+      var btn = document.getElementById('msSubmitBtn');
+      if (btn) btn.disabled = true;
+
+      site.apiFetch('/api/member/service-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({
+          request_type: document.getElementById('msTypeSelect').value,
+          title: document.getElementById('msTitleInput').value.trim(),
+          amount: Number(document.getElementById('msAmountInput').value || 0),
+          notes: document.getElementById('msNotesInput').value.trim()
+        })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not submit service request.') + '</div>';
+            return;
+          }
+          memberServiceForm.reset();
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Service request submitted to Operations.') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting service request.</div>';
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
+  }
+
+  // Table search & filter listeners
+  var invSearchEl = document.getElementById('memInvSearch');
+  if (invSearchEl) invSearchEl.addEventListener('input', function () {
+    if (currentMember) renderMemberInvestmentsTable(currentMember.investments || []);
+  });
+  var reqSearchEl = document.getElementById('memReqSearch');
+  var reqFilterEl = document.getElementById('memReqFilter');
+  if (reqSearchEl) reqSearchEl.addEventListener('input', function () {
+    if (currentMember) renderMemberRequestsTable(currentMember);
+  });
+  if (reqFilterEl) reqFilterEl.addEventListener('change', function () {
+    if (currentMember) renderMemberRequestsTable(currentMember);
+  });
+  var recSearchEl = document.getElementById('memRecSearch');
+  if (recSearchEl) recSearchEl.addEventListener('input', function () {
+    if (currentMember) renderMemberReceiptsTable(currentMember.receipts || []);
+  });
+
+  // Slide-out 3-bars quick access drawer bindings
+  var drawerToggleBtn = document.getElementById('clientDrawerToggleBtn');
+  var drawerCloseBtn = document.getElementById('closeClientDrawerBtn');
+  var drawerBackdropEl = document.getElementById('clientDrawerBackdrop');
+  if (drawerToggleBtn) drawerToggleBtn.addEventListener('click', openClientDrawer);
+  if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', closeClientDrawer);
+  if (drawerBackdropEl) drawerBackdropEl.addEventListener('click', closeClientDrawer);
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      var drawer = document.getElementById('clientQuickDrawer');
+      if (drawer && drawer.classList.contains('open')) closeClientDrawer();
+    }
+  });
+
+  document.querySelectorAll('#clientQuickDrawer [data-drawer-subtab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = btn.getAttribute('data-drawer-subtab');
+      closeClientDrawer();
+      switchPortalSubtab(target);
+    });
+  });
+
+  document.querySelectorAll('#clientQuickDrawer [data-drawer-action]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var action = btn.getAttribute('data-drawer-action');
+      closeClientDrawer();
+      if (action === 'withdraw') openWithdrawModal();
+      else if (action === 'service') openMemberServiceModal();
+      else if (action === 'alerts') {
+        var tBtn = document.getElementById('testClientPushBtn');
+        if (tBtn) tBtn.click();
+      } else if (action === 'password') {
+        var pBtn = document.getElementById('openChangePassBtn');
+        if (pBtn) pBtn.click();
+      } else if (action === 'logout') {
+        handleSignOutToMainSite();
+      }
+    });
+  });
+
+  var openQuickChatBtn = document.getElementById('openQuickChatBtn');
+  if (openQuickChatBtn) {
+    openQuickChatBtn.addEventListener('click', function () {
+      switchPortalSubtab('mem-tab-admin-chat');
+    });
+  }
+
+  var refreshChatBtn = document.getElementById('refreshClientChatBtn');
+  if (refreshChatBtn) {
+    refreshChatBtn.addEventListener('click', function () {
+      loadClientSupportChat().then(function () { markClientChatRead(); });
+    });
+  }
+
+  var clientChatInput = document.getElementById('clientAdminChatInput');
+  if (clientChatInput) {
+    clientChatInput.addEventListener('input', function () {
+      if (!clientTypingSent) {
+        clientTypingSent = true;
+        sendClientTypingFrame(true);
+      }
+      if (clientTypingIdleTimer) clearTimeout(clientTypingIdleTimer);
+      clientTypingIdleTimer = setTimeout(function () {
+        clientTypingSent = false;
+        sendClientTypingFrame(false);
+      }, 2200);
+    });
+  }
+
+  var clientChatForm = document.getElementById('clientAdminChatForm');
+  if (clientChatForm) {
+    clientChatForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var token = getToken();
+      if (!token || !currentMember) return;
+      var inp = document.getElementById('clientAdminChatInput');
+      var text = inp ? inp.value.trim() : '';
+      if (!text) return;
+      var sendBtn = document.getElementById('clientAdminChatSendBtn');
+      var clientMsgId = 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      if (inp) inp.value = '';
+      if (clientTypingIdleTimer) clearTimeout(clientTypingIdleTimer);
+      clientTypingSent = false;
+      sendClientTypingFrame(false);
+
+      upsertClientChatMessage({
+        client_msg_id: clientMsgId,
+        sender_type: 'member',
+        sender_name: currentMember.name || 'You',
+        message: text,
+        is_read_by_admin: 0,
+        _pending: true,
+        created_at: new Date().toISOString()
+      });
+      renderClientChatMessages();
+
+      if (sendBtn) sendBtn.disabled = true;
+      site.apiFetch('/api/member/support-chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        },
+        body: JSON.stringify({ message: text, client_msg_id: clientMsgId })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Message failed');
+          if (res.data && res.data.message) {
+            upsertClientChatMessage(res.data.message);
+            renderClientChatMessages();
+          }
+        })
+        .catch(function (err) {
+          clientChatMessages = clientChatMessages.filter(function (m) { return m.client_msg_id !== clientMsgId; });
+          renderClientChatMessages();
+          if (inp && !inp.value) inp.value = text;
+          var tel = document.getElementById('clientChatTypingIndicator');
+          if (tel) tel.textContent = (err && err.message) || 'Could not send message. Try again.';
+        })
+        .finally(function () {
+          if (sendBtn) sendBtn.disabled = false;
         });
     });
   }

@@ -8,7 +8,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "name": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "role": { "type": "string", "enum": ["operations", "manager", "finance", "admin"] },
+        "role": { "type": "string", "enum": ["operations", "manager", "finance", "tech_market", "md_board", "admin"] },
         "approval_limit": { "type": "number" },
         "is_active": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -277,12 +277,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["service_type", "applicant_name", "applicant_phone", "status", "createdAt", "updatedAt"]
+    },
+    "StaffGroupMessage": {
+      "title": "StaffGroupMessage",
+      "description": "Real-time WhatsApp-style SHIMOGY staff channel message (#general, #operations, #manager, #finance, #tech_market, #leadership).",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string", "enum": ["general", "operations", "manager", "finance", "tech_market", "leadership"] },
+        "sender_uid": { "type": "string", "maxLength": 128 },
+        "sender_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sender_role": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "reference_code": { "type": "string", "maxLength": 80 },
+        "attachment_url": { "type": "string", "maxLength": 120000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channel", "sender_name", "sender_role", "createdAt"]
+    },
+    "ClientSupportMessage": {
+      "title": "ClientSupportMessage",
+      "description": "Private 1-to-1 real-time support chat message between a SHIMOGY client and Managing Director / Admin.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "sender_type": { "type": "string", "enum": ["member", "admin"] },
+        "sender_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "is_read_by_admin": { "type": "number" },
+        "is_read_by_member": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "sender_type", "sender_name", "message", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Authorized staff identities (operations, manager, finance, admin) verified against Firebase Auth UID and verified email."
+      "description": "Authorized staff identities (operations, manager, finance, tech_market, md_board, admin) verified against Firebase Auth UID and verified email."
     },
     "/site_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
@@ -335,6 +367,14 @@
     "/deletion_requests/{requestId}": {
       "schema": { "$ref": "#/entities/DeletionRequest" },
       "description": "Privacy data deletion requests readable and manageable by admins only."
+    },
+    "/staff_group_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/StaffGroupMessage" },
+      "description": "Staff group chat messages; #leadership restricted strictly to MD & Admin."
+    },
+    "/client_support_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ClientSupportMessage" },
+      "description": "Private 1-to-1 live support messages between owning client and MD/Admin."
     }
   }
 }

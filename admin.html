@@ -13,9 +13,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="SHIMOGY" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3" />
   <script>try{if(localStorage.getItem('shimogy_theme')==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="css/style.css" />
@@ -29,10 +29,10 @@
   <div id="adminLoginView" style="min-height:100vh;background:linear-gradient(155deg, var(--navy-950) 0%, var(--navy-900) 60%, var(--navy-700) 100%);display:flex;align-items:center;justify-content:center;padding:24px;">
     <div class="form-card" style="max-width:440px;width:100%;">
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
-        <img src="assets/shimogy/logo2_be71428a.jpg" alt="SHIMOGY crest" width="46" height="46" style="object-fit:contain;border-radius:8px;border:1px solid var(--border-light);" />
+        <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY crest" width="46" height="46" style="object-fit:contain;border-radius:8px;border:1px solid var(--border-light);" />
         <div>
           <h1 style="font-size:1.55rem;margin-bottom:2px;">SHIMOGY Console</h1>
-          <p style="font-size:0.82rem;color:var(--text-muted);">Operations, Manager, Finance &amp; Admin</p>
+          <p style="font-size:0.82rem;color:var(--text-muted);">Operations, Manager, Finance, Tech &amp; Marketing, MD &amp; Board</p>
         </div>
       </div>
 
@@ -52,6 +52,17 @@
         <div class="form-field">
           <label for="adminEmailInput">Staff Email</label>
           <input type="email" id="adminEmailInput" required placeholder="Enter staff email" autocomplete="username" />
+        </div>
+        <div class="form-field">
+          <label for="adminDeptSelect">Department Workspace</label>
+          <select id="adminDeptSelect" required>
+            <option value="" disabled selected>-- Select Your Department Workspace --</option>
+            <option value="operations">Operations &amp; Teller Desk</option>
+            <option value="manager">Manager Approvals Desk</option>
+            <option value="finance">Finance Execution Desk</option>
+            <option value="tech_market">Tech &amp; Marketing (CMS &amp; Alerts)</option>
+            <option value="md_board">Managing Director / Board (Full Oversight)</option>
+          </select>
         </div>
         <div class="form-field">
           <label for="adminPasswordInput">Password</label>
@@ -96,7 +107,7 @@
   <div id="adminWorkspaceView" class="dashboard-shell" style="display:none;">
     <aside id="adminSidebar" class="admin-sidebar" aria-label="Admin Navigation Sidebar">
       <div class="sidebar-brand">
-        <img src="assets/shimogy/logo2_be71428a.jpg" alt="SHIMOGY crest" width="40" height="40" />
+        <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY crest" width="40" height="40" />
         <div>
           <div class="sidebar-brand-title">SHIMOGY</div>
           <div class="sidebar-brand-sub">Operations Console</div>
@@ -104,36 +115,39 @@
       </div>
 
       <nav class="sidebar-nav" role="navigation" aria-label="Dashboard Sections">
-        <div class="sidebar-group-label" data-roles="operations,manager,finance,admin">Core Operations</div>
-        <button type="button" class="sidebar-link active" data-tab="tab-overview" data-roles="operations,manager,finance,admin">Dashboard Overview</button>
-        <button type="button" class="sidebar-link" data-tab="tab-tx-initiate" data-roles="operations,admin">Initiate Transaction</button>
-        <button type="button" class="sidebar-link" data-tab="tab-open-account" data-roles="operations,manager,admin">Open Member Account</button>
-        <button type="button" class="sidebar-link" data-tab="tab-manager-queue" data-roles="manager,admin">Manager Approvals</button>
-        <button type="button" class="sidebar-link" data-tab="tab-finance-queue" data-roles="finance,admin">Finance Execution</button>
-        <button type="button" class="sidebar-link" data-tab="tab-ledger-receipts" data-roles="operations,manager,finance,admin">Ledger &amp; Receipts</button>
-        <button type="button" class="sidebar-link" data-tab="tab-advisory" data-roles="operations,manager,admin">Advisory &amp; Partnership</button>
-        <button type="button" class="sidebar-link" data-tab="tab-comms" data-roles="operations,manager,admin">Communications</button>
-        <button type="button" class="sidebar-link" data-tab="tab-staff-governance" data-roles="operations,manager,finance,admin">Governance &amp; Reports</button>
+        <div class="sidebar-group-label" data-roles="operations,manager,finance,tech_market,md_board,admin">Core Operations</div>
+        <button type="button" class="sidebar-link active" data-tab="tab-overview" data-roles="operations,manager,finance,tech_market,md_board,admin">Dashboard Overview</button>
+        <button type="button" class="sidebar-link" data-tab="tab-tx-initiate" data-roles="operations,md_board,admin">Initiate Transaction</button>
+        <button type="button" class="sidebar-link" data-tab="tab-open-account" data-roles="operations,manager,md_board,admin">Open Member Account</button>
+        <button type="button" class="sidebar-link" data-tab="tab-manager-queue" data-roles="manager,md_board,admin">Manager Approvals</button>
+        <button type="button" class="sidebar-link" data-tab="tab-finance-queue" data-roles="finance,md_board,admin">Finance Execution</button>
+        <button type="button" class="sidebar-link" data-tab="tab-ledger-receipts" data-roles="operations,manager,finance,md_board,admin">Ledger &amp; Receipts</button>
+        <button type="button" class="sidebar-link" data-tab="tab-advisory" data-roles="operations,manager,md_board,admin">Advisory &amp; Partnership</button>
+        <button type="button" class="sidebar-link" data-tab="tab-comms" data-roles="operations,manager,md_board,admin">Communications</button>
+        <button type="button" class="sidebar-link" data-tab="tab-board-room" data-roles="operations,manager,finance,tech_market,md_board,admin">Board Room Hub</button>
+        <button type="button" class="sidebar-link" data-tab="tab-staff-chat" data-roles="operations,manager,finance,tech_market,md_board,admin">Staff Group Chat <span class="subtab-count" id="staffChatUnreadBadge">0</span></button>
+        <button type="button" class="sidebar-link" data-tab="tab-client-chat" data-roles="md_board,admin">Client Live Chat <span class="subtab-count" id="clientChatInboxBadge">0</span></button>
+        <button type="button" class="sidebar-link" data-tab="tab-staff-governance" data-roles="manager,finance,md_board,admin">Governance &amp; Reports</button>
 
-        <div class="sidebar-group-label" data-roles="admin">Website Content CMS</div>
-        <button type="button" class="sidebar-link" data-tab="tab-settings" data-roles="admin">Business &amp; Site Settings</button>
-        <button type="button" class="sidebar-link" data-tab="tab-hero" data-roles="admin">Hero Slides Manager</button>
-        <button type="button" class="sidebar-link" data-tab="tab-testimonials" data-roles="admin">Investor Testimonials</button>
+        <div class="sidebar-group-label" data-roles="tech_market,md_board,admin">Website Content CMS</div>
+        <button type="button" class="sidebar-link" data-tab="tab-settings" data-roles="tech_market,md_board,admin">Business &amp; Site Settings</button>
+        <button type="button" class="sidebar-link" data-tab="tab-hero" data-roles="tech_market,md_board,admin">Hero Slides Manager</button>
+        <button type="button" class="sidebar-link" data-tab="tab-testimonials" data-roles="tech_market,md_board,admin">Investor Testimonials</button>
 
-        <div class="sidebar-group-label" data-roles="admin">Public Offerings</div>
-        <button type="button" class="sidebar-link" data-tab="tab-plans" data-roles="admin">Investment Plans &amp; Slots</button>
-        <button type="button" class="sidebar-link" data-tab="tab-public-cycles" data-roles="admin">Active Public Cycles</button>
-        <button type="button" class="sidebar-link" data-tab="tab-updates" data-roles="admin">News &amp; Updates</button>
+        <div class="sidebar-group-label" data-roles="tech_market,md_board,admin">Public Offerings</div>
+        <button type="button" class="sidebar-link" data-tab="tab-plans" data-roles="tech_market,md_board,admin">Investment Plans &amp; Slots</button>
+        <button type="button" class="sidebar-link" data-tab="tab-public-cycles" data-roles="tech_market,md_board,admin">Active Public Cycles</button>
+        <button type="button" class="sidebar-link" data-tab="tab-updates" data-roles="tech_market,md_board,admin">News &amp; Updates</button>
 
-        <div class="sidebar-group-label" data-roles="admin">Clients &amp; Legacy Ledgers</div>
-        <button type="button" class="sidebar-link" data-tab="tab-members" data-roles="admin">Clients Directory</button>
-        <button type="button" class="sidebar-link" data-tab="tab-create-member" data-roles="admin">Create New Client</button>
-        <button type="button" class="sidebar-link" data-tab="tab-finance" data-roles="admin">Client Finance Records</button>
+        <div class="sidebar-group-label" data-roles="md_board,admin">Clients &amp; Legacy Ledgers</div>
+        <button type="button" class="sidebar-link" data-tab="tab-members" data-roles="md_board,admin">Clients Directory</button>
+        <button type="button" class="sidebar-link" data-tab="tab-create-member" data-roles="md_board,admin">Create New Client</button>
+        <button type="button" class="sidebar-link" data-tab="tab-finance" data-roles="md_board,admin">Client Finance Records</button>
 
-        <div class="sidebar-group-label" data-roles="admin">Requests &amp; Security</div>
-        <button type="button" class="sidebar-link" data-tab="tab-requests" data-roles="admin">Client Service Requests</button>
-        <button type="button" class="sidebar-link" data-tab="tab-deletion" data-roles="admin">Data Deletion Requests</button>
-        <button type="button" class="sidebar-link" data-tab="tab-account" data-roles="admin">Admin Account Security</button>
+        <div class="sidebar-group-label" data-roles="operations,manager,md_board,admin">Requests &amp; Security</div>
+        <button type="button" class="sidebar-link" data-tab="tab-requests" data-roles="operations,manager,md_board,admin">Client Service Requests</button>
+        <button type="button" class="sidebar-link" data-tab="tab-deletion" data-roles="md_board,admin">Data Deletion Requests</button>
+        <button type="button" class="sidebar-link" data-tab="tab-account" data-roles="md_board,admin">Admin Account Security</button>
       </nav>
     </aside>
     <div id="adminSidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
@@ -153,7 +167,7 @@
           <button type="button" id="themeToggleBtn" class="theme-toggle-btn" aria-label="Switch to dark theme" aria-pressed="false" title="Toggle Light / Dark Theme">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
           </button>
-          <button type="button" id="connectCloudBtn" class="btn btn-accent btn-sm" data-roles="admin">Sync Google Cloud</button>
+          <button type="button" id="connectCloudBtn" class="btn btn-accent btn-sm" data-roles="md_board,admin">Sync Google Cloud</button>
           <a href="index.html" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">View Public Site</a>
           <button type="button" id="pwaInstallNavBtn" class="btn btn-outline btn-sm pwa-install-btn" title="Install SHIMOGY App on this device">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -178,7 +192,7 @@
               <div id="staffQuickNavActions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
             </div>
 
-            <div class="kpi-strip" style="margin-bottom:20px;">
+            <div class="kpi-strip" style="margin-bottom:18px;" data-roles="operations,manager,finance,md_board,admin">
               <div class="kpi-box"><div class="kpi-num tabular-nums" id="v2KpiTxSubmitted">0</div><div class="kpi-label">Awaiting Manager Approval</div></div>
               <div class="kpi-box accent-sky"><div class="kpi-num tabular-nums" id="v2KpiTxApproved">0</div><div class="kpi-label">Pending Finance Execution</div></div>
               <div class="kpi-box accent-emerald"><div class="kpi-num tabular-nums" id="v2KpiTxPosted">0</div><div class="kpi-label">Executed &amp; Receipted</div></div>
@@ -186,21 +200,65 @@
               <div class="kpi-box"><div class="kpi-num tabular-nums" id="v2KpiEnquiriesNew">0</div><div class="kpi-label">Advisory / Partnership Enquiries</div></div>
             </div>
 
-            <h3 style="margin-bottom:10px;font-size:0.98rem;">Channel Reconciliation Snapshot (Approved Pending vs Executed Posted)</h3>
-            <div id="channelReconcileGrid" class="channel-reconcile-grid"></div>
+            <div id="techMarketKpiStrip" class="kpi-strip" style="margin-bottom:18px;" data-roles="tech_market">
+              <div class="kpi-box"><div class="kpi-num tabular-nums" id="tmKpiPlans">0</div><div class="kpi-label">Public Investment Plans</div></div>
+              <div class="kpi-box accent-sky"><div class="kpi-num tabular-nums" id="tmKpiCycles">0</div><div class="kpi-label">Active Public Cycles</div></div>
+              <div class="kpi-box accent-emerald"><div class="kpi-num tabular-nums" id="tmKpiUpdates">0</div><div class="kpi-label">Published Updates &amp; News</div></div>
+              <div class="kpi-box accent-amber"><div class="kpi-num tabular-nums" id="tmKpiSlides">0</div><div class="kpi-label">Hero Banners Active</div></div>
+              <div class="kpi-box"><div class="kpi-num tabular-nums" id="tmKpiTestimonials">0</div><div class="kpi-label">Investor Testimonials</div></div>
+            </div>
           </div>
 
-          <div id="legacyAdminOverviewBlock" data-roles="admin">
-            <div id="ovExitAlertWrap" style="margin-bottom:16px;"></div>
-            <div class="kpi-strip" style="margin-bottom:24px;">
-              <div class="kpi-box"><div class="kpi-num tabular-nums" id="ovMembersCount">0</div><div class="kpi-label">Registered Clients</div></div>
-              <div class="kpi-box accent-sky"><div class="kpi-num tabular-nums" id="ovPlansCount">0</div><div class="kpi-label">Public Investment Plans</div></div>
-              <div class="kpi-box accent-emerald"><div class="kpi-num tabular-nums" id="ovCyclesCount">0</div><div class="kpi-label">Active Public Cycles</div></div>
-              <div class="kpi-box accent-amber"><div class="kpi-num tabular-nums" id="ovPendingReqCount">0</div><div class="kpi-label">Pending Service Requests</div></div>
+          <div class="workspace-subtabs" role="tablist" aria-label="Overview Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="ov-sub-graphs">KPIs &amp; Analytics Graphs</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="ov-sub-reconcile" data-roles="operations,manager,finance,md_board,admin">Channel Reconciliation</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="ov-sub-legacy" data-roles="md_board,admin">Recent Client Activity</button>
+          </div>
+
+          <div id="ov-sub-graphs" class="subtab-panel active">
+            <div id="ovExitAlertWrap" data-roles="md_board,admin" style="margin-bottom:16px;"></div>
+
+            <div id="legacyAdminOverviewBlock" data-roles="md_board,admin">
+              <div class="kpi-strip" style="margin-bottom:20px;">
+                <div class="kpi-box"><div class="kpi-num tabular-nums" id="ovMembersCount">0</div><div class="kpi-label">Registered Clients</div></div>
+                <div class="kpi-box accent-sky"><div class="kpi-num tabular-nums" id="ovPlansCount">0</div><div class="kpi-label">Public Investment Plans</div></div>
+                <div class="kpi-box accent-emerald"><div class="kpi-num tabular-nums" id="ovCyclesCount">0</div><div class="kpi-label">Active Public Cycles</div></div>
+                <div class="kpi-box accent-amber"><div class="kpi-num tabular-nums" id="ovPendingReqCount">0</div><div class="kpi-label">Pending Service Requests</div></div>
+              </div>
             </div>
 
             <div class="charts-grid">
-              <div class="chart-card">
+              <div class="chart-card" data-roles="operations,manager,finance,md_board,admin">
+                <div>
+                  <h3>Operational Pipeline Volume</h3>
+                  <p class="chart-sub">Live counts across Manager Approvals, Finance Queue, Executed Receipts, Open Accounts, and Advisory.</p>
+                </div>
+                <div class="chart-canvas-wrap">
+                  <canvas id="adminTxPipelineBar" aria-label="Operational Pipeline Bar Chart" role="img"></canvas>
+                </div>
+              </div>
+
+              <div class="chart-card" data-roles="operations,manager,finance,md_board,admin">
+                <div>
+                  <h3>Channel Settlement Snapshot (UGX)</h3>
+                  <p class="chart-sub">Approved pending volume versus executed posted volume across Cash Desk, Mobile Money, and Bank.</p>
+                </div>
+                <div class="chart-canvas-wrap">
+                  <canvas id="adminChannelReconBar" aria-label="Channel Reconciliation Bar Chart" role="img"></canvas>
+                </div>
+              </div>
+
+              <div class="chart-card" data-roles="tech_market">
+                <div>
+                  <h3>Published Website Content &amp; Offerings</h3>
+                  <p class="chart-sub">Breakdown of live Investment Plans, Public Cycles, News Updates, Hero Slides, and Testimonials.</p>
+                </div>
+                <div class="chart-canvas-wrap">
+                  <canvas id="techMarketContentBar" aria-label="Website Content Overview Chart" role="img"></canvas>
+                </div>
+              </div>
+
+              <div class="chart-card" data-roles="md_board,admin">
                 <div>
                   <h3>Platform Portfolio Mix</h3>
                   <p class="chart-sub">Total client investments, savings deposits, active loans, and cycle contributions (UGX).</p>
@@ -210,7 +268,7 @@
                 </div>
               </div>
 
-              <div class="chart-card">
+              <div class="chart-card" data-roles="md_board,admin">
                 <div>
                   <h3>Client Service Requests by Category</h3>
                   <p class="chart-sub">Volume of incoming requests across investments, savings, cycles, and loans.</p>
@@ -220,7 +278,16 @@
                 </div>
               </div>
             </div>
+          </div>
 
+          <div id="ov-sub-reconcile" class="subtab-panel" data-roles="operations,manager,finance,md_board,admin">
+            <div class="panel-card">
+              <h3 style="margin-bottom:12px;">Channel Reconciliation Snapshot (Approved Pending vs Executed Posted)</h3>
+              <div id="channelReconcileGrid" class="channel-reconcile-grid"></div>
+            </div>
+          </div>
+
+          <div id="ov-sub-legacy" class="subtab-panel" data-roles="md_board,admin">
             <div class="admin-overview-tables">
               <div class="panel-card">
                 <h3>Recent Client Investments</h3>
@@ -245,7 +312,7 @@
         </section>
 
         <!-- TAB 2: Business & Site Settings -->
-        <section id="tab-settings" class="tab-panel">
+        <section id="tab-settings" class="tab-panel" data-roles="tech_market,md_board,admin">
           <div class="panel-card">
             <h2>Business Details &amp; Site-Wide Settings</h2>
             <p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:18px;">Changes saved here update the homepage metrics, logo crest, footer contacts, social links, and About Us profile across the entire website.</p>
@@ -260,11 +327,11 @@
                 <div class="form-field"><label for="setWhatsapp">WhatsApp Number (digits only, e.g. 256752259416)</label><input type="text" id="setWhatsapp" /></div>
                 <div class="form-field"><label for="setEmail">Official Business Email</label><input type="email" id="setEmail" /></div>
                 <div class="form-field"><label for="setHours">Working Hours</label><input type="text" id="setHours" /></div>
-                <div class="form-field"><label for="setLogoUrl">Brand Logo External URL or Database Path</label><input type="text" id="setLogoUrl" placeholder="assets/shimogy/logo2_be71428a.jpg or https://..." /></div>
+                <div class="form-field"><label for="setLogoUrl">Brand Logo External URL or Database Path</label><input type="text" id="setLogoUrl" placeholder="assets/shimogy/shimogy_app_logo.jpg or https://..." /></div>
                 <div class="form-field"><label for="setLogoUpload">Or Upload Brand Logo to Database</label><input type="file" id="setLogoUpload" accept="image/*" /></div>
               </div>
               <div class="img-preview-box">
-                <img id="setLogoPreview" src="assets/shimogy/logo2_be71428a.jpg" alt="Current brand logo preview" class="img-preview-thumb" style="object-fit:contain;" />
+                <img id="setLogoPreview" src="assets/shimogy/shimogy_app_logo.jpg" alt="Current brand logo preview" class="img-preview-thumb" style="object-fit:contain;" />
                 <span class="img-preview-caption">Live Brand Logo Preview (stored in database when uploaded, or loaded from external URL)</span>
               </div>
 
@@ -295,7 +362,7 @@
         </section>
 
         <!-- TAB 3: Hero Slides Manager -->
-        <section id="tab-hero" class="tab-panel">
+        <section id="tab-hero" class="tab-panel" data-roles="tech_market,md_board,admin">
           <div class="panel-card">
             <h2 id="heroFormHeading">Add / Edit Homepage Hero Slide</h2>
             <form id="heroSlideForm">
@@ -336,7 +403,7 @@
         </section>
 
         <!-- TAB 4: Investor Testimonials ("What Our Investors Say") -->
-        <section id="tab-testimonials" class="tab-panel">
+        <section id="tab-testimonials" class="tab-panel" data-roles="tech_market,md_board,admin">
           <div class="panel-card">
             <h2 id="testFormHeading">Add / Edit Verified Investor Statement ("What Our Investors Say")</h2>
             <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Edit quotes, update investor names, upload a photo directly to the database, or paste an external live image URL.</p>
@@ -375,7 +442,7 @@
         </section>
 
         <!-- TAB 5: Public Investment Plans & Slots -->
-        <section id="tab-plans" class="tab-panel">
+        <section id="tab-plans" class="tab-panel" data-roles="tech_market,md_board,admin">
           <div class="panel-card">
             <h2 id="planFormHeading">Add / Edit Public Investment Plan</h2>
             <form id="publicPlanForm">
@@ -423,7 +490,7 @@
         </section>
 
         <!-- TAB 6: Public Savings Cycles -->
-        <section id="tab-public-cycles" class="tab-panel">
+        <section id="tab-public-cycles" class="tab-panel" data-roles="tech_market,md_board,admin">
           <div class="panel-card">
             <h2 id="pubCycleFormHeading">Add / Edit Active Savings Cycle (Public Cycles Page)</h2>
             <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">All cycles published here appear on cycles.html with status "Active" and no client counts displayed publicly.</p>
@@ -469,137 +536,184 @@
         </section>
 
         <!-- TAB 7: News & Updates -->
-        <section id="tab-updates" class="tab-panel">
-          <div class="panel-card">
-            <h2>Quick Updates Scrolling Banner Text</h2>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Edit the daily announcement text that scrolls slowly from right to left across the red Quick Updates banner on the Updates page.</p>
-            <form id="quickTickerForm">
-              <div class="form-field">
-                <label for="quickTickerInput">Scrolling Banner Message</label>
-                <textarea id="quickTickerInput" rows="2" placeholder="Enter today's announcement to scroll across the Quick Updates banner..." required></textarea>
-              </div>
-              <button type="submit" class="btn btn-primary">Save Quick Updates Banner Text</button>
-            </form>
+        <section id="tab-updates" class="tab-panel" data-roles="tech_market,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Updates Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="upd-sub-broadcast">Push Alert &amp; Ticker Banner</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="upd-sub-create">Publish Update Article</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="upd-sub-list">Published Updates <span class="subtab-count" id="updCountBadge">0</span></button>
           </div>
 
-          <div class="panel-card">
-            <h2>Broadcast Push Notification to App Users</h2>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Send an instant real-time alert directly to phones and browsers of SHIMOGY App subscribers.</p>
-            <form id="pwaBroadcastForm">
-              <div class="form-grid">
-                <div class="form-field"><label for="bcTitle">Notification Title</label><input type="text" id="bcTitle" required placeholder="e.g., New Weekly Investment Slot Open" /></div>
+          <div id="upd-sub-broadcast" class="subtab-panel active">
+            <div class="panel-card">
+              <h2>Quick Updates Scrolling Banner Text</h2>
+              <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Edit the daily announcement text that scrolls slowly from right to left across the red Quick Updates banner on the Updates page.</p>
+              <form id="quickTickerForm">
                 <div class="form-field">
-                  <label for="bcTargetUrl">Open Page on Tap</label>
-                  <select id="bcTargetUrl">
-                    <option value="./updates.html">Updates &amp; News</option>
-                    <option value="./investments.html">Investment Plans</option>
-                    <option value="./cycles.html">Savings Cycles</option>
-                    <option value="./dashboard.html">Client Portal</option>
-                    <option value="./loans.html">Loans</option>
-                  </select>
+                  <label for="quickTickerInput">Scrolling Banner Message</label>
+                  <textarea id="quickTickerInput" rows="2" placeholder="Enter today's announcement to scroll across the Quick Updates banner..." required></textarea>
                 </div>
-              </div>
-              <div class="form-field"><label for="bcMessage">Notification Message</label><textarea id="bcMessage" rows="2" required placeholder="Short announcement for phones and desktop lock screens..."></textarea></div>
-              <button type="submit" class="btn btn-accent">Send Push Alert Now</button>
-            </form>
+                <button type="submit" class="btn btn-primary">Save Quick Updates Banner Text</button>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h2>Broadcast Push Notification to App Users</h2>
+              <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Send an instant real-time alert (with optional promotional/alert banner image) directly to phones and browsers of SHIMOGY App subscribers.</p>
+              <form id="pwaBroadcastForm">
+                <div class="form-grid">
+                  <div class="form-field"><label for="bcTitle">Notification Title</label><input type="text" id="bcTitle" required placeholder="e.g., New Weekly Investment Slot Open" /></div>
+                  <div class="form-field">
+                    <label for="bcTargetUrl">Open Page on Tap</label>
+                    <select id="bcTargetUrl">
+                      <option value="./updates.html">Updates &amp; News</option>
+                      <option value="./investments.html">Investment Plans</option>
+                      <option value="./cycles.html">Savings Cycles</option>
+                      <option value="./dashboard.html">Client Portal</option>
+                      <option value="./loans.html">Loans</option>
+                    </select>
+                  </div>
+                  <div class="form-field"><label for="bcImageUrl">Notification Banner Image URL (Optional)</label><input type="text" id="bcImageUrl" placeholder="assets/shimogy/shimogy_app_logo.jpg or https://..." /></div>
+                  <div class="form-field"><label for="bcImageUpload">Or Upload Notification Image</label><input type="file" id="bcImageUpload" accept="image/*" /></div>
+                </div>
+                <div class="img-preview-box">
+                  <img id="bcImagePreview" src="assets/shimogy/shimogy_app_logo.jpg" alt="Push notification image preview" class="img-preview-thumb" style="object-fit:contain;" />
+                  <span class="img-preview-caption">Notification Banner Preview (displayed alongside the SHIMOGY App logo in push &amp; toast alerts)</span>
+                </div>
+                <div class="form-field"><label for="bcMessage">Notification Message</label><textarea id="bcMessage" rows="2" required placeholder="Short announcement for phones and desktop lock screens..."></textarea></div>
+                <button type="submit" class="btn btn-accent">Send Push Alert Now</button>
+              </form>
+            </div>
           </div>
 
-          <div class="panel-card">
-            <h2>Publish Company News or Update</h2>
-            <form id="publicUpdateForm">
-              <div class="form-grid">
-                <div class="form-field"><label for="updTitle">Title</label><input type="text" id="updTitle" required /></div>
-                <div class="form-field">
-                  <label for="updCategory">Category</label>
-                  <select id="updCategory">
+          <div id="upd-sub-create" class="subtab-panel">
+            <div class="panel-card">
+              <h2>Publish Company News or Update</h2>
+              <form id="publicUpdateForm">
+                <div class="form-grid">
+                  <div class="form-field"><label for="updTitle">Title</label><input type="text" id="updTitle" required /></div>
+                  <div class="form-field">
+                    <label for="updCategory">Category</label>
+                    <select id="updCategory">
+                      <option value="news">News</option>
+                      <option value="story">Client Story</option>
+                      <option value="tip">Financial Tip</option>
+                      <option value="event">Event</option>
+                    </select>
+                  </div>
+                  <div class="form-field"><label for="updDate">Published Date</label><input type="date" id="updDate" required /></div>
+                  <div class="form-field"><label for="updImageUrl">Image URL (External or Database Path)</label><input type="text" id="updImageUrl" value="assets/shimogy/graph_ddbd7244.jpg" required /></div>
+                  <div class="form-field"><label for="updImageUpload">Or Upload Update Image to Database</label><input type="file" id="updImageUpload" accept="image/*" /></div>
+                  <div class="form-field"><label for="updImageAlt">Image Alt Text</label><input type="text" id="updImageAlt" placeholder="Descriptive alt text" /></div>
+                </div>
+                <div class="img-preview-box">
+                  <img id="updImgPreview" src="assets/shimogy/graph_ddbd7244.jpg" alt="Update story image preview" class="img-preview-thumb" />
+                  <span class="img-preview-caption">Live Story Image Preview</span>
+                </div>
+                <div class="form-field"><label for="updExcerpt">Short Excerpt</label><input type="text" id="updExcerpt" required /></div>
+                <div class="form-field"><label for="updDetail">Full Article Content</label><textarea id="updDetail" required></textarea></div>
+                <button type="submit" class="btn btn-primary">Publish Update</button>
+              </form>
+            </div>
+          </div>
+
+          <div id="upd-sub-list" class="subtab-panel">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <h3 style="margin:0;">Published Updates</h3>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="updatesSearchInput" class="table-toolbar-search" placeholder="Filter updates by title..." aria-label="Filter published updates" />
+                  <select id="updatesCategoryFilter" class="table-toolbar-filter" aria-label="Filter updates by category">
+                    <option value="all">All Categories</option>
                     <option value="news">News</option>
                     <option value="story">Client Story</option>
                     <option value="tip">Financial Tip</option>
                     <option value="event">Event</option>
                   </select>
+                  <span id="updatesCountMeta" class="table-toolbar-meta">0 updates</span>
                 </div>
-                <div class="form-field"><label for="updDate">Published Date</label><input type="date" id="updDate" required /></div>
-                <div class="form-field"><label for="updImageUrl">Image URL (External or Database Path)</label><input type="text" id="updImageUrl" value="assets/shimogy/graph_ddbd7244.jpg" required /></div>
-                <div class="form-field"><label for="updImageUpload">Or Upload Update Image to Database</label><input type="file" id="updImageUpload" accept="image/*" /></div>
-                <div class="form-field"><label for="updImageAlt">Image Alt Text</label><input type="text" id="updImageAlt" placeholder="Descriptive alt text" /></div>
               </div>
-              <div class="img-preview-box">
-                <img id="updImgPreview" src="assets/shimogy/graph_ddbd7244.jpg" alt="Update story image preview" class="img-preview-thumb" />
-                <span class="img-preview-caption">Live Story Image Preview</span>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Date</th><th>Category</th><th>Title</th><th>Actions</th></tr></thead>
+                  <tbody id="updatesTableBody"></tbody>
+                </table>
               </div>
-              <div class="form-field"><label for="updExcerpt">Short Excerpt</label><input type="text" id="updExcerpt" required /></div>
-              <div class="form-field"><label for="updDetail">Full Article Content</label><textarea id="updDetail" required></textarea></div>
-              <button type="submit" class="btn btn-primary">Publish Update</button>
-            </form>
-          </div>
-
-          <div class="panel-card">
-            <h3>Published Updates</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Date</th><th>Category</th><th>Title</th><th>Actions</th></tr></thead>
-                <tbody id="updatesTableBody"></tbody>
-              </table>
             </div>
           </div>
         </section>
 
         <!-- TAB 8: Clients Directory & Inspector -->
-        <section id="tab-members" class="tab-panel">
-          <div class="panel-card">
-            <div class="panel-header-bar">
-              <h2>Clients Directory</h2>
-              <div class="search-inline-group">
-                <input type="search" id="memberSearchInput" placeholder="Search by name, phone, or email..." />
-                <button type="button" id="memberSearchBtn" class="btn btn-primary btn-sm">Find Client</button>
-              </div>
-            </div>
-
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Group</th><th>Balance</th><th>Total Invested</th><th>Password Activity</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="membersTableBody"></tbody>
-              </table>
-            </div>
+        <section id="tab-members" class="tab-panel" data-roles="md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Client Directory Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="mem-dir-list">Clients Directory <span class="subtab-count" id="dirMemCount">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-dir-inspector" id="dirInspectorTabBtn">Client Inspector</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-dir-passwords">Password Activity <span class="subtab-count" id="dirPwdCount">0</span></button>
           </div>
 
-          <div id="memberInspectorCard" class="panel-card" style="display:none;">
-            <h3 id="inspectorTitle">Update Client Record</h3>
-            <form id="updateMemberForm" style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid var(--border-light);">
-              <input type="hidden" id="editMemId" />
-              <div class="form-grid">
-                <div class="form-field"><label for="editMemName">Full Name</label><input type="text" id="editMemName" required /></div>
-                <div class="form-field"><label for="editMemPhone">Phone</label><input type="text" id="editMemPhone" required /></div>
-                <div class="form-field"><label for="editMemEmail">Email</label><input type="email" id="editMemEmail" /></div>
-                <div class="form-field"><label for="editMemGroup">Group Name</label><input type="text" id="editMemGroup" /></div>
-                <div class="form-field"><label for="editMemBalance">Balance (UGX)</label><input type="number" id="editMemBalance" /></div>
-                <div class="form-field"><label for="editMemInvested">Total Invested (UGX)</label><input type="number" id="editMemInvested" /></div>
-                <div class="form-field">
-                  <label for="editMemStatus">Status</label>
-                  <select id="editMemStatus"><option value="active">Active</option><option value="pending">Pending</option><option value="suspended">Suspended</option></select>
+          <div id="mem-dir-list" class="subtab-panel active">
+            <div class="panel-card">
+              <div class="panel-header-bar">
+                <h2>Clients Directory</h2>
+                <div class="search-inline-group">
+                  <input type="search" id="memberSearchInput" placeholder="Search by name, phone, or email..." />
+                  <button type="button" id="memberSearchBtn" class="btn btn-primary btn-sm">Find Client</button>
                 </div>
-                <div class="form-field"><label for="editMemNewPass">Reset Password (Optional)</label><input type="text" id="editMemNewPass" placeholder="Leave blank to keep current" /></div>
               </div>
-              <button type="submit" class="btn btn-primary btn-sm">Save Client Changes</button>
-            </form>
-            <div id="inspectorPasswordAudit" style="margin-bottom:20px;"></div>
-            <div id="inspectorLedgers"></div>
+
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Group</th><th>Balance</th><th>Total Invested</th><th>Password Activity</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="membersTableBody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
-          <div class="panel-card">
-            <h3>Client Password Changes &amp; Activity</h3>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Audit log of every client portal password update performed by clients or administrators.</p>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Date / Time</th><th>Client</th><th>Phone</th><th>Email</th><th>Changed By</th><th>Details</th></tr></thead>
-                <tbody id="passwordChangesTableBody"></tbody>
-              </table>
+          <div id="mem-dir-inspector" class="subtab-panel">
+            <div id="memberInspectorPlaceholder" class="panel-card">
+              <h3>Client Record Inspector</h3>
+              <p style="font-size:0.88rem;color:var(--text-muted);margin:0;">Select <strong>Update Client</strong> on any row in the Clients Directory to inspect and edit balances, investments, savings, loans, and cycles.</p>
+            </div>
+            <div id="memberInspectorCard" class="panel-card" style="display:none;">
+              <h3 id="inspectorTitle">Update Client Record</h3>
+              <form id="updateMemberForm" style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid var(--border-light);">
+                <input type="hidden" id="editMemId" />
+                <div class="form-grid">
+                  <div class="form-field"><label for="editMemName">Full Name</label><input type="text" id="editMemName" required /></div>
+                  <div class="form-field"><label for="editMemPhone">Phone</label><input type="text" id="editMemPhone" required /></div>
+                  <div class="form-field"><label for="editMemEmail">Email</label><input type="email" id="editMemEmail" /></div>
+                  <div class="form-field"><label for="editMemGroup">Group Name</label><input type="text" id="editMemGroup" /></div>
+                  <div class="form-field"><label for="editMemBalance">Balance (UGX)</label><input type="number" id="editMemBalance" /></div>
+                  <div class="form-field"><label for="editMemInvested">Total Invested (UGX)</label><input type="number" id="editMemInvested" /></div>
+                  <div class="form-field">
+                    <label for="editMemStatus">Status</label>
+                    <select id="editMemStatus"><option value="active">Active</option><option value="pending">Pending</option><option value="suspended">Suspended</option></select>
+                  </div>
+                  <div class="form-field"><label for="editMemNewPass">Reset Password (Optional)</label><input type="text" id="editMemNewPass" placeholder="Leave blank to keep current" /></div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Save Client Changes</button>
+              </form>
+              <div id="inspectorPasswordAudit" style="margin-bottom:20px;"></div>
+              <div id="inspectorLedgers"></div>
+            </div>
+          </div>
+
+          <div id="mem-dir-passwords" class="subtab-panel">
+            <div class="panel-card">
+              <h3>Client Password Changes &amp; Activity</h3>
+              <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Audit log of every client portal password update performed by clients or administrators.</p>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Date / Time</th><th>Client</th><th>Phone</th><th>Email</th><th>Changed By</th><th>Details</th></tr></thead>
+                  <tbody id="passwordChangesTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- TAB 9: Create New Client -->
-        <section id="tab-create-member" class="tab-panel">
+        <section id="tab-create-member" class="tab-panel" data-roles="md_board,admin">
           <div class="panel-card">
             <h2>Create New Client Account</h2>
             <p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:18px;">Register a client and optionally attach their initial Investment Plan, Savings Account, Loan, or Cycle record so everything immediately reflects in their Client Portal.</p>
@@ -676,141 +790,186 @@
         </section>
 
         <!-- TAB 10: Add Investments / Savings / Loans / Cycles -->
-        <section id="tab-finance" class="tab-panel">
-          <div class="admin-finance-grid">
-            <div class="panel-card panel-form-card">
-              <h3>Record Client Investment</h3>
-              <form id="addInvForm">
-                <div class="form-field"><label for="fiInvPhone">Client Phone or Email</label><input type="text" id="fiInvPhone" required placeholder="0752000000 or client@email.com" /></div>
-                <div class="form-field"><label for="fiInvName">Client Name (Optional if registered)</label><input type="text" id="fiInvName" /></div>
-                <div class="form-field"><label for="fiInvPlan">Investment Plan Name</label><input type="text" id="fiInvPlan" required placeholder="e.g., Poultry Farm" /></div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiInvAmt">Amount (UGX)</label><input type="number" id="fiInvAmt" required /></div>
-                  <div class="form-field"><label for="fiInvRet">Expected Return (UGX)</label><input type="number" id="fiInvRet" required /></div>
-                </div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiInvDur">Duration</label><input type="text" id="fiInvDur" value="60 Days" required /></div>
-                  <div class="form-field"><label for="fiInvReturnsDate">Returns Date (Optional)</label><input type="date" id="fiInvReturnsDate" /></div>
-                </div>
-                <button type="submit" class="btn btn-primary btn-full">Record Investment</button>
-              </form>
-            </div>
+        <section id="tab-finance" class="tab-panel" data-roles="md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Client Finance Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="fin-sub-forms">Record Client Financials</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="fin-sub-loans">Loans &amp; Return Countdowns <span class="subtab-count" id="finLoansCountBadge">0</span></button>
+          </div>
 
-            <div class="panel-card panel-form-card">
-              <h3>Add Savings Account</h3>
-              <form id="addSavForm">
-                <div class="form-field"><label for="fiSavPhone">Client Phone or Email</label><input type="text" id="fiSavPhone" required placeholder="0752000000 or client@email.com" /></div>
-                <div class="form-field"><label for="fiSavName">Client Name (Optional if registered)</label><input type="text" id="fiSavName" /></div>
-                <div class="form-field">
-                  <label for="fiSavType">Account Type</label>
-                  <select id="fiSavType" required>
-                    <option value="Current Account">Current Account (Status: Available)</option>
-                    <option value="Fixed Account">Fixed Account (Status: Locked)</option>
-                  </select>
-                </div>
-                <div class="form-field"><label for="fiSavBal">Deposit Balance (UGX)</label><input type="number" id="fiSavBal" required /></div>
-                <button type="submit" class="btn btn-primary btn-full">Add Savings Record</button>
-              </form>
-            </div>
-
-            <div class="panel-card panel-form-card">
-              <h3>Issue / Record Client Loan</h3>
-              <form id="addLoanForm">
-                <div class="form-field"><label for="fiLoanPhone">Client Phone or Email</label><input type="text" id="fiLoanPhone" required placeholder="0752000000 or client@email.com" /></div>
-                <div class="form-field"><label for="fiLoanName">Client Name (Optional if registered)</label><input type="text" id="fiLoanName" /></div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiLoanAmt">Loan Amount (UGX)</label><input type="number" id="fiLoanAmt" required /></div>
-                  <div class="form-field"><label for="fiLoanDur">Repayment Duration</label><input type="text" id="fiLoanDur" value="30 days" required /></div>
-                </div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiLoanPurpose">Purpose</label><input type="text" id="fiLoanPurpose" placeholder="Business inventory" required /></div>
-                  <div class="form-field"><label for="fiLoanRate">Interest Rate</label><input type="text" id="fiLoanRate" value="10%" required /></div>
-                </div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiLoanReturnDate">Returning Date (Optional)</label><input type="date" id="fiLoanReturnDate" /></div>
-                  <div class="form-field">
-                    <label for="fiLoanStatus">Initial Status</label>
-                    <select id="fiLoanStatus"><option value="active">Active</option><option value="pending">Pending</option><option value="paid">Paid</option></select>
+          <div id="fin-sub-forms" class="subtab-panel active">
+            <div class="admin-finance-grid">
+              <div class="panel-card panel-form-card">
+                <h3>Record Client Investment</h3>
+                <form id="addInvForm">
+                  <div class="form-field"><label for="fiInvPhone">Client Phone or Email</label><input type="text" id="fiInvPhone" required placeholder="0752000000 or client@email.com" /></div>
+                  <div class="form-field"><label for="fiInvName">Client Name (Optional if registered)</label><input type="text" id="fiInvName" /></div>
+                  <div class="form-field"><label for="fiInvPlan">Investment Plan Name</label><input type="text" id="fiInvPlan" required placeholder="e.g., Poultry Farm" /></div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiInvAmt">Amount (UGX)</label><input type="number" id="fiInvAmt" required /></div>
+                    <div class="form-field"><label for="fiInvRet">Expected Return (UGX)</label><input type="number" id="fiInvRet" required /></div>
                   </div>
-                </div>
-                <button type="submit" class="btn btn-primary btn-full">Record Client Loan</button>
-              </form>
-            </div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiInvDur">Duration</label><input type="text" id="fiInvDur" value="60 Days" required /></div>
+                    <div class="form-field"><label for="fiInvReturnsDate">Returns Date (Optional)</label><input type="date" id="fiInvReturnsDate" /></div>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-full">Record Investment</button>
+                </form>
+              </div>
 
-            <div class="panel-card panel-form-card">
-              <h3>Add Client Cycle</h3>
-              <form id="addCycleForm">
-                <div class="form-field"><label for="fiCycPhone">Client Phone or Email</label><input type="text" id="fiCycPhone" required placeholder="0752000000 or client@email.com" /></div>
-                <div class="form-field"><label for="fiCycName">Client Name (Optional if registered)</label><input type="text" id="fiCycName" /></div>
-                <div class="form-field"><label for="fiCycTitle">Cycle Name</label><input type="text" id="fiCycTitle" required placeholder="e.g., Group 1 - Kawempe Savers" /></div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiCycContrib">Contribution (UGX)</label><input type="number" id="fiCycContrib" required /></div>
-                  <div class="form-field"><label for="fiCycMembers">Number of Clients</label><input type="number" id="fiCycMembers" min="2" value="10" required /></div>
-                </div>
-                <div class="form-grid">
-                  <div class="form-field"><label for="fiCycNumber">My Cycle Number (Turn)</label><input type="number" id="fiCycNumber" min="1" value="1" required /></div>
+              <div class="panel-card panel-form-card">
+                <h3>Add Savings Account</h3>
+                <form id="addSavForm">
+                  <div class="form-field"><label for="fiSavPhone">Client Phone or Email</label><input type="text" id="fiSavPhone" required placeholder="0752000000 or client@email.com" /></div>
+                  <div class="form-field"><label for="fiSavName">Client Name (Optional if registered)</label><input type="text" id="fiSavName" /></div>
                   <div class="form-field">
-                    <label for="fiCycType">Cycle Type</label>
-                    <select id="fiCycType">
-                      <option value="public" selected>Public Cycle</option>
-                      <option value="custom">Custom Cycle</option>
+                    <label for="fiSavType">Account Type</label>
+                    <select id="fiSavType" required>
+                      <option value="Current Account">Current Account (Status: Available)</option>
+                      <option value="Fixed Account">Fixed Account (Status: Locked)</option>
                     </select>
                   </div>
-                </div>
-                <div class="form-field">
-                  <label for="fiCycPayout">Pay out Duration</label>
-                  <select id="fiCycPayout">
-                    <option value="Daily">Daily</option>
-                    <option value="Weekly" selected>Weekly</option>
-                    <option value="Monthly">Monthly</option>
-                    <option value="Customize">Customize</option>
-                  </select>
-                </div>
-                <div class="form-field" id="fiCycCustomWrap" style="display:none;"><label for="fiCycCustom">Custom Pay out Schedule</label><input type="text" id="fiCycCustom" placeholder="e.g., Every 14 days" /></div>
-                <button type="submit" class="btn btn-primary btn-full">Add Client Cycle</button>
-              </form>
+                  <div class="form-field"><label for="fiSavBal">Deposit Balance (UGX)</label><input type="number" id="fiSavBal" required /></div>
+                  <button type="submit" class="btn btn-primary btn-full">Add Savings Record</button>
+                </form>
+              </div>
+
+              <div class="panel-card panel-form-card">
+                <h3>Issue / Record Client Loan</h3>
+                <form id="addLoanForm">
+                  <div class="form-field"><label for="fiLoanPhone">Client Phone or Email</label><input type="text" id="fiLoanPhone" required placeholder="0752000000 or client@email.com" /></div>
+                  <div class="form-field"><label for="fiLoanName">Client Name (Optional if registered)</label><input type="text" id="fiLoanName" /></div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiLoanAmt">Loan Amount (UGX)</label><input type="number" id="fiLoanAmt" required /></div>
+                    <div class="form-field"><label for="fiLoanDur">Repayment Duration</label><input type="text" id="fiLoanDur" value="30 days" required /></div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiLoanPurpose">Purpose</label><input type="text" id="fiLoanPurpose" placeholder="Business inventory" required /></div>
+                    <div class="form-field"><label for="fiLoanRate">Interest Rate</label><input type="text" id="fiLoanRate" value="10%" required /></div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiLoanReturnDate">Returning Date (Optional)</label><input type="date" id="fiLoanReturnDate" /></div>
+                    <div class="form-field">
+                      <label for="fiLoanStatus">Initial Status</label>
+                      <select id="fiLoanStatus"><option value="active">Active</option><option value="pending">Pending</option><option value="paid">Paid</option></select>
+                    </div>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-full">Record Client Loan</button>
+                </form>
+              </div>
+
+              <div class="panel-card panel-form-card">
+                <h3>Add Client Cycle</h3>
+                <form id="addCycleForm">
+                  <div class="form-field"><label for="fiCycPhone">Client Phone or Email</label><input type="text" id="fiCycPhone" required placeholder="0752000000 or client@email.com" /></div>
+                  <div class="form-field"><label for="fiCycName">Client Name (Optional if registered)</label><input type="text" id="fiCycName" /></div>
+                  <div class="form-field"><label for="fiCycTitle">Cycle Name</label><input type="text" id="fiCycTitle" required placeholder="e.g., Group 1 - Kawempe Savers" /></div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiCycContrib">Contribution (UGX)</label><input type="number" id="fiCycContrib" required /></div>
+                    <div class="form-field"><label for="fiCycMembers">Number of Clients</label><input type="number" id="fiCycMembers" min="2" value="10" required /></div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="form-field"><label for="fiCycNumber">My Cycle Number (Turn)</label><input type="number" id="fiCycNumber" min="1" value="1" required /></div>
+                    <div class="form-field">
+                      <label for="fiCycType">Cycle Type</label>
+                      <select id="fiCycType">
+                        <option value="public" selected>Public Cycle</option>
+                        <option value="custom">Custom Cycle</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-field">
+                    <label for="fiCycPayout">Pay out Duration</label>
+                    <select id="fiCycPayout">
+                      <option value="Daily">Daily</option>
+                      <option value="Weekly" selected>Weekly</option>
+                      <option value="Monthly">Monthly</option>
+                      <option value="Customize">Customize</option>
+                    </select>
+                  </div>
+                  <div class="form-field" id="fiCycCustomWrap" style="display:none;"><label for="fiCycCustom">Custom Pay out Schedule</label><input type="text" id="fiCycCustom" placeholder="e.g., Every 14 days" /></div>
+                  <button type="submit" class="btn btn-primary btn-full">Add Client Cycle</button>
+                </form>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card">
-            <h3>Recorded Client Loans &amp; Daily Return Countdowns</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Client</th><th>Phone</th><th>Amount</th><th>Duration</th><th>Returning Date</th><th>Daily Countdown</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="adminLoansTableBody"></tbody>
-              </table>
+          <div id="fin-sub-loans" class="subtab-panel">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <h3 style="margin:0;">Recorded Client Loans &amp; Daily Return Countdowns</h3>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="adminLoansSearchInput" class="table-toolbar-search" placeholder="Search loan by client or phone..." aria-label="Search client loans" />
+                  <select id="adminLoansStatusFilter" class="table-toolbar-filter" aria-label="Filter loans by status">
+                    <option value="all">All Statuses</option>
+                    <option value="active">Active</option>
+                    <option value="pending">Pending</option>
+                    <option value="paid">Paid</option>
+                  </select>
+                  <span id="adminLoansCountMeta" class="table-toolbar-meta">0 loans</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Client</th><th>Phone</th><th>Amount</th><th>Duration</th><th>Returning Date</th><th>Daily Countdown</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="adminLoansTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- TAB 11: Service & Cycle Exit Requests -->
-        <section id="tab-requests" class="tab-panel">
-          <div class="panel-card">
-            <h2>Cycle Exit Approval Requests</h2>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">
-              When a client requests to exit a cycle, it remains pending until accepted here. Approving an exit removes the client from the cycle and notifies all other clients sharing that cycle.
-            </p>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>ID</th><th>Client</th><th>Phone</th><th>Cycle Name</th><th>Type</th><th>Requested On</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="cycleExitRequestsTableBody"></tbody>
-              </table>
+        <section id="tab-requests" class="tab-panel" data-roles="operations,manager,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Requests Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="req-sub-service">Client Service Requests <span class="subtab-count" id="reqServiceCountBadge">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="req-sub-exits" data-roles="md_board,admin">Cycle Exit Requests <span class="subtab-count" id="reqExitCountBadge">0</span></button>
+          </div>
+
+          <div id="req-sub-service" class="subtab-panel active">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <div>
+                  <h2 style="margin:0;">Client Service Requests &amp; Operational Routing</h2>
+                  <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Route inbound public or portal requests straight into Maker-Checker Transaction Requests or New Account Opening Drafts.</p>
+                </div>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="reqSearchInput" class="table-toolbar-search" placeholder="Search applicant, phone, or type..." aria-label="Search service requests" />
+                  <select id="reqStatusFilter" class="table-toolbar-filter" aria-label="Filter requests by status">
+                    <option value="all">All Statuses</option>
+                    <option value="pending">Pending</option>
+                    <option value="routed">Routed to Pipeline</option>
+                    <option value="reviewed">Reviewed</option>
+                  </select>
+                  <span id="reqCountMeta" class="table-toolbar-meta">0 requests</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>ID</th><th>Type</th><th>Applicant</th><th>Phone</th><th>Details</th><th>Age / Guardian</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="requestsTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card">
-            <h2>Client Service Requests (Investments, Savings, Cycles, Loans)</h2>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>ID</th><th>Type</th><th>Applicant</th><th>Phone</th><th>Details</th><th>Age / Guardian</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="requestsTableBody"></tbody>
-              </table>
+          <div id="req-sub-exits" class="subtab-panel" data-roles="md_board,admin">
+            <div class="panel-card">
+              <h2>Cycle Exit Approval Requests</h2>
+              <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">
+                When a client requests to exit a cycle, it remains pending until accepted here. Approving an exit removes the client from the cycle and notifies all other clients sharing that cycle.
+              </p>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>ID</th><th>Client</th><th>Phone</th><th>Cycle Name</th><th>Type</th><th>Requested On</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="cycleExitRequestsTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- TAB 12: Data Deletion Requests -->
-        <section id="tab-deletion" class="tab-panel">
+        <section id="tab-deletion" class="tab-panel" data-roles="md_board,admin">
           <div class="panel-card">
             <h2>Privacy &amp; Data Deletion Requests</h2>
             <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Purging removes the client profile, linked ledgers, and public service inquiries matching the registered phone number.</p>
@@ -824,7 +983,7 @@
         </section>
 
         <!-- TAB 13: Admin Account Security & Live Database Status -->
-        <section id="tab-account" class="tab-panel">
+        <section id="tab-account" class="tab-panel" data-roles="md_board,admin">
           <div class="admin-finance-grid">
             <div class="panel-card panel-form-card">
               <h2>Administrator Credentials</h2>
@@ -888,7 +1047,7 @@
           </div>
         </section>
         <!-- V2.0 TAB A: Initiate Transaction Request (Operations / Admin) -->
-        <section id="tab-tx-initiate" class="tab-panel" data-roles="operations,admin">
+        <section id="tab-tx-initiate" class="tab-panel" data-roles="operations,md_board,admin">
           <div class="ops-split-grid">
             <div class="panel-card">
               <h2 id="txFormTitle">Initiate Transaction Request</h2>
@@ -979,7 +1138,21 @@
           </div>
 
           <div class="panel-card" style="margin-top:20px;">
-            <h3>My Submitted &amp; Draft Transaction Requests</h3>
+            <div class="table-toolbar">
+              <h3 style="margin:0;">My Submitted &amp; Draft Transaction Requests</h3>
+              <div class="table-toolbar-controls">
+                <input type="search" id="txReqSearchInput" class="table-toolbar-search" placeholder="Search request code, client, or service..." aria-label="Search transaction requests" />
+                <select id="txReqStatusFilter" class="table-toolbar-filter" aria-label="Filter transaction requests by status">
+                  <option value="all">All Statuses</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="SUBMITTED">Submitted / Pending</option>
+                  <option value="APPROVED_PENDING_EXECUTION">Pending Execution</option>
+                  <option value="EXECUTED_POSTED">Executed &amp; Posted</option>
+                  <option value="RETURNED_FOR_CORRECTION">Returned</option>
+                </select>
+                <span id="txReqCountMeta" class="table-toolbar-meta">0 requests</span>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Request Code</th><th>Client</th><th>Service</th><th>Amount</th><th>Channel</th><th>Status</th><th>Notes / Actions</th></tr></thead>
@@ -990,8 +1163,8 @@
         </section>
 
         <!-- V2.0 TAB B: Open New Member Account (Operations, Manager, Admin) -->
-        <section id="tab-open-account" class="tab-panel" data-roles="operations,manager,admin">
-          <div class="panel-card" data-roles="operations,admin">
+        <section id="tab-open-account" class="tab-panel" data-roles="operations,manager,md_board,admin">
+          <div class="panel-card" data-roles="operations,md_board,admin">
             <h2>Step 1: Duplicate Check &amp; New Member Account Application</h2>
             <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Search existing phones, National IDs, or names first to prevent duplicate member profiles. Approved accounts open strictly at <strong>UGX 0</strong> balance; any opening deposit goes through Initiate Transaction after activation.</p>
 
@@ -1059,7 +1232,20 @@
           </div>
 
           <div class="panel-card" style="margin-top:20px;">
-            <h3>Account Opening Applications Pipeline</h3>
+            <div class="table-toolbar">
+              <h3 style="margin:0;">Account Opening Applications Pipeline</h3>
+              <div class="table-toolbar-controls">
+                <input type="search" id="oaSearchInput" class="table-toolbar-search" placeholder="Search applicant, NIN, or code..." aria-label="Search account applications" />
+                <select id="oaStatusFilter" class="table-toolbar-filter" aria-label="Filter account applications">
+                  <option value="all">All Statuses</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="PENDING_MANAGER_APPROVAL">Pending Manager</option>
+                  <option value="APPROVED_PENDING_SETUP">Approved (Setup)</option>
+                  <option value="ACTIVE">Active</option>
+                </select>
+                <span id="oaCountMeta" class="table-toolbar-meta">0 apps</span>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>App Code</th><th>Applicant</th><th>Phone &amp; NIN</th><th>Product</th><th>Account #</th><th>Status</th><th>Actions</th></tr></thead>
@@ -1070,10 +1256,18 @@
         </section>
 
         <!-- V2.0 TAB C: Manager Approvals Queue (Manager, Admin) -->
-        <section id="tab-manager-queue" class="tab-panel" data-roles="manager,admin">
+        <section id="tab-manager-queue" class="tab-panel" data-roles="manager,md_board,admin">
           <div class="panel-card">
-            <h2>Manager Transaction Approvals Queue (Maker-Checker)</h2>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Review Operations transaction requests. Self-approval is strictly blocked by server Maker-Checker controls. Approving moves the request to Finance Execution with <strong>zero ledger balance change</strong> until Finance confirms receipt/payout.</p>
+            <div class="table-toolbar">
+              <div>
+                <h2 style="margin:0;">Manager Transaction Approvals Queue (Maker-Checker)</h2>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Review Operations transaction requests. Self-approval is strictly blocked by server Maker-Checker controls. Approving moves the request to Finance Execution with <strong>zero ledger balance change</strong> until Finance confirms receipt/payout.</p>
+              </div>
+              <div class="table-toolbar-controls">
+                <input type="search" id="mgrQueueSearchInput" class="table-toolbar-search" placeholder="Filter queue by code or client..." aria-label="Filter manager approvals queue" />
+                <span id="mgrQueueCountMeta" class="table-toolbar-meta">0 pending</span>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Request Code</th><th>Maker (Operations)</th><th>Client &amp; Account</th><th>Service &amp; Type</th><th>Amount</th><th>Channel &amp; Beneficiary</th><th>Status</th><th>Actions</th></tr></thead>
@@ -1106,10 +1300,18 @@
         </section>
 
         <!-- V2.0 TAB D: Finance Execution Queue (Finance, Admin) -->
-        <section id="tab-finance-queue" class="tab-panel" data-roles="finance,admin">
+        <section id="tab-finance-queue" class="tab-panel" data-roles="finance,md_board,admin">
           <div class="panel-card">
-            <h2>Finance Execution Queue (Approved Transactions)</h2>
-            <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:14px;">Verify exact funds received or disbursed. Cash requires Teller/Evidence confirmation; Mobile Money and Bank require a unique external provider transaction reference (<span class="font-mono-num">provider_tx_id</span>). Amount or beneficiary mismatches automatically return the request to Manager approval.</p>
+            <div class="table-toolbar">
+              <div>
+                <h2 style="margin:0;">Finance Execution Queue (Approved Transactions)</h2>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Verify exact funds received or disbursed. Cash requires Teller/Evidence confirmation; Mobile Money and Bank require a unique external provider transaction reference (<span class="font-mono-num">provider_tx_id</span>).</p>
+              </div>
+              <div class="table-toolbar-controls">
+                <input type="search" id="finQueueSearchInput" class="table-toolbar-search" placeholder="Filter approved queue..." aria-label="Filter finance execution queue" />
+                <span id="finQueueCountMeta" class="table-toolbar-meta">0 ready</span>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Request Code</th><th>Client &amp; Account</th><th>Service &amp; Type</th><th>Approved Amount</th><th>Proposed Channel &amp; Beneficiary</th><th>Status</th><th>Action</th></tr></thead>
@@ -1196,67 +1398,89 @@
         </section>
 
         <!-- V2.0 TAB E: Ledger, Official Receipts & Reversals (All Staff; Reversal Admin Only) -->
-        <section id="tab-ledger-receipts" class="tab-panel" data-roles="operations,manager,finance,admin">
-          <div class="panel-card">
-            <div class="panel-header-bar">
-              <h2>Official Payment Receipts (<span class="font-mono-num">SHM-R-...</span>)</h2>
-              <div class="search-inline-group">
-                <input type="search" id="receiptLookupInput" placeholder="Enter SHM-R-... receipt or member name" />
-                <button type="button" id="receiptLookupBtn" class="btn btn-primary btn-sm">Open Receipt</button>
+        <section id="tab-ledger-receipts" class="tab-panel" data-roles="operations,manager,finance,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Ledger and Receipts Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="led-sub-receipts">Official Receipts <span class="subtab-count" id="ledReceiptsCount">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="led-sub-entries">Immutable Ledger <span class="subtab-count" id="ledEntriesCount">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="led-sub-reversals" data-roles="md_board,admin">Controlled Reversals</button>
+          </div>
+
+          <div id="led-sub-receipts" class="subtab-panel active">
+            <div class="panel-card">
+              <div class="panel-header-bar">
+                <h2>Official Payment Receipts (<span class="font-mono-num">SHM-R-...</span>)</h2>
+                <div class="search-inline-group">
+                  <input type="search" id="receiptLookupInput" placeholder="Filter or open SHM-R-... receipt / member" />
+                  <button type="button" id="receiptLookupBtn" class="btn btn-primary btn-sm">Open Receipt</button>
+                </div>
               </div>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Receipt #</th><th>Client &amp; Account</th><th>Service &amp; Type</th><th>Amount</th><th>Channel &amp; Ref</th><th>Issued At</th><th>Action</th></tr></thead>
-                <tbody id="v2ReceiptsTableBody"></tbody>
-              </table>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Receipt #</th><th>Client &amp; Account</th><th>Service &amp; Type</th><th>Amount</th><th>Channel &amp; Ref</th><th>Issued At</th><th>Action</th></tr></thead>
+                  <tbody id="v2ReceiptsTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card">
-            <h3>Immutable Financial Ledger Entries</h3>
-            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:12px;">Posted entries are append-only and cannot be deleted. Corrections use controlled Admin Reversal counter-entries.</p>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Entry Code</th><th>Account</th><th>Type</th><th>Service</th><th>Credit</th><th>Debit</th><th>Receipt #</th><th>Posted At</th></tr></thead>
-                <tbody id="v2LedgerTableBody"></tbody>
-              </table>
+          <div id="led-sub-entries" class="subtab-panel">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <div>
+                  <h3 style="margin:0;">Immutable Financial Ledger Entries</h3>
+                  <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Posted entries are append-only and cannot be deleted. Corrections use controlled Admin Reversal counter-entries.</p>
+                </div>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="ledgerSearchInput" class="table-toolbar-search" placeholder="Filter by entry, account, or receipt..." aria-label="Filter ledger entries" />
+                  <span id="ledgerCountMeta" class="table-toolbar-meta">0 entries</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Entry Code</th><th>Account</th><th>Type</th><th>Service</th><th>Credit</th><th>Debit</th><th>Receipt #</th><th>Posted At</th></tr></thead>
+                  <tbody id="v2LedgerTableBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card" data-roles="admin">
-            <h3>Controlled Ledger Reversal (Admin Only)</h3>
-            <form id="adminReversalForm" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;">
-              <div class="form-field" style="flex:1 1 240px;margin-bottom:0;">
-                <label for="revRequestSelect">Executed Transaction Request</label>
-                <select id="revRequestSelect" required></select>
+          <div id="led-sub-reversals" class="subtab-panel" data-roles="md_board,admin">
+            <div class="panel-card">
+              <h3>Controlled Ledger Reversal (MD / Admin Only)</h3>
+              <form id="adminReversalForm" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;">
+                <div class="form-field" style="flex:1 1 240px;margin-bottom:0;">
+                  <label for="revRequestSelect">Executed Transaction Request</label>
+                  <select id="revRequestSelect" required></select>
+                </div>
+                <div class="form-field" style="flex:2 1 280px;margin-bottom:0;">
+                  <label for="revReasonInput">Reversal Justification (min 6 characters)</label>
+                  <input type="text" id="revReasonInput" required minlength="6" placeholder="State verified reason for reversing posted entry" />
+                </div>
+                <button type="submit" class="btn btn-danger" style="min-height:44px;">Post Reversal Counter-Entry</button>
+              </form>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Reversal Code</th><th>Original Req</th><th>Original Entry</th><th>Counter Entry</th><th>Reason</th><th>Reversed By</th><th>Date</th></tr></thead>
+                  <tbody id="v2ReversalsTableBody"></tbody>
+                </table>
               </div>
-              <div class="form-field" style="flex:2 1 280px;margin-bottom:0;">
-                <label for="revReasonInput">Reversal Justification (min 6 characters)</label>
-                <input type="text" id="revReasonInput" required minlength="6" placeholder="State verified reason for reversing posted entry" />
-              </div>
-              <button type="submit" class="btn btn-danger" style="min-height:44px;">Post Reversal Counter-Entry</button>
-            </form>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Reversal Code</th><th>Original Req</th><th>Original Entry</th><th>Counter Entry</th><th>Reason</th><th>Reversed By</th><th>Date</th></tr></thead>
-                <tbody id="v2ReversalsTableBody"></tbody>
-              </table>
             </div>
           </div>
         </section>
 
         <!-- V2.0 TAB F: Advisory Consultation & Partnership Pipeline (Operations, Manager, Admin) -->
-        <section id="tab-advisory" class="tab-panel" data-roles="operations,manager,admin">
+        <section id="tab-advisory" class="tab-panel" data-roles="operations,manager,md_board,admin">
           <div class="panel-card">
-            <div class="panel-header-bar">
-              <h2>Advisory &amp; Business Partnership Enquiries</h2>
-              <div class="search-inline-group">
-                <select id="enqFilterType" style="min-width:190px;">
-                  <option value="all">All Advisory &amp; Partnership</option>
+            <div class="table-toolbar">
+              <h2 style="margin:0;">Advisory &amp; Business Partnership Enquiries</h2>
+              <div class="table-toolbar-controls">
+                <input type="search" id="enqSearchInput" class="table-toolbar-search" placeholder="Search enquiry code or applicant..." aria-label="Search advisory enquiries" />
+                <select id="enqFilterType" class="table-toolbar-filter" aria-label="Filter advisory category">
+                  <option value="all">All Categories</option>
                   <option value="business_consultation">Business Consultation</option>
                   <option value="business_partnership">Business Partnership</option>
                 </select>
+                <span id="enqCountMeta" class="table-toolbar-meta">0 enquiries</span>
               </div>
             </div>
             <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
@@ -1307,212 +1531,450 @@
         </section>
 
         <!-- V2.0 TAB G: Central Communications Module (Operations, Manager, Admin) -->
-        <section id="tab-comms" class="tab-panel" data-roles="operations,manager,admin">
-          <div class="admin-finance-grid">
-            <div class="panel-card panel-form-card">
-              <h3>1-to-1 Client SMS / WhatsApp Dispatch</h3>
-              <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Respects client opt-out settings. Sensitive passwords, PINs, or tokens are automatically blocked.</p>
-              <form id="commsSingleForm">
-                <div class="form-field"><label for="csPhone">Recipient Phone</label><input type="tel" id="csPhone" required placeholder="0752000000" /></div>
-                <div class="form-field"><label for="csName">Client Name (Optional)</label><input type="text" id="csName" /></div>
+        <section id="tab-comms" class="tab-panel" data-roles="operations,manager,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Communications Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="comms-sub-direct">1-to-1 &amp; Consent</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="comms-sub-campaigns">Bulk Campaigns <span class="subtab-count" id="commsCampCount">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="comms-sub-templates" data-roles="md_board,admin">Templates</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="comms-sub-deliveries">Delivery Log <span class="subtab-count" id="commsDelCount">0</span></button>
+          </div>
+
+          <div id="comms-sub-direct" class="subtab-panel active">
+            <div class="admin-finance-grid">
+              <div class="panel-card panel-form-card">
+                <h3>1-to-1 Client SMS / WhatsApp Dispatch</h3>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Respects client opt-out settings. Sensitive passwords, PINs, or tokens are automatically blocked.</p>
+                <form id="commsSingleForm">
+                  <div class="form-field"><label for="csPhone">Recipient Phone</label><input type="tel" id="csPhone" required placeholder="0752000000" /></div>
+                  <div class="form-field"><label for="csName">Client Name (Optional)</label><input type="text" id="csName" /></div>
+                  <div class="form-grid">
+                    <div class="form-field">
+                      <label for="csCategory">Category</label>
+                      <select id="csCategory">
+                        <option value="GENERAL">General Service Notice</option>
+                        <option value="LOAN_REMINDER">Loan Repayment Reminder</option>
+                        <option value="CYCLE_UPDATE">Savings Cycle Update</option>
+                        <option value="PROMOTIONAL">Promotional / Announcement</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="csChannel">Channel</label>
+                      <select id="csChannel">
+                        <option value="SMS">SMS</option>
+                        <option value="WHATSAPP">WhatsApp</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-field"><label for="csBody">Message Body</label><textarea id="csBody" rows="3" required placeholder="Clear message without passwords or private secrets..."></textarea></div>
+                  <button type="submit" class="btn btn-primary btn-full">Dispatch Client Message</button>
+                </form>
+              </div>
+
+              <div class="panel-card panel-form-card">
+                <h3>Update Client Consent / Opt-Out</h3>
+                <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Set SMS, WhatsApp, Promotional opt-ins, or global opt-out for a member phone.</p>
+                <form id="commsConsentForm">
+                  <div class="form-field"><label for="ccPhone">Client Phone</label><input type="tel" id="ccPhone" required placeholder="0752000000" /></div>
+                  <div class="form-field"><label for="ccName">Client Name</label><input type="text" id="ccName" /></div>
+                  <div class="form-field">
+                    <label for="ccChannel">Preferred Channel</label>
+                    <select id="ccChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select>
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;font-size:0.88rem;">
+                    <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccSmsOpt" checked /> Allow SMS Notifications</label>
+                    <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccWaOpt" /> Allow WhatsApp Notifications</label>
+                    <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccPromoOpt" /> Allow Promotional Campaigns</label>
+                    <label style="display:inline-flex;align-items:center;gap:8px;color:var(--danger-text);font-weight:600;"><input type="checkbox" id="ccOptOut" /> Global Opt-Out (Stop Non-Essential Alerts)</label>
+                  </div>
+                  <button type="submit" class="btn btn-outline btn-full">Save Communication Consent</button>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <div id="comms-sub-campaigns" class="subtab-panel">
+            <div class="panel-card">
+              <h3>Bulk Campaign Builder &amp; Manager Approval</h3>
+              <form id="commsCampaignForm">
+                <div class="form-grid">
+                  <div class="form-field"><label for="campTitle">Campaign Title</label><input type="text" id="campTitle" required placeholder="e.g., Monthly Dividend & Cycle Reminder" /></div>
+                  <div class="form-field">
+                    <label for="campCategory">Category</label>
+                    <select id="campCategory">
+                      <option value="OPERATIONAL">Operational Notice</option>
+                      <option value="LOAN_REMINDER">Loan Reminders</option>
+                      <option value="PROMOTIONAL">Promotional (Requires Promo Opt-In)</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="campChannel">Delivery Channel</label>
+                    <select id="campChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select>
+                  </div>
+                  <div class="form-field"><label for="campFilterProduct">Filter by Product (Optional)</label><input type="text" id="campFilterProduct" placeholder="Leave blank for all members" /></div>
+                </div>
+                <div class="form-field"><label for="campBody">Campaign Message</label><textarea id="campBody" rows="3" required placeholder="Supports {name} placeholder. Sensitive tokens/passwords are blocked."></textarea></div>
+                <div id="campPreviewBox" class="dup-alert-panel" style="display:none;"></div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                  <button type="button" id="campPreviewBtn" class="btn btn-outline">Preview Audience Count</button>
+                  <button type="submit" id="campCreateBtn" class="btn btn-primary">Create Draft Campaign</button>
+                </div>
+              </form>
+
+              <div class="table-wrap" style="margin-top:18px;">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Title</th><th>Channel &amp; Category</th><th>Recipients</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="commsCampaignsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="comms-sub-templates" class="subtab-panel" data-roles="md_board,admin">
+            <div class="panel-card">
+              <h3>Versioned Message Templates</h3>
+              <form id="commsTemplateForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end;margin-bottom:16px;">
+                <div class="form-field" style="margin-bottom:0;"><label for="tplCode">Template Code</label><input type="text" id="tplCode" required placeholder="e.g., RECEIPT_SMS_V2" /></div>
+                <div class="form-field" style="margin-bottom:0;"><label for="tplTitle">Title</label><input type="text" id="tplTitle" required /></div>
+                <div class="form-field" style="margin-bottom:0;"><label for="tplChannel">Channel</label><select id="tplChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select></div>
+                <div class="form-field" style="margin-bottom:0;"><label for="tplCategory">Category</label><input type="text" id="tplCategory" value="TRANSACTIONAL" required /></div>
+                <div class="form-field" style="grid-column:1/-1;margin-bottom:0;"><label for="tplBody">Body</label><textarea id="tplBody" rows="2" required></textarea></div>
+                <div><button type="submit" class="btn btn-primary btn-sm">Save Template Version</button></div>
+              </form>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Version</th><th>Channel</th><th>Title</th><th>Body Preview</th></tr></thead>
+                  <tbody id="commsTemplatesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="comms-sub-deliveries" class="subtab-panel">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <h3 style="margin:0;">SMS &amp; WhatsApp Delivery Audit Log</h3>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="commsDelSearchInput" class="table-toolbar-search" placeholder="Search recipient or message..." aria-label="Search deliveries" />
+                  <select id="commsDelChannelFilter" class="table-toolbar-filter" aria-label="Filter deliveries by channel">
+                    <option value="all">All Channels</option>
+                    <option value="SMS">SMS</option>
+                    <option value="WHATSAPP">WhatsApp</option>
+                  </select>
+                  <span id="commsDelCountMeta" class="table-toolbar-meta">0 deliveries</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>ID</th><th>Channel</th><th>Recipient</th><th>Category</th><th>Message</th><th>Status</th><th>Timestamp</th></tr></thead>
+                  <tbody id="commsDeliveriesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- V2.0 TAB I: Inter-Department Board Room Hub (All 5 Staff Departments) -->
+        <section id="tab-board-room" class="tab-panel" data-roles="operations,manager,finance,tech_market,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Board Room Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="br-sub-feed">Department Discussions <span class="subtab-count" id="brOpenCountBadge">0</span></button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="br-sub-compose">Post New Memo / Escalation</button>
+          </div>
+
+          <div id="br-sub-feed" class="subtab-panel active">
+            <div class="panel-card">
+              <div class="table-toolbar">
+                <div>
+                  <h2 style="margin:0;">Inter-Department Board Room</h2>
+                  <p style="font-size:0.84rem;color:var(--text-muted);margin:4px 0 0;">Coordinated operational memos, escalations, and approvals across Operations, Manager, Finance, Tech &amp; Marketing, and MD / Board.</p>
+                </div>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="brSearchInput" class="table-toolbar-search" placeholder="Search subject, ref code, or staff..." aria-label="Search board room discussions" />
+                  <select id="brFilterDept" class="table-toolbar-filter" aria-label="Filter by department">
+                    <option value="all">All Departments</option>
+                    <option value="operations">Operations</option>
+                    <option value="manager">Manager</option>
+                    <option value="finance">Finance</option>
+                    <option value="tech_market">Tech &amp; Marketing</option>
+                    <option value="md_board">MD / Board</option>
+                  </select>
+                  <select id="brFilterStatus" class="table-toolbar-filter" aria-label="Filter by thread status">
+                    <option value="all">All Statuses</option>
+                    <option value="OPEN">Open</option>
+                    <option value="IN_REVIEW">In Review</option>
+                    <option value="RESOLVED">Resolved</option>
+                  </select>
+                  <button type="button" id="brRefreshBtn" class="btn btn-outline btn-sm">Refresh</button>
+                </div>
+              </div>
+              <div id="boardRoomThreadsList" class="board-room-list"></div>
+            </div>
+          </div>
+
+          <div id="br-sub-compose" class="subtab-panel">
+            <div class="panel-card">
+              <h2>Post New Board Room Memo or Escalation</h2>
+              <form id="boardRoomForm">
                 <div class="form-grid">
                   <div class="form-field">
-                    <label for="csCategory">Category</label>
-                    <select id="csCategory">
-                      <option value="GENERAL">General Service Notice</option>
-                      <option value="LOAN_REMINDER">Loan Repayment Reminder</option>
-                      <option value="CYCLE_UPDATE">Savings Cycle Update</option>
-                      <option value="PROMOTIONAL">Promotional / Announcement</option>
+                    <label for="brTargetDept">Target Department</label>
+                    <select id="brTargetDept" required>
+                      <option value="all">All Departments (Broadcast)</option>
+                      <option value="operations">Operations &amp; Teller</option>
+                      <option value="manager">Manager Approvals</option>
+                      <option value="finance">Finance Execution</option>
+                      <option value="tech_market">Tech &amp; Marketing</option>
+                      <option value="md_board">Managing Director / Board</option>
                     </select>
                   </div>
                   <div class="form-field">
-                    <label for="csChannel">Channel</label>
-                    <select id="csChannel">
-                      <option value="SMS">SMS</option>
-                      <option value="WHATSAPP">WhatsApp</option>
+                    <label for="brPriority">Priority Level</label>
+                    <select id="brPriority" required>
+                      <option value="normal">Normal Coordination</option>
+                      <option value="urgent">Urgent Action Needed</option>
+                      <option value="escalation">Compliance / Board Escalation</option>
                     </select>
                   </div>
+                  <div class="form-field"><label for="brSubject">Subject</label><input type="text" id="brSubject" required placeholder="Clear title of issue, request, or campaign memo" /></div>
+                  <div class="form-field"><label for="brReference">Reference Code (Optional: REQ-..., ACC-..., SHM-R-...)</label><input type="text" id="brReference" placeholder="Optional tracking code" /></div>
                 </div>
-                <div class="form-field"><label for="csBody">Message Body</label><textarea id="csBody" rows="3" required placeholder="Clear message without passwords or private secrets..."></textarea></div>
-                <button type="submit" class="btn btn-primary btn-full">Dispatch Client Message</button>
-              </form>
-            </div>
-
-            <div class="panel-card panel-form-card">
-              <h3>Update Client Consent / Opt-Out</h3>
-              <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Set SMS, WhatsApp, Promotional opt-ins, or global opt-out for a member phone.</p>
-              <form id="commsConsentForm">
-                <div class="form-field"><label for="ccPhone">Client Phone</label><input type="tel" id="ccPhone" required placeholder="0752000000" /></div>
-                <div class="form-field"><label for="ccName">Client Name</label><input type="text" id="ccName" /></div>
-                <div class="form-field">
-                  <label for="ccChannel">Preferred Channel</label>
-                  <select id="ccChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;font-size:0.88rem;">
-                  <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccSmsOpt" checked /> Allow SMS Notifications</label>
-                  <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccWaOpt" /> Allow WhatsApp Notifications</label>
-                  <label style="display:inline-flex;align-items:center;gap:8px;"><input type="checkbox" id="ccPromoOpt" /> Allow Promotional Campaigns</label>
-                  <label style="display:inline-flex;align-items:center;gap:8px;color:var(--danger-text);font-weight:600;"><input type="checkbox" id="ccOptOut" /> Global Opt-Out (Stop Non-Essential Alerts)</label>
-                </div>
-                <button type="submit" class="btn btn-outline btn-full">Save Communication Consent</button>
+                <div class="form-field"><label for="brMessage">Message / Operational Action Required</label><textarea id="brMessage" rows="4" required placeholder="State context cleanly for the target department..."></textarea></div>
+                <button type="submit" class="btn btn-primary">Post to Board Room</button>
               </form>
             </div>
           </div>
+        </section>
 
-          <div class="panel-card" style="margin-top:20px;">
-            <h3>Bulk Campaign Builder &amp; Manager Approval</h3>
-            <form id="commsCampaignForm">
-              <div class="form-grid">
-                <div class="form-field"><label for="campTitle">Campaign Title</label><input type="text" id="campTitle" required placeholder="e.g., Monthly Dividend & Cycle Reminder" /></div>
-                <div class="form-field">
-                  <label for="campCategory">Category</label>
-                  <select id="campCategory">
-                    <option value="OPERATIONAL">Operational Notice</option>
-                    <option value="LOAN_REMINDER">Loan Reminders</option>
-                    <option value="PROMOTIONAL">Promotional (Requires Promo Opt-In)</option>
-                  </select>
-                </div>
-                <div class="form-field">
-                  <label for="campChannel">Delivery Channel</label>
-                  <select id="campChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select>
-                </div>
-                <div class="form-field"><label for="campFilterProduct">Filter by Product (Optional)</label><input type="text" id="campFilterProduct" placeholder="Leave blank for all members" /></div>
+        <!-- V2.0 TAB J: Real-Time Staff WhatsApp-Style Group Chat -->
+        <section id="tab-staff-chat" class="tab-panel" data-roles="operations,manager,finance,tech_market,md_board,admin">
+          <div class="wa-chat-shell">
+            <aside class="wa-chat-sidebar" aria-label="Staff Chat Channels and Team Presence">
+              <div class="wa-sidebar-head">
+                <h3>Team Channels</h3>
+                <input type="search" id="staffChatChannelSearch" class="table-toolbar-search" placeholder="Filter channels..." style="min-height:36px;width:100%;font-size:0.82rem;" aria-label="Filter team channels" />
               </div>
-              <div class="form-field"><label for="campBody">Campaign Message</label><textarea id="campBody" rows="3" required placeholder="Supports {name} placeholder. Sensitive tokens/passwords are blocked."></textarea></div>
-              <div id="campPreviewBox" class="dup-alert-panel" style="display:none;"></div>
-              <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                <button type="button" id="campPreviewBtn" class="btn btn-outline">Preview Audience Count</button>
-                <button type="submit" id="campCreateBtn" class="btn btn-primary">Create Draft Campaign</button>
+              <div id="staffChatChannelsList" class="wa-channel-list">
+                <button type="button" class="wa-channel-btn active" data-channel="general">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#general</span></div>
+                    <div class="wa-thread-preview">All SHIMOGY Departments</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="general">0</span>
+                </button>
+                <button type="button" class="wa-channel-btn" data-channel="operations">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#operations</span></div>
+                    <div class="wa-thread-preview">Teller Intake &amp; Desk</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="operations">0</span>
+                </button>
+                <button type="button" class="wa-channel-btn" data-channel="manager">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#manager</span></div>
+                    <div class="wa-thread-preview">Approvals &amp; Review</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="manager">0</span>
+                </button>
+                <button type="button" class="wa-channel-btn" data-channel="finance">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#finance</span></div>
+                    <div class="wa-thread-preview">Disbursements &amp; Ledger</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="finance">0</span>
+                </button>
+                <button type="button" class="wa-channel-btn" data-channel="tech_market">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#tech_market</span></div>
+                    <div class="wa-thread-preview">CMS, Alerts &amp; Campaigns</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="tech_market">0</span>
+                </button>
+                <button type="button" class="wa-channel-btn" data-channel="leadership" data-roles="md_board,admin">
+                  <div class="wa-thread-meta">
+                    <div class="wa-thread-title"><span>#leadership</span></div>
+                    <div class="wa-thread-preview">MD &amp; Board Only</div>
+                  </div>
+                  <span class="wa-unread-count is-zero" data-ch-unread="leadership">0</span>
+                </button>
               </div>
-            </form>
+              <div class="wa-presence-box">
+                <div class="wa-presence-title">Active Staff (<span id="staffOnlineCount">0</span>)</div>
+                <div id="staffOnlineList" class="wa-presence-list"></div>
+              </div>
+            </aside>
 
-            <div class="table-wrap" style="margin-top:18px;">
-              <table class="data-table">
-                <thead><tr><th>Code</th><th>Title</th><th>Channel &amp; Category</th><th>Recipients</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="commsCampaignsBody"></tbody>
-              </table>
+            <div class="wa-chat-main">
+              <div class="wa-chat-header">
+                <div>
+                  <h3 id="staffChatActiveTitle">#general</h3>
+                  <div id="staffChatActiveDesc" class="wa-chat-header-sub">Cross-department live coordination across SHIMOGY staff</div>
+                </div>
+                <button type="button" id="staffChatRefreshBtn" class="btn btn-outline btn-sm">Refresh</button>
+              </div>
+              <div id="staffChatMessages" class="wa-chat-messages" role="log" aria-live="polite"></div>
+              <div id="staffChatTypingIndicator" class="wa-chat-typing"></div>
+              <div id="staffChatReplyBar" class="wa-reply-bar">
+                <span id="staffChatReplyPreview" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+                <button type="button" id="staffChatCancelReplyBtn" class="btn btn-outline btn-sm" style="padding:3px 8px;min-height:26px;font-size:0.74rem;">Cancel</button>
+              </div>
+              <form id="staffChatForm" class="wa-chat-composer">
+                <div class="wa-composer-extras">
+                  <input type="text" id="staffChatRefInput" maxlength="80" placeholder="Optional Ref (e.g. REQ-102, SHM-R-...)" aria-label="Optional reference code" />
+                  <label for="staffChatImageInput" class="btn btn-outline btn-sm" style="cursor:pointer;margin:0;">Attach Image</label>
+                  <input type="file" id="staffChatImageInput" accept="image/*" style="display:none;" />
+                  <span id="staffChatAttachmentBadge" style="display:none;align-items:center;gap:6px;font-size:0.78rem;color:var(--success-text);font-weight:600;">
+                    <span id="staffChatAttachmentName">Image attached</span>
+                    <button type="button" id="staffChatClearAttachBtn" class="btn btn-outline btn-sm" style="padding:2px 6px;min-height:24px;font-size:0.72rem;">Remove</button>
+                  </span>
+                </div>
+                <div class="wa-composer-main">
+                  <input type="text" id="staffChatInput" maxlength="2000" placeholder="Message #general..." autocomplete="off" />
+                  <button type="submit" id="staffChatSendBtn" class="btn btn-primary">Send</button>
+                </div>
+              </form>
             </div>
           </div>
+        </section>
 
-          <div class="panel-card" data-roles="admin">
-            <h3>Versioned Message Templates</h3>
-            <form id="commsTemplateForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end;margin-bottom:16px;">
-              <div class="form-field" style="margin-bottom:0;"><label for="tplCode">Template Code</label><input type="text" id="tplCode" required placeholder="e.g., RECEIPT_SMS_V2" /></div>
-              <div class="form-field" style="margin-bottom:0;"><label for="tplTitle">Title</label><input type="text" id="tplTitle" required /></div>
-              <div class="form-field" style="margin-bottom:0;"><label for="tplChannel">Channel</label><select id="tplChannel"><option value="SMS">SMS</option><option value="WHATSAPP">WhatsApp</option></select></div>
-              <div class="form-field" style="margin-bottom:0;"><label for="tplCategory">Category</label><input type="text" id="tplCategory" value="TRANSACTIONAL" required /></div>
-              <div class="form-field" style="grid-column:1/-1;margin-bottom:0;"><label for="tplBody">Body</label><textarea id="tplBody" rows="2" required></textarea></div>
-              <div><button type="submit" class="btn btn-primary btn-sm">Save Template Version</button></div>
-            </form>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Code</th><th>Version</th><th>Channel</th><th>Title</th><th>Body Preview</th></tr></thead>
-                <tbody id="commsTemplatesBody"></tbody>
-              </table>
-            </div>
-          </div>
+        <!-- V2.0 TAB K: MD/Admin Only Live Client Support Chat Inbox -->
+        <section id="tab-client-chat" class="tab-panel" data-roles="md_board,admin">
+          <div class="wa-chat-shell">
+            <aside class="wa-chat-sidebar" aria-label="Client Support Conversations">
+              <div class="wa-sidebar-head">
+                <h3>Client Support Inbox</h3>
+                <input type="search" id="clientChatSearchInput" class="table-toolbar-search" placeholder="Search client name or phone..." style="min-height:36px;width:100%;font-size:0.82rem;" aria-label="Search client conversations" />
+              </div>
+              <div id="clientChatThreadsList" class="wa-thread-list"></div>
+            </aside>
 
-          <div class="panel-card">
-            <h3>SMS &amp; WhatsApp Delivery Audit Log</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>ID</th><th>Channel</th><th>Recipient</th><th>Category</th><th>Message</th><th>Status</th><th>Timestamp</th></tr></thead>
-                <tbody id="commsDeliveriesBody"></tbody>
-              </table>
+            <div class="wa-chat-main">
+              <div class="wa-chat-header">
+                <div>
+                  <h3 id="adminClientChatTitle">Select a Client Conversation</h3>
+                  <div id="adminClientChatMeta" class="wa-chat-header-sub">Private real-time support channel (MD / Admin Only)</div>
+                </div>
+                <button type="button" id="adminClientChatRefreshBtn" class="btn btn-outline btn-sm">Refresh Inbox</button>
+              </div>
+              <div id="adminClientChatMessages" class="wa-chat-messages" role="log" aria-live="polite"></div>
+              <div id="adminClientChatTyping" class="wa-chat-typing"></div>
+              <form id="adminClientChatForm" class="wa-chat-composer">
+                <div class="wa-composer-main">
+                  <input type="text" id="adminClientChatInput" maxlength="2000" placeholder="Select a client from the left to reply..." autocomplete="off" disabled />
+                  <button type="submit" id="adminClientChatSendBtn" class="btn btn-primary" disabled>Send Reply</button>
+                </div>
+              </form>
             </div>
           </div>
         </section>
 
         <!-- V2.0 TAB H: Governance, Reports, Catalogue, Routing & Staff -->
-        <section id="tab-staff-governance" class="tab-panel" data-roles="operations,manager,finance,admin">
-          <div class="panel-card" data-roles="manager,finance,admin">
-            <h2>Reports &amp; Reconciliation Exports</h2>
-            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">Download authenticated CSV or JSON operational datasets for accounting, audit, and reconciliation.</p>
-            <div class="form-grid" style="margin-bottom:14px;">
-              <div class="form-field" style="margin-bottom:0;">
-                <label for="expTypeSelect">Dataset Type</label>
-                <select id="expTypeSelect">
-                  <option value="ledger">Immutable Financial Ledger</option>
-                  <option value="receipts">Official Payment Receipts (SHM-R-...)</option>
-                  <option value="executions">Finance Executions &amp; Channel Refs</option>
-                  <option value="transactions">Transaction Requests Lifecycle</option>
-                  <option value="enquiries">Advisory &amp; Partnership Enquiries</option>
-                  <option value="deliveries">SMS &amp; WhatsApp Delivery Logs</option>
-                  <option value="audit" data-roles="manager,admin">System Audit Events Log</option>
-                </select>
-              </div>
-              <div class="form-field" style="margin-bottom:0;">
-                <label for="expFormatSelect">Export Format</label>
-                <select id="expFormatSelect">
-                  <option value="csv">CSV Spreadsheet (.csv)</option>
-                  <option value="json">Structured JSON (.json)</option>
-                </select>
-              </div>
-            </div>
-            <button type="button" id="downloadReportExportBtn" class="btn btn-primary btn-sm">Download Authenticated Report</button>
+        <section id="tab-staff-governance" class="tab-panel" data-roles="manager,finance,md_board,admin">
+          <div class="workspace-subtabs" role="tablist" aria-label="Governance Workspaces">
+            <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="gov-sub-exports">Exports &amp; Audit Trail</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="gov-sub-users" data-roles="md_board,admin">Staff Users &amp; Backups</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="gov-sub-rules" data-roles="md_board,admin">Services &amp; Routing</button>
           </div>
 
-          <div class="panel-card" data-roles="admin">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-              <div>
-                <h2 style="margin-bottom:2px;">Staff Users &amp; Role Governance</h2>
-                <p id="govBackupStatusText" style="font-size:0.84rem;color:var(--text-muted);margin:0;">Backup Status: Checking...</p>
-              </div>
-              <button type="button" id="verifyBackupBtn" class="btn btn-outline btn-sm">Verify System Backup Now</button>
-            </div>
-            <form id="staffUserCreateForm" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-light);">
-              <div class="form-grid">
-                <div class="form-field"><label for="suName">Staff Full Name</label><input type="text" id="suName" required placeholder="e.g., Sarah Namukasa" /></div>
-                <div class="form-field"><label for="suEmail">Staff Email</label><input type="email" id="suEmail" required placeholder="officer@shimogy.com" /></div>
-                <div class="form-field">
-                  <label for="suRole">Operational Role</label>
-                  <select id="suRole" required>
-                    <option value="operations">Operations / Teller</option>
-                    <option value="manager">Manager / Approver</option>
-                    <option value="finance">Finance Executor</option>
-                    <option value="admin">System Admin</option>
+          <div id="gov-sub-exports" class="subtab-panel active">
+            <div class="panel-card" data-roles="manager,finance,md_board,admin">
+              <h2>Reports &amp; Reconciliation Exports</h2>
+              <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">Download authenticated CSV or JSON operational datasets for accounting, audit, and reconciliation.</p>
+              <div class="form-grid" style="margin-bottom:14px;">
+                <div class="form-field" style="margin-bottom:0;">
+                  <label for="expTypeSelect">Dataset Type</label>
+                  <select id="expTypeSelect">
+                    <option value="ledger">Immutable Financial Ledger</option>
+                    <option value="receipts">Official Payment Receipts (SHM-R-...)</option>
+                    <option value="executions">Finance Executions &amp; Channel Refs</option>
+                    <option value="transactions">Transaction Requests Lifecycle</option>
+                    <option value="enquiries">Advisory &amp; Partnership Enquiries</option>
+                    <option value="deliveries">SMS &amp; WhatsApp Delivery Logs</option>
+                    <option value="audit" data-roles="manager,md_board,admin">System Audit Events Log</option>
                   </select>
                 </div>
-                <div class="form-field"><label for="suPassword">Initial Password (min 8 chars)</label><input type="text" id="suPassword" required minlength="8" placeholder="Temporary strong password" /></div>
-                <div class="form-field"><label for="suApprovalLimit">Approval Limit (UGX, 0 = unlimited)</label><input type="number" id="suApprovalLimit" value="0" min="0" /></div>
+                <div class="form-field" style="margin-bottom:0;">
+                  <label for="expFormatSelect">Export Format</label>
+                  <select id="expFormatSelect">
+                    <option value="csv">CSV Spreadsheet (.csv)</option>
+                    <option value="json">Structured JSON (.json)</option>
+                  </select>
+                </div>
               </div>
-              <button type="submit" class="btn btn-primary btn-sm">Create Staff User</button>
-            </form>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Code</th><th>Name</th><th>Email</th><th>Role</th><th>Limit (UGX)</th><th>Status</th><th>Action</th></tr></thead>
-                <tbody id="govStaffUsersBody"></tbody>
-              </table>
+              <button type="button" id="downloadReportExportBtn" class="btn btn-primary btn-sm">Download Authenticated Report</button>
+            </div>
+
+            <div class="panel-card" data-roles="manager,md_board,admin">
+              <div class="table-toolbar">
+                <h3 style="margin:0;">Operational &amp; Security Audit Trail</h3>
+                <div class="table-toolbar-controls">
+                  <input type="search" id="govAuditSearchInput" class="table-toolbar-search" placeholder="Search actor, action, or entity..." aria-label="Search audit events" />
+                  <span id="govAuditCountMeta" class="table-toolbar-meta">0 events</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Timestamp</th><th>Actor</th><th>Role</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
+                  <tbody id="govAuditEventsBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card" data-roles="admin">
-            <h3>6 Core Services Catalogue</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Code</th><th>Service Name</th><th>Reporting Category</th><th>Balance Trigger</th><th>Status</th><th>Action</th></tr></thead>
-                <tbody id="govServicesBody"></tbody>
-              </table>
+          <div id="gov-sub-users" class="subtab-panel" data-roles="md_board,admin">
+            <div class="panel-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+                <div>
+                  <h2 style="margin-bottom:2px;">Staff Users &amp; Role Governance</h2>
+                  <p id="govBackupStatusText" style="font-size:0.84rem;color:var(--text-muted);margin:0;">Backup Status: Checking...</p>
+                </div>
+                <button type="button" id="verifyBackupBtn" class="btn btn-outline btn-sm">Verify System Backup Now</button>
+              </div>
+              <form id="staffUserCreateForm" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-light);">
+                <div class="form-grid">
+                  <div class="form-field"><label for="suName">Staff Full Name</label><input type="text" id="suName" required placeholder="e.g., Sarah Namukasa" /></div>
+                  <div class="form-field"><label for="suEmail">Staff Email</label><input type="email" id="suEmail" required placeholder="officer@shimogy.com" /></div>
+                  <div class="form-field">
+                    <label for="suRole">Operational Department / Role</label>
+                    <select id="suRole" required>
+                      <option value="operations">Operations / Teller</option>
+                      <option value="manager">Manager / Approver</option>
+                      <option value="finance">Finance Executor</option>
+                      <option value="tech_market">Tech &amp; Marketing</option>
+                      <option value="md_board">Managing Director / Board</option>
+                    </select>
+                  </div>
+                  <div class="form-field"><label for="suPassword">Initial Password (min 8 chars)</label><input type="text" id="suPassword" required minlength="8" placeholder="Temporary strong password" /></div>
+                  <div class="form-field"><label for="suApprovalLimit">Approval Limit (UGX, 0 = unlimited)</label><input type="number" id="suApprovalLimit" value="0" min="0" /></div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Create Staff User</button>
+              </form>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Name</th><th>Email</th><th>Role</th><th>Limit (UGX)</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="govStaffUsersBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel-card" data-roles="admin">
-            <h3>Transaction Routing Rules</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Transaction Type</th><th>Manager Approval</th><th>Finance Execution</th><th>Teller Intake Ref</th><th>Action</th></tr></thead>
-                <tbody id="govRoutingBody"></tbody>
-              </table>
+          <div id="gov-sub-rules" class="subtab-panel" data-roles="md_board,admin">
+            <div class="panel-card">
+              <h3>6 Core Services Catalogue</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Service Name</th><th>Reporting Category</th><th>Balance Trigger</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="govServicesBody"></tbody>
+                </table>
+              </div>
             </div>
-          </div>
 
-          <div class="panel-card">
-            <h3>Operational &amp; Security Audit Trail</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Timestamp</th><th>Actor</th><th>Role</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
-                <tbody id="govAuditEventsBody"></tbody>
-              </table>
+            <div class="panel-card">
+              <h3>Transaction Routing Rules</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Transaction Type</th><th>Manager Approval</th><th>Finance Execution</th><th>Teller Intake Ref</th><th>Action</th></tr></thead>
+                  <tbody id="govRoutingBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
