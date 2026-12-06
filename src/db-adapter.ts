@@ -865,6 +865,11 @@ CREATE TABLE IF NOT EXISTS staff_group_messages (
   reference_code TEXT NOT NULL DEFAULT '',
   attachment_url TEXT NOT NULL DEFAULT '',
   client_msg_id TEXT NOT NULL DEFAULT '',
+  is_edited INTEGER NOT NULL DEFAULT 0,
+  edited_at TEXT NOT NULL DEFAULT '',
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by_name TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -882,6 +887,11 @@ CREATE TABLE IF NOT EXISTS client_support_messages (
   is_read_by_admin INTEGER NOT NULL DEFAULT 0,
   is_read_by_member INTEGER NOT NULL DEFAULT 0,
   client_msg_id TEXT NOT NULL DEFAULT '',
+  is_edited INTEGER NOT NULL DEFAULT 0,
+  edited_at TEXT NOT NULL DEFAULT '',
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by_name TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -967,11 +977,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
   SELECT
-    COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
-    OR EXISTS (
-      SELECT 1
-      FROM public.admin_users au
-      WHERE LOWER(au.email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+    (
+      NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM public.admin_users au
+        WHERE LOWER(TRIM(COALESCE(au.email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
+          AND COALESCE(au.is_active, 1) = 1
+      )
+    )
+    OR (
+      COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+      AND NOT EXISTS (SELECT 1 FROM public.admin_users)
     );
 $$;
 
@@ -984,7 +1001,8 @@ SET search_path = public
 AS $$
   SELECT id
   FROM public.members
-  WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+  WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+    AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
   ORDER BY id ASC
   LIMIT 1;
 $$;
@@ -998,7 +1016,8 @@ SET search_path = public
 AS $$
   SELECT phone
   FROM public.members
-  WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+  WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+    AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
   ORDER BY id ASC
   LIMIT 1;
 $$;
@@ -1013,7 +1032,8 @@ AS $$
   WITH me AS (
     SELECT id, phone
     FROM public.members
-    WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+    WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+      AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
     ORDER BY id ASC
     LIMIT 1
   ),
@@ -1079,10 +1099,14 @@ DROP POLICY IF EXISTS "Admin read admin_users" ON admin_users;
 CREATE POLICY "Admin read admin_users" ON admin_users FOR SELECT TO authenticated USING (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin update own admin_users" ON admin_users;
-CREATE POLICY "Admin update own admin_users" ON admin_users FOR UPDATE TO authenticated USING (LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))) WITH CHECK (LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', '')));
+DROP POLICY IF EXISTS "Admin update admin_users" ON admin_users;
+CREATE POLICY "Admin update admin_users" ON admin_users FOR UPDATE TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin insert admin_users" ON admin_users;
 CREATE POLICY "Admin insert admin_users" ON admin_users FOR INSERT TO authenticated WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin delete admin_users" ON admin_users;
+CREATE POLICY "Admin delete admin_users" ON admin_users FOR DELETE TO authenticated USING (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin full hero_slides" ON hero_slides;
 CREATE POLICY "Admin full hero_slides" ON hero_slides FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
@@ -1250,9 +1274,10 @@ CREATE POLICY "Client insert own client_support_messages" ON client_support_mess
   WITH CHECK (member_id = public.shimogy_member_id() AND sender_type = 'member');
 
 DROP POLICY IF EXISTS "Client mark own client_support_messages read" ON client_support_messages;
-CREATE POLICY "Client mark own client_support_messages read" ON client_support_messages FOR UPDATE TO authenticated
+DROP POLICY IF EXISTS "Client update own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client update own client_support_messages" ON client_support_messages FOR UPDATE TO authenticated
   USING (member_id = public.shimogy_member_id())
-  WITH CHECK (member_id = public.shimogy_member_id() AND is_read_by_member = 1);
+  WITH CHECK (member_id = public.shimogy_member_id());
 
 -- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
 CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()
@@ -1320,6 +1345,45 @@ CREATE TRIGGER trg_shimogy_guard_notification_update
   BEFORE UPDATE ON public.client_notifications
   FOR EACH ROW
   EXECUTE FUNCTION public.shimogy_guard_notification_update();
+
+CREATE OR REPLACE FUNCTION public.shimogy_guard_support_message_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') AND NOT public.is_shimogy_admin() THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.message_code IS DISTINCT FROM OLD.message_code
+      OR NEW.member_id IS DISTINCT FROM OLD.member_id
+      OR NEW.member_name IS DISTINCT FROM OLD.member_name
+      OR NEW.member_phone IS DISTINCT FROM OLD.member_phone
+      OR NEW.sender_type IS DISTINCT FROM OLD.sender_type
+      OR NEW.sender_id IS DISTINCT FROM OLD.sender_id
+      OR NEW.sender_name IS DISTINCT FROM OLD.sender_name
+      OR NEW.client_msg_id IS DISTINCT FROM OLD.client_msg_id
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Immutable chat metadata cannot be modified by client session.';
+    END IF;
+    IF LOWER(COALESCE(OLD.sender_type, '')) = 'admin' THEN
+      IF NEW.message IS DISTINCT FROM OLD.message
+        OR NEW.is_edited IS DISTINCT FROM OLD.is_edited
+        OR NEW.is_deleted IS DISTINCT FROM OLD.is_deleted
+        OR COALESCE(NEW.is_read_by_member, 0) <> 1 THEN
+        RAISE EXCEPTION 'Clients may only mark incoming admin messages as read.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_shimogy_guard_support_message_update ON public.client_support_messages;
+CREATE TRIGGER trg_shimogy_guard_support_message_update
+  BEFORE UPDATE ON public.client_support_messages
+  FOR EACH ROW
+  EXECUTE FUNCTION public.shimogy_guard_support_message_update();
 
 -- Cross-Device Client Portal RPCs (Phone/Email + Admin-Assigned Password via auth_sessions)
 CREATE OR REPLACE FUNCTION public.shimogy_verify_pg_pass(p_password text, p_pg_hash text, p_legacy_hash text)
@@ -1677,18 +1741,273 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.member_portal_get_support_chat(p_token text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_member_id bigint;
+  v_msgs jsonb := '[]'::jsonb;
+  v_unread integer := 0;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id ASC), '[]'::jsonb)
+  INTO v_msgs
+  FROM (
+    SELECT *
+    FROM public.client_support_messages
+    WHERE member_id = v_member_id
+    ORDER BY id ASC
+    LIMIT 200
+  ) t;
+
+  SELECT COUNT(*)::integer INTO v_unread
+  FROM public.client_support_messages
+  WHERE member_id = v_member_id AND sender_type = 'admin' AND COALESCE(is_read_by_member, 0) = 0;
+
+  RETURN jsonb_build_object('ok', true, 'messages', v_msgs, 'unreadCount', COALESCE(v_unread, 0));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_send_support_chat(p_token text DEFAULT '', p_message text DEFAULT '', p_client_msg_id text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem public.members%ROWTYPE;
+  v_msg text := LEFT(TRIM(COALESCE(p_message, '')), 2000);
+  v_cid text := LEFT(TRIM(COALESCE(p_client_msg_id, '')), 80);
+  v_existing public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+  v_code text;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+  IF v_msg = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Message cannot be empty.');
+  END IF;
+
+  SELECT * INTO v_mem FROM public.members WHERE id = v_member_id LIMIT 1;
+  IF v_mem.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Client account not found.');
+  END IF;
+
+  IF v_cid <> '' THEN
+    SELECT * INTO v_existing
+    FROM public.client_support_messages
+    WHERE member_id = v_mem.id AND sender_type = 'member' AND client_msg_id = v_cid
+    LIMIT 1;
+    IF v_existing.id IS NOT NULL THEN
+      RETURN jsonb_build_object('ok', true, 'duplicate', true, 'message', to_jsonb(v_existing));
+    END IF;
+  END IF;
+
+  v_code := 'CSM-' || UPPER(encode(gen_random_bytes(5), 'hex'));
+  INSERT INTO public.client_support_messages (
+    message_code, member_id, member_name, member_phone, sender_type, sender_id, sender_name,
+    message, attachment_url, is_read_by_admin, is_read_by_member, client_msg_id,
+    is_edited, edited_at, is_deleted, deleted_at, deleted_by_name, created_at
+  ) VALUES (
+    v_code, v_mem.id, COALESCE(v_mem.name, 'Client'), COALESCE(v_mem.phone, ''), 'member', v_mem.id, COALESCE(v_mem.name, 'Client'),
+    v_msg, '', 0, 1, v_cid,
+    0, '', 0, '', '', v_now_ts
+  ) RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_edit_support_chat(p_token text DEFAULT '', p_message_id bigint DEFAULT 0, p_message text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_msg text := LEFT(TRIM(COALESCE(p_message, '')), 2000);
+  v_row public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+  IF v_msg = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Message cannot be empty.');
+  END IF;
+
+  SELECT * INTO v_row FROM public.client_support_messages WHERE id = COALESCE(p_message_id, 0) LIMIT 1;
+  IF v_row.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Message not found.');
+  END IF;
+  IF v_row.member_id <> v_member_id OR LOWER(COALESCE(v_row.sender_type, '')) <> 'member' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'You can only edit your own sent messages.');
+  END IF;
+  IF COALESCE(v_row.is_deleted, 0) = 1 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Deleted messages cannot be edited.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET message = v_msg, is_edited = 1, edited_at = v_now_ts
+  WHERE id = v_row.id
+  RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_delete_support_chat(p_token text DEFAULT '', p_message_id bigint DEFAULT 0)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem_name text := 'Client';
+  v_row public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  SELECT COALESCE(NULLIF(name, ''), 'Client') INTO v_mem_name FROM public.members WHERE id = v_member_id LIMIT 1;
+  SELECT * INTO v_row FROM public.client_support_messages WHERE id = COALESCE(p_message_id, 0) LIMIT 1;
+  IF v_row.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Message not found.');
+  END IF;
+  IF v_row.member_id <> v_member_id OR LOWER(COALESCE(v_row.sender_type, '')) <> 'member' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'You can only delete your own sent messages.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = v_now_ts, deleted_by_name = v_mem_name
+  WHERE id = v_row.id
+  RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_mark_support_chat_read(p_token text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_member_id bigint;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET is_read_by_member = 1
+  WHERE member_id = v_member_id AND sender_type = 'admin' AND COALESCE(is_read_by_member, 0) = 0;
+
+  RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.shimogy_verify_pg_pass(text, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.verify_member_portal_login(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_get_profile(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_change_password(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_cycle_action(text, bigint, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_mark_notif_read(text, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_get_support_chat(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_send_support_chat(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_delete_support_chat(text, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_mark_support_chat_read(text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.verify_member_portal_login(text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_get_profile(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_change_password(text, text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_cycle_action(text, bigint, text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_mark_notif_read(text, bigint) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_get_support_chat(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_send_support_chat(text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_delete_support_chat(text, bigint) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_mark_support_chat_read(text) TO anon, authenticated;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.staff_group_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.client_support_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.board_room_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+  END IF;
+END $$;
 `;
 
 export class DatabaseManager {
@@ -1751,8 +2070,8 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS message_deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER, category TEXT NOT NULL, channel TEXT NOT NULL, recipient_phone TEXT NOT NULL, recipient_name TEXT NOT NULL DEFAULT '', template_version TEXT NOT NULL DEFAULT 'v1', message_body TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', approver_name TEXT NOT NULL DEFAULT '', provider_message_id TEXT NOT NULL DEFAULT '', delivery_status TEXT NOT NULL DEFAULT 'QUEUED', failure_reason TEXT NOT NULL DEFAULT '', related_receipt_number TEXT NOT NULL DEFAULT '', sent_at TEXT DEFAULT (datetime('now')), delivered_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_code TEXT NOT NULL, actor_id INTEGER NOT NULL DEFAULT 0, actor_name TEXT NOT NULL DEFAULT 'System', actor_role TEXT NOT NULL DEFAULT 'system', action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS board_room_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_code TEXT UNIQUE NOT NULL, parent_id INTEGER, sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', target_department TEXT NOT NULL DEFAULT 'all', priority TEXT NOT NULL DEFAULT 'normal', subject TEXT NOT NULL, message TEXT NOT NULL, reference_code TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', resolved_by_name TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
-      CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
-      CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_type TEXT NOT NULL, user_id INTEGER NOT NULL, identifier TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, delivery_channel TEXT NOT NULL DEFAULT 'code', issued_by TEXT NOT NULL DEFAULT 'self', attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
     `);
 
@@ -1771,6 +2090,16 @@ export class DatabaseManager {
     this.ensureSqliteColumn('loans', 'return_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('member_cycles', 'cycle_number', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureSqliteColumn('member_cycles', 'cycle_type', "TEXT NOT NULL DEFAULT 'public'");
+    this.ensureSqliteColumn('staff_group_messages', 'is_edited', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('staff_group_messages', 'edited_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('staff_group_messages', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('staff_group_messages', 'deleted_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('staff_group_messages', 'deleted_by_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('client_support_messages', 'is_edited', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('client_support_messages', 'edited_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('client_support_messages', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('client_support_messages', 'deleted_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('client_support_messages', 'deleted_by_name', "TEXT NOT NULL DEFAULT ''");
 
     // Seed defaults into SQLite
     this.seedSqliteDefaults();
@@ -2049,6 +2378,16 @@ export class DatabaseManager {
       await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT ''");
       await pool.query('ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1');
       await pool.query("ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_type TEXT NOT NULL DEFAULT 'public'");
+      await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
+      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
+      await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
+      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
+      await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
+      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
+      await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
+      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
       await pool.query(PG_RLS_SQL);
 
       const existingSettings = await pool.query('SELECT COUNT(*) AS c FROM site_settings');
@@ -2157,8 +2496,8 @@ export class DatabaseManager {
       { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
       { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true },
       { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true },
-      { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'created_at'], hasId: true },
-      { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'created_at'], hasId: true }
+      { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'is_edited', 'edited_at', 'is_deleted', 'deleted_at', 'deleted_by_name', 'created_at'], hasId: true },
+      { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'is_edited', 'edited_at', 'is_deleted', 'deleted_at', 'deleted_by_name', 'created_at'], hasId: true }
     ];
 
     const client = await pool.connect();
@@ -2245,10 +2584,9 @@ export class DatabaseManager {
 
     const chunks: string[] = [
       '-- ============================================================================',
-      '-- SHIMOGY Investment Group Ltd - Supabase PostgreSQL Schema & Data Export',
+      '-- SHIMOGY Investment Group Ltd - Managed PostgreSQL Schema & Data Export',
       `-- Generated: ${new Date().toISOString()}`,
-      `-- Project URL: ${SUPABASE_URL}`,
-      '-- Instructions: Paste and run this file in your Supabase SQL Editor.',
+      '-- Instructions: Paste and run this file in your PostgreSQL SQL Editor.',
       '-- ============================================================================',
       '',
       'CREATE EXTENSION IF NOT EXISTS pgcrypto;',
@@ -2265,6 +2603,16 @@ export class DatabaseManager {
       "ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';",
       'ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1;',
       "ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_type TEXT NOT NULL DEFAULT 'public';",
+      'ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0;',
+      "ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT '';",
+      'ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;',
+      "ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT '';",
+      'ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0;',
+      "ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT '';",
+      'ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;',
+      "ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT '';",
       '',
       '-- Exported Table Rows',
       ''
@@ -2314,8 +2662,8 @@ export class DatabaseManager {
             { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
             { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },
             { name: 'client_password_changes', cols: ['id', 'member_id', 'member_name', 'member_phone', 'member_email', 'changed_by', 'change_source', 'change_note', 'changed_at'], hasId: true },
-            { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'created_at'], hasId: true },
-            { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'created_at'], hasId: true }
+            { name: 'staff_group_messages', cols: ['id', 'message_code', 'channel', 'sender_id', 'sender_name', 'sender_role', 'message', 'reply_to_id', 'reference_code', 'attachment_url', 'client_msg_id', 'is_edited', 'edited_at', 'is_deleted', 'deleted_at', 'deleted_by_name', 'created_at'], hasId: true },
+            { name: 'client_support_messages', cols: ['id', 'message_code', 'member_id', 'member_name', 'member_phone', 'sender_type', 'sender_id', 'sender_name', 'message', 'attachment_url', 'is_read_by_admin', 'is_read_by_member', 'client_msg_id', 'is_edited', 'edited_at', 'is_deleted', 'deleted_at', 'deleted_by_name', 'created_at'], hasId: true }
           ]
         : [])
     ];

@@ -779,14 +779,79 @@ async function ensureAdminRowForEmail(email: string, name = '', allowAutoCreate 
     [cleanEmail]
   );
   if (!admin && (allowAutoCreate || getBootstrappedAdminEmails().has(cleanEmail))) {
-    const randomPass = crypto.randomBytes(24).toString('hex');
-    const info = await db.run(
-      'INSERT INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)',
-      [cleanEmail, name || 'SHIMOGY Administrator', hashPassword(randomPass)]
-    );
-    admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
+    const countRow = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM admin_users');
+    if (Number(countRow?.cnt || 0) === 0) {
+      const randomPass = crypto.randomBytes(24).toString('hex');
+      const info = await db.run(
+        'INSERT INTO admin_users (email, name, password_hash) VALUES (?, ?, ?)',
+        [cleanEmail, name || 'SHIMOGY Administrator', hashPassword(randomPass)]
+      );
+      admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
+    }
   }
   return admin || null;
+}
+
+function evictDeletedStaffConnections(userId: number, email: string) {
+  const targetEmail = String(email || '').trim().toLowerCase();
+  for (const [key, entry] of sbTokenCache.entries()) {
+    if (String(entry.user?.email || '').trim().toLowerCase() === targetEmail) {
+      sbTokenCache.delete(key);
+    }
+  }
+  let evicted = false;
+  for (const [sock, ctx] of wsClients.entries()) {
+    if (ctx.isStaff && Number(ctx.userId) === Number(userId)) {
+      wsClients.delete(sock);
+      try {
+        sock.close(4003, 'Staff account removed');
+      } catch {}
+      evicted = true;
+    }
+  }
+  if (evicted) {
+    broadcastStaffPresence();
+  }
+}
+
+async function deleteSupabaseAuthUserByEmail(email: string): Promise<boolean> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!cleanEmail || !serviceKey || !SUPABASE_URL) return false;
+  try {
+    const listResp = await fetch(
+      `${SUPABASE_URL}/auth/v1/admin/users?email=${encodeURIComponent(cleanEmail)}&page=1&per_page=50`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Accept: 'application/json'
+        }
+      }
+    );
+    if (!listResp.ok) return false;
+    const listData = (await listResp.json().catch(() => ({}))) as {
+      users?: Array<{ id?: string; email?: string }>;
+    };
+    const matched = (listData.users || []).filter(
+      (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && Boolean(u.id)
+    );
+    let deletedAny = false;
+    for (const u of matched) {
+      const delResp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(String(u.id))}`, {
+        method: 'DELETE',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`
+        }
+      });
+      if (delResp.ok) deletedAny = true;
+    }
+    return deletedAny;
+  } catch {
+    return false;
+  }
 }
 
 async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedSupabaseUser | null> {
@@ -1135,7 +1200,6 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     database: db.mode,
-    supabaseUrl: SUPABASE_URL,
     pwaPushReady: vapidReady,
     timestamp: new Date().toISOString()
   });
@@ -2435,12 +2499,15 @@ app.post(
       [gUser.email]
     );
     if (!admin && bootstrappedEmails.has(gUser.email)) {
-      const randomPass = crypto.randomBytes(24).toString('hex');
-      const info = await db.run(
-        "INSERT INTO admin_users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')",
-        [gUser.email, gUser.name || 'SHIMOGY Administrator', hashPassword(randomPass)]
-      );
-      admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
+      const countRow = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM admin_users');
+      if (Number(countRow?.cnt || 0) === 0) {
+        const randomPass = crypto.randomBytes(24).toString('hex');
+        const info = await db.run(
+          "INSERT INTO admin_users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')",
+          [gUser.email, gUser.name || 'SHIMOGY Administrator', hashPassword(randomPass)]
+        );
+        admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
+      }
     }
     if (!admin || Number(admin.is_active ?? 1) === 0) {
       res.status(403).json({
@@ -2731,9 +2798,15 @@ app.delete(
       }
     }
     await db.transaction(async (tx) => {
+      await tx.run("DELETE FROM password_reset_tokens WHERE account_type = 'admin' AND (user_id = ? OR lower(identifier) = lower(?))", [
+        id,
+        String(target.email || '')
+      ]);
       await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [id]);
       await tx.run('DELETE FROM admin_users WHERE id = ?', [id]);
     });
+    evictDeletedStaffConnections(id, String(target.email || ''));
+    await deleteSupabaseAuthUserByEmail(String(target.email || ''));
     await logAuditEvent(
       { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
       'STAFF_USER_DELETED',
@@ -2845,7 +2918,7 @@ app.get(
   asyncHandler(async (req, res) => {
     const sqlDump = await db.generateSupabaseExportSql(false, true);
     if (String(req.query.format || '') === 'json') {
-      res.json({ mode: db.mode, supabaseUrl: SUPABASE_URL, sql: sqlDump });
+      res.json({ mode: db.mode, sql: sqlDump });
       return;
     }
     res.setHeader('Content-Type', 'application/sql; charset=utf-8');
@@ -2929,7 +3002,6 @@ app.get(
 
     res.json({
       databaseMode: db.mode,
-      supabaseUrl: SUPABASE_URL,
       settings,
       members,
       investments,
@@ -5603,9 +5675,15 @@ app.delete(
       }
     }
     await db.transaction(async (tx) => {
+      await tx.run("DELETE FROM password_reset_tokens WHERE account_type = 'admin' AND (user_id = ? OR lower(identifier) = lower(?))", [
+        id,
+        String(existing.email || '')
+      ]);
       await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [id]);
       await tx.run('DELETE FROM admin_users WHERE id = ?', [id]);
     });
+    evictDeletedStaffConnections(id, String(existing.email || ''));
+    await deleteSupabaseAuthUserByEmail(String(existing.email || ''));
     await logAuditEvent(
       { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
       'STAFF_USER_DELETED',
@@ -7606,6 +7684,108 @@ app.post(
   })
 );
 
+app.put(
+  '/api/staff/group-chat/:id',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid message ID.' });
+      return;
+    }
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const existing = await db.get<Record<string, any>>('SELECT * FROM staff_group_messages WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (String(existing.channel || '') === 'leadership' && !isAdmin) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    if (Number(existing.sender_id) !== Number(session.user_id)) {
+      res.status(403).json({ error: 'You can only edit your own sent messages.' });
+      return;
+    }
+    if (Number(existing.is_deleted || 0) === 1) {
+      res.status(400).json({ error: 'Deleted messages cannot be edited.' });
+      return;
+    }
+    const nextMessage = String((req.body && req.body.message) || '').trim().slice(0, 2000);
+    if (!nextMessage && !existing.attachment_url) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+    const now = nowTimestampISO();
+    await db.run(
+      'UPDATE staff_group_messages SET message = ?, is_edited = 1, edited_at = ? WHERE id = ?',
+      [nextMessage, now, id]
+    );
+    const saved = await db.get<Record<string, any>>(
+      `SELECT m.*, r.sender_name AS reply_sender_name, r.message AS reply_message
+       FROM staff_group_messages m
+       LEFT JOIN staff_group_messages r ON r.id = m.reply_to_id
+       WHERE m.id = ?`,
+      [id]
+    );
+    const ch = String(saved?.channel || existing.channel || 'general');
+    broadcastToWsRoom(`staff:group:${ch}`, {
+      type: 'staff:chat:updated',
+      channel: ch,
+      message: saved
+    });
+    res.json({ message: saved });
+  })
+);
+
+app.delete(
+  '/api/staff/group-chat/:id',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid message ID.' });
+      return;
+    }
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const existing = await db.get<Record<string, any>>('SELECT * FROM staff_group_messages WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (String(existing.channel || '') === 'leadership' && !isAdmin) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    if (Number(existing.sender_id) !== Number(session.user_id) && !isAdmin) {
+      res.status(403).json({ error: 'You can only delete your own sent messages.' });
+      return;
+    }
+    const now = nowTimestampISO();
+    const actorName = String(session.staff_name || session.identifier || 'Staff').slice(0, 120);
+    await db.run(
+      "UPDATE staff_group_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
+      [now, actorName, id]
+    );
+    const saved = await db.get<Record<string, any>>(
+      `SELECT m.*, r.sender_name AS reply_sender_name, r.message AS reply_message
+       FROM staff_group_messages m
+       LEFT JOIN staff_group_messages r ON r.id = m.reply_to_id
+       WHERE m.id = ?`,
+      [id]
+    );
+    const ch = String(saved?.channel || existing.channel || 'general');
+    broadcastToWsRoom(`staff:group:${ch}`, {
+      type: 'staff:chat:updated',
+      channel: ch,
+      message: saved
+    });
+    res.json({ success: true, message: saved });
+  })
+);
+
 // 10c. Real-Time Client <-> Admin Direct Live Chat APIs
 app.get(
   '/api/member/support-chat',
@@ -7708,6 +7888,90 @@ app.post(
   })
 );
 
+app.put(
+  '/api/member/support-chat/:id',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid message ID.' });
+      return;
+    }
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const memberId = Number(session.user_id);
+    const existing = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (Number(existing.member_id) !== memberId || String(existing.sender_type || '').toLowerCase() !== 'member') {
+      res.status(403).json({ error: 'You can only edit your own sent messages.' });
+      return;
+    }
+    if (Number(existing.is_deleted || 0) === 1) {
+      res.status(400).json({ error: 'Deleted messages cannot be edited.' });
+      return;
+    }
+    const nextMessage = String((req.body && req.body.message) || '').trim().slice(0, 2000);
+    if (!nextMessage) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+    const now = nowTimestampISO();
+    await db.run(
+      'UPDATE client_support_messages SET message = ?, is_edited = 1, edited_at = ? WHERE id = ?',
+      [nextMessage, now, id]
+    );
+    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [id]);
+    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    broadcastToWsRoom(`support:member:${memberId}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+    res.json({ message: saved });
+  })
+);
+
+app.delete(
+  '/api/member/support-chat/:id',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid message ID.' });
+      return;
+    }
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const memberId = Number(session.user_id);
+    const existing = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (Number(existing.member_id) !== memberId || String(existing.sender_type || '').toLowerCase() !== 'member') {
+      res.status(403).json({ error: 'You can only delete your own sent messages.' });
+      return;
+    }
+    const now = nowTimestampISO();
+    const actorName = String(session.staff_name || existing.member_name || 'Client').slice(0, 120);
+    await db.run(
+      "UPDATE client_support_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
+      [now, actorName, id]
+    );
+    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [id]);
+    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    broadcastToWsRoom(`support:member:${memberId}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+    res.json({ success: true, message: saved });
+  })
+);
+
 // MD/Admin Client Support Live Chat Inbox (strictly forbidden to other staff departments)
 app.get(
   '/api/staff/client-chat',
@@ -7726,12 +7990,12 @@ app.get(
       if (!statsByMember.has(mid)) {
         statsByMember.set(mid, {
           unreadCount: 0,
-          lastMessage: String(msg.message || ''),
+          lastMessage: Number(msg.is_deleted || 0) === 1 ? 'This message was deleted' : String(msg.message || ''),
           lastSenderType: String(msg.sender_type || 'member'),
           lastAt: String(msg.created_at || '')
         });
       }
-      if (String(msg.sender_type) === 'member' && Number(msg.is_read_by_admin || 0) === 0) {
+      if (String(msg.sender_type) === 'member' && Number(msg.is_read_by_admin || 0) === 0 && Number(msg.is_deleted || 0) === 0) {
         statsByMember.get(mid)!.unreadCount += 1;
       }
     }
@@ -7880,6 +8144,83 @@ app.post(
     broadcastToWsRoom(`support:member:${memberId}`, { type: 'support:chat:read', memberId, by: 'admin' });
     broadcastToWsRoom('support:admin', { type: 'support:chat:read', memberId, by: 'admin' });
     res.json({ success: true });
+  })
+);
+
+app.put(
+  '/api/staff/client-chat/:memberId/:msgId',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const memberId = parsePositiveId(req.params.memberId);
+    const msgId = parsePositiveId(req.params.msgId);
+    if (!memberId || !msgId) {
+      res.status(400).json({ error: 'Invalid client or message ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>(
+      'SELECT * FROM client_support_messages WHERE id = ? AND member_id = ?',
+      [msgId, memberId]
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    if (String(existing.sender_type || '').toLowerCase() !== 'admin') {
+      res.status(403).json({ error: 'You can only edit SHIMOGY Admin messages.' });
+      return;
+    }
+    if (Number(existing.is_deleted || 0) === 1) {
+      res.status(400).json({ error: 'Deleted messages cannot be edited.' });
+      return;
+    }
+    const nextMessage = String((req.body && req.body.message) || '').trim().slice(0, 2000);
+    if (!nextMessage) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+    const now = nowTimestampISO();
+    await db.run(
+      'UPDATE client_support_messages SET message = ?, is_edited = 1, edited_at = ? WHERE id = ?',
+      [nextMessage, now, msgId]
+    );
+    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [msgId]);
+    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    broadcastToWsRoom(`support:member:${memberId}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+    res.json({ message: saved });
+  })
+);
+
+app.delete(
+  '/api/staff/client-chat/:memberId/:msgId',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const memberId = parsePositiveId(req.params.memberId);
+    const msgId = parsePositiveId(req.params.msgId);
+    if (!memberId || !msgId) {
+      res.status(400).json({ error: 'Invalid client or message ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>(
+      'SELECT * FROM client_support_messages WHERE id = ? AND member_id = ?',
+      [msgId, memberId]
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    const session = req.authSession!;
+    const actorName = String(session.staff_name || session.identifier || 'SHIMOGY Admin').slice(0, 120);
+    const now = nowTimestampISO();
+    await db.run(
+      "UPDATE client_support_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
+      [now, actorName, msgId]
+    );
+    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [msgId]);
+    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    broadcastToWsRoom(`support:member:${memberId}`, payload);
+    broadcastToWsRoom('support:admin', payload);
+    res.json({ success: true, message: saved });
   })
 );
 

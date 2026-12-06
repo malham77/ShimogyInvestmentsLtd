@@ -883,7 +883,7 @@
     var db = loadDb();
 
     if (pathOnly === '/api/health') {
-      return jsonResp(200, { status: 'ok', mode: 'standalone', supabaseUrl: 'https://ihgfsvkcpgxklotjmokl.supabase.co' });
+      return jsonResp(200, { status: 'ok', mode: 'standalone' });
     }
 
     if (pathOnly === '/api/pwa/vapid-public-key' && method === 'GET') {
@@ -1456,6 +1456,35 @@
       return jsonResp(200, { success: true });
     }
 
+    var mMemChatLoc = pathOnly.match(/^\/api\/member\/support-chat\/(\d+)$/);
+    if (mMemChatLoc && (method === 'PUT' || method === 'DELETE')) {
+      var scEdSess = getSession(db, headers);
+      if (!scEdSess || scEdSess.role !== 'member') return jsonResp(401, { error: 'Authentication required.' });
+      var scEdId = Number(mMemChatLoc[1]);
+      var scRow = (db.clientSupportMessages || []).find(function (m) { return Number(m.id) === scEdId; });
+      if (!scRow) return jsonResp(404, { error: 'Message not found.' });
+      if (Number(scRow.member_id) !== Number(scEdSess.user_id) || String(scRow.sender_type || '').toLowerCase() !== 'member') {
+        return jsonResp(403, { error: 'You can only modify your own sent messages.' });
+      }
+      if (method === 'PUT') {
+        if (Number(scRow.is_deleted || 0) === 1) return jsonResp(400, { error: 'Deleted messages cannot be edited.' });
+        var scNxtTxt = String(body.message || '').trim().slice(0, 2000);
+        if (!scNxtTxt) return jsonResp(400, { error: 'Message cannot be empty.' });
+        scRow.message = scNxtTxt;
+        scRow.is_edited = 1;
+        scRow.edited_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { message: scRow });
+      }
+      scRow.message = 'This message was deleted';
+      scRow.attachment_url = '';
+      scRow.is_deleted = 1;
+      scRow.deleted_at = nowISO();
+      scRow.deleted_by_name = scRow.member_name || 'Client';
+      saveDb(db);
+      return jsonResp(200, { success: true, message: scRow });
+    }
+
     var mNotifRead = pathOnly.match(/^\/api\/member\/notifications\/(\d+)\/read$/);
     if (mNotifRead && method === 'POST') {
       var nSess = getSession(db, headers);
@@ -1819,6 +1848,38 @@
         saveDb(db);
         return jsonResp(201, { message: gcRow });
       }
+      var mGcLoc = pathOnly.match(/^\/api\/staff\/group-chat\/(\d+)$/);
+      if (mGcLoc && (method === 'PUT' || method === 'DELETE')) {
+        var gcIdLoc = Number(mGcLoc[1]);
+        var gcMsgRow = (db.staffGroupMessages || []).find(function (m) { return Number(m.id) === gcIdLoc; });
+        if (!gcMsgRow) return jsonResp(404, { error: 'Message not found.' });
+        if (String(gcMsgRow.channel || '') === 'leadership' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Access denied.' });
+        }
+        if (method === 'PUT') {
+          if (Number(gcMsgRow.sender_id) !== Number(curStaff.id)) {
+            return jsonResp(403, { error: 'You can only edit your own sent messages.' });
+          }
+          if (Number(gcMsgRow.is_deleted || 0) === 1) return jsonResp(400, { error: 'Deleted messages cannot be edited.' });
+          var gcEdTxt = String(body.message || '').trim().slice(0, 2000);
+          if (!gcEdTxt && !gcMsgRow.attachment_url) return jsonResp(400, { error: 'Message cannot be empty.' });
+          gcMsgRow.message = gcEdTxt;
+          gcMsgRow.is_edited = 1;
+          gcMsgRow.edited_at = nowISO();
+          saveDb(db);
+          return jsonResp(200, { message: gcMsgRow });
+        }
+        if (Number(gcMsgRow.sender_id) !== Number(curStaff.id) && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'You can only delete your own sent messages.' });
+        }
+        gcMsgRow.message = 'This message was deleted';
+        gcMsgRow.attachment_url = '';
+        gcMsgRow.is_deleted = 1;
+        gcMsgRow.deleted_at = nowISO();
+        gcMsgRow.deleted_by_name = curStaff.name;
+        saveDb(db);
+        return jsonResp(200, { success: true, message: gcMsgRow });
+      }
       if (pathOnly === '/api/staff/client-chat' && method === 'GET') {
         if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' });
         var allCsm = db.clientSupportMessages || [];
@@ -1831,8 +1892,8 @@
             member_phone: m.phone,
             balance: m.balance || 0,
             status: m.status || 'active',
-            unread_count: memMsgs.filter(function (c) { return c.sender_type === 'member' && !c.is_read_by_admin; }).length,
-            last_message: lastM ? lastM.message : '',
+            unread_count: memMsgs.filter(function (c) { return c.sender_type === 'member' && !c.is_read_by_admin && Number(c.is_deleted || 0) === 0; }).length,
+            last_message: lastM ? (Number(lastM.is_deleted || 0) === 1 ? 'This message was deleted' : lastM.message) : '',
             last_sender_type: lastM ? lastM.sender_type : '',
             last_at: lastM ? lastM.created_at : ''
           };
@@ -1847,6 +1908,36 @@
         });
         saveDb(db);
         return jsonResp(200, { success: true });
+      }
+      var mCcMsgLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/(\d+)$/);
+      if (mCcMsgLoc && (method === 'PUT' || method === 'DELETE')) {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        var cLocMemId = Number(mCcMsgLoc[1]);
+        var cLocMsgId = Number(mCcMsgLoc[2]);
+        var cLocRow = (db.clientSupportMessages || []).find(function (c) {
+          return Number(c.id) === cLocMsgId && Number(c.member_id) === cLocMemId;
+        });
+        if (!cLocRow) return jsonResp(404, { error: 'Message not found.' });
+        if (method === 'PUT') {
+          if (String(cLocRow.sender_type || '').toLowerCase() !== 'admin') {
+            return jsonResp(403, { error: 'You can only edit SHIMOGY Admin messages.' });
+          }
+          if (Number(cLocRow.is_deleted || 0) === 1) return jsonResp(400, { error: 'Deleted messages cannot be edited.' });
+          var admEdTxt = String(body.message || '').trim().slice(0, 2000);
+          if (!admEdTxt) return jsonResp(400, { error: 'Message cannot be empty.' });
+          cLocRow.message = admEdTxt;
+          cLocRow.is_edited = 1;
+          cLocRow.edited_at = nowISO();
+          saveDb(db);
+          return jsonResp(200, { message: cLocRow });
+        }
+        cLocRow.message = 'This message was deleted';
+        cLocRow.attachment_url = '';
+        cLocRow.is_deleted = 1;
+        cLocRow.deleted_at = nowISO();
+        cLocRow.deleted_by_name = curStaff.name;
+        saveDb(db);
+        return jsonResp(200, { success: true, message: cLocRow });
       }
       var mCcLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)$/);
       if (mCcLoc) {
@@ -2133,7 +2224,7 @@
         sqlOut.push('INSERT INTO public.site_settings (key, value) VALUES (' + esc(k) + ', ' + esc(db.settings[k]) + ') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;');
       });
       sqlOut.push('COMMIT;');
-      return jsonResp(200, { mode: 'standalone', supabaseUrl: 'https://ihgfsvkcpgxklotjmokl.supabase.co', sql: sqlOut.join('\n') });
+      return jsonResp(200, { mode: 'standalone', sql: sqlOut.join('\n') });
     }
 
     if (pathOnly === '/api/admin/overview' && method === 'GET') {
@@ -2146,7 +2237,6 @@
       var isOvOpsMgr = ovDept === 'operations' || ovDept === 'manager';
       return jsonResp(200, {
         databaseMode: 'standalone',
-        supabaseUrl: 'https://ihgfsvkcpgxklotjmokl.supabase.co',
         settings: db.settings,
         members: isOvMd ? db.members.map(sanitizeMember) : [],
         investments: isOvMd ? db.investments : [],

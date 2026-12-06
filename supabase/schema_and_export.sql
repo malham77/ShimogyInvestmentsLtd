@@ -1,8 +1,7 @@
 -- ============================================================================
--- SHIMOGY Investment Group Ltd - Supabase PostgreSQL Schema & Data Export
--- Generated: 2026-12-06T15:41:40.695Z
--- Project URL: https://ihgfsvkcpgxklotjmokl.supabase.co
--- Instructions: Paste and run this file in your Supabase SQL Editor.
+-- SHIMOGY Investment Group Ltd - Managed PostgreSQL Schema & Data Export
+-- Generated: 2026-12-06T16:28:53.464Z
+-- Instructions: Paste and run this file in your PostgreSQL SQL Editor.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -581,6 +580,11 @@ CREATE TABLE IF NOT EXISTS staff_group_messages (
   reference_code TEXT NOT NULL DEFAULT '',
   attachment_url TEXT NOT NULL DEFAULT '',
   client_msg_id TEXT NOT NULL DEFAULT '',
+  is_edited INTEGER NOT NULL DEFAULT 0,
+  edited_at TEXT NOT NULL DEFAULT '',
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by_name TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -598,6 +602,11 @@ CREATE TABLE IF NOT EXISTS client_support_messages (
   is_read_by_admin INTEGER NOT NULL DEFAULT 0,
   is_read_by_member INTEGER NOT NULL DEFAULT 0,
   client_msg_id TEXT NOT NULL DEFAULT '',
+  is_edited INTEGER NOT NULL DEFAULT 0,
+  edited_at TEXT NOT NULL DEFAULT '',
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by_name TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
@@ -625,6 +634,16 @@ ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFA
 ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_type TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT '';
 
 -- Exported Table Rows
 
@@ -668,19 +687,19 @@ INSERT INTO testimonials (id, client_name, role, location, quote, photo_url, pho
 SELECT setval(pg_get_serial_sequence('testimonials', 'id'), COALESCE((SELECT MAX(id) FROM testimonials), 1));
 
 -- investment_plans (6 rows)
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('investment_plans', 'id'), COALESCE((SELECT MAX(id) FROM investment_plans), 1));
 
 -- public_cycles (4 rows)
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-11-20 09:44:56') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('public_cycles', 'id'), COALESCE((SELECT MAX(id) FROM public_cycles), 1));
 
 -- updates (4 rows)
@@ -778,11 +797,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
   SELECT
-    COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
-    OR EXISTS (
-      SELECT 1
-      FROM public.admin_users au
-      WHERE LOWER(au.email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+    (
+      NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM public.admin_users au
+        WHERE LOWER(TRIM(COALESCE(au.email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
+          AND COALESCE(au.is_active, 1) = 1
+      )
+    )
+    OR (
+      COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+      AND NOT EXISTS (SELECT 1 FROM public.admin_users)
     );
 $$;
 
@@ -795,7 +821,8 @@ SET search_path = public
 AS $$
   SELECT id
   FROM public.members
-  WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+  WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+    AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
   ORDER BY id ASC
   LIMIT 1;
 $$;
@@ -809,7 +836,8 @@ SET search_path = public
 AS $$
   SELECT phone
   FROM public.members
-  WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+  WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+    AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
   ORDER BY id ASC
   LIMIT 1;
 $$;
@@ -824,7 +852,8 @@ AS $$
   WITH me AS (
     SELECT id, phone
     FROM public.members
-    WHERE LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))
+    WHERE NULLIF(LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', ''))), '') IS NOT NULL
+      AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')))
     ORDER BY id ASC
     LIMIT 1
   ),
@@ -890,10 +919,14 @@ DROP POLICY IF EXISTS "Admin read admin_users" ON admin_users;
 CREATE POLICY "Admin read admin_users" ON admin_users FOR SELECT TO authenticated USING (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin update own admin_users" ON admin_users;
-CREATE POLICY "Admin update own admin_users" ON admin_users FOR UPDATE TO authenticated USING (LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', ''))) WITH CHECK (LOWER(email) = LOWER(COALESCE(auth.jwt() ->> 'email', '')));
+DROP POLICY IF EXISTS "Admin update admin_users" ON admin_users;
+CREATE POLICY "Admin update admin_users" ON admin_users FOR UPDATE TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin insert admin_users" ON admin_users;
 CREATE POLICY "Admin insert admin_users" ON admin_users FOR INSERT TO authenticated WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin delete admin_users" ON admin_users;
+CREATE POLICY "Admin delete admin_users" ON admin_users FOR DELETE TO authenticated USING (public.is_shimogy_admin());
 
 DROP POLICY IF EXISTS "Admin full hero_slides" ON hero_slides;
 CREATE POLICY "Admin full hero_slides" ON hero_slides FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
@@ -1061,9 +1094,10 @@ CREATE POLICY "Client insert own client_support_messages" ON client_support_mess
   WITH CHECK (member_id = public.shimogy_member_id() AND sender_type = 'member');
 
 DROP POLICY IF EXISTS "Client mark own client_support_messages read" ON client_support_messages;
-CREATE POLICY "Client mark own client_support_messages read" ON client_support_messages FOR UPDATE TO authenticated
+DROP POLICY IF EXISTS "Client update own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client update own client_support_messages" ON client_support_messages FOR UPDATE TO authenticated
   USING (member_id = public.shimogy_member_id())
-  WITH CHECK (member_id = public.shimogy_member_id() AND is_read_by_member = 1);
+  WITH CHECK (member_id = public.shimogy_member_id());
 
 -- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
 CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()
@@ -1131,6 +1165,45 @@ CREATE TRIGGER trg_shimogy_guard_notification_update
   BEFORE UPDATE ON public.client_notifications
   FOR EACH ROW
   EXECUTE FUNCTION public.shimogy_guard_notification_update();
+
+CREATE OR REPLACE FUNCTION public.shimogy_guard_support_message_update()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') AND NOT public.is_shimogy_admin() THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.message_code IS DISTINCT FROM OLD.message_code
+      OR NEW.member_id IS DISTINCT FROM OLD.member_id
+      OR NEW.member_name IS DISTINCT FROM OLD.member_name
+      OR NEW.member_phone IS DISTINCT FROM OLD.member_phone
+      OR NEW.sender_type IS DISTINCT FROM OLD.sender_type
+      OR NEW.sender_id IS DISTINCT FROM OLD.sender_id
+      OR NEW.sender_name IS DISTINCT FROM OLD.sender_name
+      OR NEW.client_msg_id IS DISTINCT FROM OLD.client_msg_id
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Immutable chat metadata cannot be modified by client session.';
+    END IF;
+    IF LOWER(COALESCE(OLD.sender_type, '')) = 'admin' THEN
+      IF NEW.message IS DISTINCT FROM OLD.message
+        OR NEW.is_edited IS DISTINCT FROM OLD.is_edited
+        OR NEW.is_deleted IS DISTINCT FROM OLD.is_deleted
+        OR COALESCE(NEW.is_read_by_member, 0) <> 1 THEN
+        RAISE EXCEPTION 'Clients may only mark incoming admin messages as read.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_shimogy_guard_support_message_update ON public.client_support_messages;
+CREATE TRIGGER trg_shimogy_guard_support_message_update
+  BEFORE UPDATE ON public.client_support_messages
+  FOR EACH ROW
+  EXECUTE FUNCTION public.shimogy_guard_support_message_update();
 
 -- Cross-Device Client Portal RPCs (Phone/Email + Admin-Assigned Password via auth_sessions)
 CREATE OR REPLACE FUNCTION public.shimogy_verify_pg_pass(p_password text, p_pg_hash text, p_legacy_hash text)
@@ -1488,15 +1561,270 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.member_portal_get_support_chat(p_token text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_member_id bigint;
+  v_msgs jsonb := '[]'::jsonb;
+  v_unread integer := 0;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id ASC), '[]'::jsonb)
+  INTO v_msgs
+  FROM (
+    SELECT *
+    FROM public.client_support_messages
+    WHERE member_id = v_member_id
+    ORDER BY id ASC
+    LIMIT 200
+  ) t;
+
+  SELECT COUNT(*)::integer INTO v_unread
+  FROM public.client_support_messages
+  WHERE member_id = v_member_id AND sender_type = 'admin' AND COALESCE(is_read_by_member, 0) = 0;
+
+  RETURN jsonb_build_object('ok', true, 'messages', v_msgs, 'unreadCount', COALESCE(v_unread, 0));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_send_support_chat(p_token text DEFAULT '', p_message text DEFAULT '', p_client_msg_id text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem public.members%ROWTYPE;
+  v_msg text := LEFT(TRIM(COALESCE(p_message, '')), 2000);
+  v_cid text := LEFT(TRIM(COALESCE(p_client_msg_id, '')), 80);
+  v_existing public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+  v_code text;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+  IF v_msg = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Message cannot be empty.');
+  END IF;
+
+  SELECT * INTO v_mem FROM public.members WHERE id = v_member_id LIMIT 1;
+  IF v_mem.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Client account not found.');
+  END IF;
+
+  IF v_cid <> '' THEN
+    SELECT * INTO v_existing
+    FROM public.client_support_messages
+    WHERE member_id = v_mem.id AND sender_type = 'member' AND client_msg_id = v_cid
+    LIMIT 1;
+    IF v_existing.id IS NOT NULL THEN
+      RETURN jsonb_build_object('ok', true, 'duplicate', true, 'message', to_jsonb(v_existing));
+    END IF;
+  END IF;
+
+  v_code := 'CSM-' || UPPER(encode(gen_random_bytes(5), 'hex'));
+  INSERT INTO public.client_support_messages (
+    message_code, member_id, member_name, member_phone, sender_type, sender_id, sender_name,
+    message, attachment_url, is_read_by_admin, is_read_by_member, client_msg_id,
+    is_edited, edited_at, is_deleted, deleted_at, deleted_by_name, created_at
+  ) VALUES (
+    v_code, v_mem.id, COALESCE(v_mem.name, 'Client'), COALESCE(v_mem.phone, ''), 'member', v_mem.id, COALESCE(v_mem.name, 'Client'),
+    v_msg, '', 0, 1, v_cid,
+    0, '', 0, '', '', v_now_ts
+  ) RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_edit_support_chat(p_token text DEFAULT '', p_message_id bigint DEFAULT 0, p_message text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_msg text := LEFT(TRIM(COALESCE(p_message, '')), 2000);
+  v_row public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+  IF v_msg = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Message cannot be empty.');
+  END IF;
+
+  SELECT * INTO v_row FROM public.client_support_messages WHERE id = COALESCE(p_message_id, 0) LIMIT 1;
+  IF v_row.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Message not found.');
+  END IF;
+  IF v_row.member_id <> v_member_id OR LOWER(COALESCE(v_row.sender_type, '')) <> 'member' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'You can only edit your own sent messages.');
+  END IF;
+  IF COALESCE(v_row.is_deleted, 0) = 1 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Deleted messages cannot be edited.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET message = v_msg, is_edited = 1, edited_at = v_now_ts
+  WHERE id = v_row.id
+  RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_delete_support_chat(p_token text DEFAULT '', p_message_id bigint DEFAULT 0)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem_name text := 'Client';
+  v_row public.client_support_messages%ROWTYPE;
+  v_saved public.client_support_messages%ROWTYPE;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  SELECT COALESCE(NULLIF(name, ''), 'Client') INTO v_mem_name FROM public.members WHERE id = v_member_id LIMIT 1;
+  SELECT * INTO v_row FROM public.client_support_messages WHERE id = COALESCE(p_message_id, 0) LIMIT 1;
+  IF v_row.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Message not found.');
+  END IF;
+  IF v_row.member_id <> v_member_id OR LOWER(COALESCE(v_row.sender_type, '')) <> 'member' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'You can only delete your own sent messages.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = v_now_ts, deleted_by_name = v_mem_name
+  WHERE id = v_row.id
+  RETURNING * INTO v_saved;
+
+  RETURN jsonb_build_object('ok', true, 'message', to_jsonb(v_saved));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_mark_support_chat_read(p_token text DEFAULT '')
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_member_id bigint;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  UPDATE public.client_support_messages
+  SET is_read_by_member = 1
+  WHERE member_id = v_member_id AND sender_type = 'admin' AND COALESCE(is_read_by_member, 0) = 0;
+
+  RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.shimogy_verify_pg_pass(text, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.verify_member_portal_login(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_get_profile(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_change_password(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_cycle_action(text, bigint, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_mark_notif_read(text, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_get_support_chat(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_send_support_chat(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_delete_support_chat(text, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_mark_support_chat_read(text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.verify_member_portal_login(text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_get_profile(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_change_password(text, text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_cycle_action(text, bigint, text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_mark_notif_read(text, bigint) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_get_support_chat(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_send_support_chat(text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_delete_support_chat(text, bigint) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_mark_support_chat_read(text) TO anon, authenticated;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.staff_group_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.client_support_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.board_room_messages;
+    EXCEPTION WHEN duplicate_object THEN NULL; WHEN OTHERS THEN NULL;
+    END;
+  END IF;
+END $$;

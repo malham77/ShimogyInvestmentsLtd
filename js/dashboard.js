@@ -23,6 +23,9 @@
   var clientTypingIdleTimer = null;
   var clientRemoteTypingTimer = null;
   var clientChatFallbackPollTimer = null;
+  var clientEditingMsgId = null;
+  var clientRealtimeUnsub = null;
+  var clientPollInFlight = false;
 
   function syncClientAlertControls() {
     var statusEl = document.getElementById('clientAlertStatusText');
@@ -223,23 +226,148 @@
       var mine = String(msg.sender_type || '').toLowerCase() === 'member';
       var senderLabel = mine ? 'You' : (msg.sender_name || 'SHIMOGY Admin');
       var timeLabel = String(msg.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
-      var receiptTick = mine ? (Number(msg.is_read_by_admin) ? ' · Read' : (msg._pending ? ' · Sending' : ' · Sent')) : '';
+      var isDeleted = Number(msg.is_deleted || 0) === 1;
+      var isEdited = !isDeleted && Number(msg.is_edited || 0) === 1;
+      var isEditing = !isDeleted && clientEditingMsgId && msg.id && String(clientEditingMsgId) === String(msg.id);
+      var canEdit = mine && !isDeleted && !!msg.id && !msg._pending;
+      var canDelete = mine && !isDeleted && !!msg.id && !msg._pending;
+      var receiptTick = !isDeleted && mine ? (Number(msg.is_read_by_admin) ? ' · Read' : (msg._pending ? ' · Sending' : ' · Sent')) : '';
+
+      var bodyHtml = '';
+      if (isDeleted) {
+        bodyHtml = '<div class="wa-msg-deleted">This message was deleted</div>';
+      } else if (isEditing) {
+        bodyHtml =
+          '<form class="wa-inline-edit-form client-inline-edit-form" data-id="' + site.escapeHtml(msg.id) + '">' +
+            '<input type="text" class="wa-inline-edit-input" maxlength="2000" required value="' + site.escapeHtml(msg.message || '') + '" />' +
+            '<div class="wa-inline-edit-controls">' +
+              '<button type="button" class="btn btn-outline btn-sm client-edit-cancel-btn">Cancel</button>' +
+              '<button type="submit" class="btn btn-primary btn-sm">Save</button>' +
+            '</div>' +
+          '</form>';
+      } else {
+        bodyHtml = '<div>' + site.escapeHtml(msg.message || '') + '</div>';
+      }
+
+      var badgeHtml = isDeleted
+        ? '<span class="wa-modified-badge">Modified · Deleted</span>'
+        : (isEdited ? '<span class="wa-modified-badge">Modified · Edited</span>' : '');
+
+      var actionsHtml = (canEdit || canDelete) && !isEditing
+        ? '<div class="wa-msg-actions">' +
+            (canEdit ? '<button type="button" class="wa-msg-action-btn client-chat-edit-btn" data-id="' + site.escapeHtml(msg.id) + '">Edit</button>' : '') +
+            (canDelete ? '<button type="button" class="wa-msg-action-btn is-danger client-chat-delete-btn" data-id="' + site.escapeHtml(msg.id) + '">Delete</button>' : '') +
+          '</div>'
+        : '';
+
       return (
         '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
           '<div class="wa-msg-bubble">' +
             '<div class="wa-msg-sender">' +
               '<span>' + site.escapeHtml(senderLabel) + '</span>' +
               (!mine ? '<span class="role-tag role-md_board" style="font-size:0.65rem;padding:1px 5px;">Admin</span>' : '') +
+              badgeHtml +
             '</div>' +
-            '<div>' + site.escapeHtml(msg.message || '') + '</div>' +
+            bodyHtml +
             '<div class="wa-msg-footer">' +
+              actionsHtml +
               '<span class="font-mono-num">' + site.escapeHtml(timeLabel) + site.escapeHtml(receiptTick) + '</span>' +
             '</div>' +
           '</div>' +
         '</div>'
       );
     }).join('');
-    box.scrollTop = box.scrollHeight;
+
+    box.querySelectorAll('.client-chat-edit-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        clientEditingMsgId = btn.getAttribute('data-id');
+        renderClientChatMessages();
+        var inp = box.querySelector('.client-inline-edit-form[data-id="' + clientEditingMsgId + '"] .wa-inline-edit-input');
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
+        }
+      });
+    });
+
+    box.querySelectorAll('.client-edit-cancel-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        clientEditingMsgId = null;
+        renderClientChatMessages();
+      });
+    });
+
+    box.querySelectorAll('.client-inline-edit-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var token = getToken();
+        if (!token) return;
+        var mid = form.getAttribute('data-id');
+        var inp = form.querySelector('.wa-inline-edit-input');
+        var nextText = inp ? inp.value.trim() : '';
+        if (!nextText) return;
+        var saveBtn = form.querySelector('button[type="submit"]');
+        if (saveBtn) saveBtn.disabled = true;
+        site.apiFetch('/api/member/support-chat/' + encodeURIComponent(mid), {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + token
+          },
+          body: JSON.stringify({ message: nextText })
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not update message');
+            clientEditingMsgId = null;
+            if (res.data && res.data.message) upsertClientChatMessage(res.data.message);
+            renderClientChatMessages();
+          })
+          .catch(function (err) {
+            if (saveBtn) saveBtn.disabled = false;
+            var tel = document.getElementById('clientChatTypingIndicator');
+            if (tel) tel.textContent = (err && err.message) || 'Could not update message.';
+          });
+      });
+    });
+
+    box.querySelectorAll('.client-chat-delete-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var token = getToken();
+        if (!token) return;
+        if (!btn.dataset.confirmed) {
+          btn.dataset.confirmed = '1';
+          btn.textContent = 'Confirm?';
+          btn.classList.add('is-confirm');
+          return;
+        }
+        var mid = btn.getAttribute('data-id');
+        btn.disabled = true;
+        btn.textContent = 'Deleting...';
+        site.apiFetch('/api/member/support-chat/' + encodeURIComponent(mid), {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer ' + token }
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not delete message');
+            if (res.data && res.data.message) upsertClientChatMessage(res.data.message);
+            renderClientChatMessages();
+          })
+          .catch(function (err) {
+            btn.disabled = false;
+            delete btn.dataset.confirmed;
+            btn.textContent = 'Delete';
+            btn.classList.remove('is-confirm');
+            var tel = document.getElementById('clientChatTypingIndicator');
+            if (tel) tel.textContent = (err && err.message) || 'Could not delete message.';
+          });
+      });
+    });
+
+    if (!clientEditingMsgId) {
+      box.scrollTop = box.scrollHeight;
+    }
   }
 
   function upsertClientChatMessage(msg) {
@@ -315,6 +443,11 @@
       clearInterval(clientChatFallbackPollTimer);
       clientChatFallbackPollTimer = null;
     }
+    if (typeof clientRealtimeUnsub === 'function') {
+      try { clientRealtimeUnsub(); } catch (_e) {}
+      clientRealtimeUnsub = null;
+    }
+    clientPollInFlight = false;
     clientWsToken = '';
     if (clientWs) {
       try {
@@ -330,15 +463,29 @@
   function startClientFallbackChatPoll() {
     if (clientChatFallbackPollTimer) return;
     clientChatFallbackPollTimer = setInterval(function () {
-      if (document.visibilityState === 'visible' && getToken() && isClientChatTabActive()) {
-        loadClientSupportChat();
+      if (document.visibilityState === 'visible' && getToken() && isClientChatTabActive() && !clientPollInFlight && !clientEditingMsgId) {
+        clientPollInFlight = true;
+        Promise.resolve(loadClientSupportChat()).finally(function () { clientPollInFlight = false; });
       }
-    }, 6500);
+    }, 2000);
   }
 
   function connectClientWebSocket() {
     var token = getToken();
     if (!token || token.indexOf('cloud_') === 0 || window.location.protocol === 'file:' || window.__SHIMOGY_STATIC_HOST) {
+      if (window.__SHIMOGY_STATIC_HOST && window.ShimogySupabase && typeof window.ShimogySupabase.subscribeRealtime === 'function') {
+        if (typeof clientRealtimeUnsub === 'function') {
+          try { clientRealtimeUnsub(); } catch (_e) {}
+          clientRealtimeUnsub = null;
+        }
+        clientRealtimeUnsub = window.ShimogySupabase.subscribeRealtime(
+          token,
+          ['client_support_messages'],
+          function () {
+            if (getToken() && !clientEditingMsgId) loadClientSupportChat();
+          }
+        );
+      }
       startClientFallbackChatPoll();
       return;
     }
@@ -369,12 +516,12 @@
           clientWsEverOpened = true;
           return;
         }
-        if (data.type === 'support:chat:message' && data.message) {
+        if ((data.type === 'support:chat:message' || data.type === 'support:chat:updated' || data.type === 'support:chat:deleted') && data.message) {
           upsertClientChatMessage(data.message);
           renderClientChatMessages();
           var el = document.getElementById('clientChatTypingIndicator');
           if (el) el.textContent = '';
-          if (String(data.message.sender_type || '') === 'admin') {
+          if (data.type === 'support:chat:message' && String(data.message.sender_type || '') === 'admin') {
             if (isClientChatTabActive()) {
               markClientChatRead();
             } else {

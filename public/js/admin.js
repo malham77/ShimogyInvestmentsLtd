@@ -13,7 +13,6 @@
   var DEFAULT_LOGO_URL = 'assets/shimogy/shimogy_app_logo.jpg';
   var state = {
     databaseMode: 'sqlite',
-    supabaseUrl: 'https://ihgfsvkcpgxklotjmokl.supabase.co',
     currentAdminEmail: '',
     staffUser: null,
     kpis: {},
@@ -76,6 +75,10 @@
   var adminClientTypingSent = false;
   var adminClientTypingIdleTimer = null;
   var adminClientRemoteTypingTimer = null;
+  var staffEditingMsgId = null;
+  var adminClientEditingMsgId = null;
+  var staffRealtimeUnsub = null;
+  var staffPollInFlight = false;
 
   function getToken() {
     if (memoryToken) return memoryToken;
@@ -732,10 +735,10 @@
     var mode = String(state.databaseMode || 'sqlite').toLowerCase();
     if (mode === 'postgres') {
       badge.className = 'countdown-text countdown-ok';
-      badge.textContent = 'Connected Live to Supabase PostgreSQL';
+      badge.textContent = 'Connected Live to Cloud PostgreSQL';
     } else if (window.location.protocol !== 'file:') {
       badge.className = 'countdown-text countdown-danger';
-      badge.textContent = 'Server Not Linked to Supabase PostgreSQL (Configure DATABASE_URL)';
+      badge.textContent = 'Server Not Linked to Cloud PostgreSQL (Configure DATABASE_URL)';
     } else {
       badge.className = 'countdown-text countdown-neutral';
       badge.textContent = 'Offline Workspace Mode';
@@ -1808,8 +1811,11 @@
         return null;
       })
       .catch(function (err) {
-        if (!err || err.status === 401 || !isInteractiveLogin) {
+        if (!err || err.status === 401 || err.status === 403 || !isInteractiveLogin) {
           setToken('');
+          state.staffUser = null;
+          state.currentAdminEmail = '';
+          disconnectStaffWebSocket();
           document.getElementById('adminLoginView').style.display = 'flex';
           document.getElementById('adminWorkspaceView').style.display = 'none';
         }
@@ -2813,9 +2819,23 @@
         tbody.querySelectorAll('.del-auth-admin-btn').forEach(function (btn) {
           btn.addEventListener('click', function () {
             if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
-            apiFetch('/api/admin/admins/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
-              .then(function () { showToast('Administrator / staff account removed.', false); loadAuthorizedAdmins(); loadOverview(); })
-              .catch(function (err) { showToast(err.message, true); });
+            var delId = String(btn.getAttribute('data-id') || '');
+            btn.disabled = true;
+            btn.textContent = 'Removing...';
+            apiFetch('/api/admin/admins/' + encodeURIComponent(delId), { method: 'DELETE' })
+              .then(function () {
+                state.staffUsers = (state.staffUsers || []).filter(function (u) { return String(u.id) !== delId; });
+                if (typeof renderGovernance === 'function') renderGovernance();
+                showToast('Administrator / staff account permanently deleted.', false);
+                loadAuthorizedAdmins();
+                loadOverview();
+              })
+              .catch(function (err) {
+                btn.disabled = false;
+                delete btn.dataset.confirmed;
+                btn.textContent = 'Remove';
+                showToast(err.message, true);
+              });
           });
         });
       })
@@ -2860,7 +2880,7 @@
     verifyLiveSyncBtn.addEventListener('click', function () {
       renderDbConnectionBadge();
       loadOverview();
-      showToast('Live Supabase & server status refreshed.', false);
+      showToast('Live cloud database & server status refreshed.', false);
     });
   }
 
@@ -3915,9 +3935,23 @@
       suBody.querySelectorAll('.gov-del-user-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
-          apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
-            .then(function () { showToast('Staff / admin account deleted.', false); loadOverview(); loadAuthorizedAdmins(); })
-            .catch(function (err) { showToast(err.message, true); });
+          var delId = String(btn.getAttribute('data-id') || '');
+          btn.disabled = true;
+          btn.textContent = 'Removing...';
+          apiFetch('/api/staff/users/' + encodeURIComponent(delId), { method: 'DELETE' })
+            .then(function () {
+              state.staffUsers = (state.staffUsers || []).filter(function (u) { return String(u.id) !== delId; });
+              renderGovernance();
+              showToast('Staff / admin account permanently deleted.', false);
+              loadOverview();
+              loadAuthorizedAdmins();
+            })
+            .catch(function (err) {
+              btn.disabled = false;
+              delete btn.dataset.confirmed;
+              btn.textContent = 'Delete';
+              showToast(err.message, true);
+            });
         });
       });
     }
@@ -4618,33 +4652,69 @@
       return;
     }
     var myId = state.staffUser ? Number(state.staffUser.id) : -1;
+    var canModerate = !!(state.staffUser && isMdAdmin(state.staffUser.role));
     listEl.innerHTML = msgs.map(function (m) {
       var mine = myId > 0 && Number(m.sender_id) === myId;
       var dept = normalizeRole(m.sender_role || 'operations');
       var timeLabel = String(m.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
-      var quoteHtml = (m.reply_sender_name || m.reply_message)
+      var isDeleted = Number(m.is_deleted || 0) === 1;
+      var isEdited = !isDeleted && Number(m.is_edited || 0) === 1;
+      var isEditing = !isDeleted && staffEditingMsgId && m.id && String(staffEditingMsgId) === String(m.id);
+      var canEdit = mine && !isDeleted && !!m.id && !m._pending;
+      var canDelete = (mine || canModerate) && !isDeleted && !!m.id && !m._pending;
+
+      var quoteHtml = (!isDeleted && (m.reply_sender_name || m.reply_message))
         ? '<div class="wa-msg-quote"><strong>' + site.escapeHtml(m.reply_sender_name || 'Staff') + ':</strong> ' + site.escapeHtml(String(m.reply_message || '').slice(0, 90)) + '</div>'
         : '';
-      var refHtml = m.reference_code
+      var refHtml = (!isDeleted && m.reference_code)
         ? '<div class="wa-msg-ref">Ref: ' + site.escapeHtml(m.reference_code) + '</div>'
         : '';
-      var imgUrl = m.attachment_url ? site.assetUrl(m.attachment_url) : '';
+      var imgUrl = (!isDeleted && m.attachment_url) ? site.assetUrl(m.attachment_url) : '';
       var imgHtml = imgUrl
         ? '<img src="' + site.escapeHtml(imgUrl) + '" alt="Chat attachment" class="wa-msg-img" referrerpolicy="no-referrer" />'
         : '';
+
+      var bodyHtml = '';
+      if (isDeleted) {
+        bodyHtml = '<div class="wa-msg-deleted">This message was deleted</div>';
+      } else if (isEditing) {
+        bodyHtml =
+          '<form class="wa-inline-edit-form staff-inline-edit-form" data-id="' + site.escapeHtml(m.id) + '">' +
+            '<input type="text" class="wa-inline-edit-input" maxlength="2000" required value="' + site.escapeHtml(m.message || '') + '" />' +
+            '<div class="wa-inline-edit-controls">' +
+              '<button type="button" class="btn btn-outline btn-sm staff-edit-cancel-btn">Cancel</button>' +
+              '<button type="submit" class="btn btn-primary btn-sm">Save</button>' +
+            '</div>' +
+          '</form>';
+      } else {
+        bodyHtml = (m.message ? '<div>' + site.escapeHtml(m.message) + '</div>' : '');
+      }
+
+      var badgeHtml = isDeleted
+        ? '<span class="wa-modified-badge">Modified · Deleted</span>'
+        : (isEdited ? '<span class="wa-modified-badge">Modified · Edited</span>' : '');
+
+      var actionsHtml =
+        '<div class="wa-msg-actions">' +
+          (!isDeleted && m.id && !m._pending ? '<button type="button" class="wa-reply-trigger staff-chat-reply-btn" data-id="' + site.escapeHtml(m.id) + '">Reply</button>' : '') +
+          (canEdit && !isEditing ? '<button type="button" class="wa-msg-action-btn staff-chat-edit-btn" data-id="' + site.escapeHtml(m.id) + '">Edit</button>' : '') +
+          (canDelete && !isEditing ? '<button type="button" class="wa-msg-action-btn is-danger staff-chat-delete-btn" data-id="' + site.escapeHtml(m.id) + '">Delete</button>' : '') +
+        '</div>';
+
       return (
         '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
           '<div class="wa-msg-bubble">' +
             '<div class="wa-msg-sender">' +
               '<span>' + site.escapeHtml(mine ? 'You' : (m.sender_name || 'Staff')) + '</span>' +
               '<span class="role-tag role-' + site.escapeHtml(dept) + '" style="font-size:0.64rem;padding:1px 5px;">' + site.escapeHtml(formatDeptLabel(dept)) + '</span>' +
+              badgeHtml +
             '</div>' +
             quoteHtml +
             refHtml +
-            (m.message ? '<div>' + site.escapeHtml(m.message) + '</div>' : '') +
+            bodyHtml +
             imgHtml +
             '<div class="wa-msg-footer">' +
-              (m.id ? '<button type="button" class="wa-reply-trigger staff-chat-reply-btn" data-id="' + site.escapeHtml(m.id) + '">Reply</button>' : '') +
+              actionsHtml +
               '<span class="font-mono-num">' + site.escapeHtml(timeLabel) + (m._pending ? ' · Sending' : '') + '</span>' +
             '</div>' +
           '</div>' +
@@ -4664,7 +4734,79 @@
       });
     });
 
-    listEl.scrollTop = listEl.scrollHeight;
+    listEl.querySelectorAll('.staff-chat-edit-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        staffEditingMsgId = btn.getAttribute('data-id');
+        renderStaffGroupMessages(ch);
+        var inp = listEl.querySelector('.staff-inline-edit-form[data-id="' + staffEditingMsgId + '"] .wa-inline-edit-input');
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.staff-edit-cancel-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        staffEditingMsgId = null;
+        renderStaffGroupMessages(ch);
+      });
+    });
+
+    listEl.querySelectorAll('.staff-inline-edit-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var mid = form.getAttribute('data-id');
+        var inp = form.querySelector('.wa-inline-edit-input');
+        var nextText = inp ? inp.value.trim() : '';
+        if (!nextText) return;
+        var saveBtn = form.querySelector('button[type="submit"]');
+        if (saveBtn) saveBtn.disabled = true;
+        apiFetch('/api/staff/group-chat/' + encodeURIComponent(mid), {
+          method: 'PUT',
+          body: JSON.stringify({ message: nextText })
+        })
+          .then(function (res) {
+            staffEditingMsgId = null;
+            if (res && res.message) upsertStaffGroupMessage(ch, res.message);
+            renderStaffGroupMessages(ch);
+          })
+          .catch(function (err) {
+            if (saveBtn) saveBtn.disabled = false;
+            showToast((err && err.message) || 'Could not update message.', true);
+          });
+      });
+    });
+
+    listEl.querySelectorAll('.staff-chat-delete-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!btn.dataset.confirmed) {
+          btn.dataset.confirmed = '1';
+          btn.textContent = 'Confirm?';
+          btn.classList.add('is-confirm');
+          return;
+        }
+        var mid = btn.getAttribute('data-id');
+        btn.disabled = true;
+        btn.textContent = 'Deleting...';
+        apiFetch('/api/staff/group-chat/' + encodeURIComponent(mid), { method: 'DELETE' })
+          .then(function (res) {
+            if (res && res.message) upsertStaffGroupMessage(ch, res.message);
+            renderStaffGroupMessages(ch);
+          })
+          .catch(function (err) {
+            btn.disabled = false;
+            delete btn.dataset.confirmed;
+            btn.textContent = 'Delete';
+            btn.classList.remove('is-confirm');
+            showToast((err && err.message) || 'Could not delete message.', true);
+          });
+      });
+    });
+
+    if (!staffEditingMsgId) {
+      listEl.scrollTop = listEl.scrollHeight;
+    }
   }
 
   function upsertStaffGroupMessage(channel, msg) {
@@ -4770,25 +4912,142 @@
         '</div>';
       return;
     }
+    var canModerate = !!(state.staffUser && isMdAdmin(state.staffUser.role));
     box.innerHTML = activeClientChatMessages.map(function (m) {
       var mine = String(m.sender_type || '').toLowerCase() === 'admin';
       var senderLabel = mine ? (m.sender_name || 'SHIMOGY Admin') : (m.member_name || m.sender_name || 'Client');
       var timeLabel = String(m.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
-      var receipt = mine ? (Number(m.is_read_by_member) ? ' · Read' : (m._pending ? ' · Sending' : ' · Sent')) : '';
+      var isDeleted = Number(m.is_deleted || 0) === 1;
+      var isEdited = !isDeleted && Number(m.is_edited || 0) === 1;
+      var isEditing = !isDeleted && adminClientEditingMsgId && m.id && String(adminClientEditingMsgId) === String(m.id);
+      var canEdit = mine && !isDeleted && !!m.id && !m._pending;
+      var canDelete = (mine || canModerate) && !isDeleted && !!m.id && !m._pending;
+      var receipt = !isDeleted && mine ? (Number(m.is_read_by_member) ? ' · Read' : (m._pending ? ' · Sending' : ' · Sent')) : '';
+
+      var bodyHtml = '';
+      if (isDeleted) {
+        bodyHtml = '<div class="wa-msg-deleted">This message was deleted</div>';
+      } else if (isEditing) {
+        bodyHtml =
+          '<form class="wa-inline-edit-form admin-client-inline-edit-form" data-id="' + site.escapeHtml(m.id) + '">' +
+            '<input type="text" class="wa-inline-edit-input" maxlength="2000" required value="' + site.escapeHtml(m.message || '') + '" />' +
+            '<div class="wa-inline-edit-controls">' +
+              '<button type="button" class="btn btn-outline btn-sm admin-client-edit-cancel-btn">Cancel</button>' +
+              '<button type="submit" class="btn btn-primary btn-sm">Save</button>' +
+            '</div>' +
+          '</form>';
+      } else {
+        bodyHtml = '<div>' + site.escapeHtml(m.message || '') + '</div>';
+      }
+
+      var badgeHtml = isDeleted
+        ? '<span class="wa-modified-badge">Modified · Deleted</span>'
+        : (isEdited ? '<span class="wa-modified-badge">Modified · Edited</span>' : '');
+
+      var actionsHtml = (canEdit || canDelete) && !isEditing
+        ? '<div class="wa-msg-actions">' +
+            (canEdit ? '<button type="button" class="wa-msg-action-btn admin-client-edit-btn" data-id="' + site.escapeHtml(m.id) + '">Edit</button>' : '') +
+            (canDelete ? '<button type="button" class="wa-msg-action-btn is-danger admin-client-delete-btn" data-id="' + site.escapeHtml(m.id) + '">Delete</button>' : '') +
+          '</div>'
+        : '';
+
       return (
         '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
           '<div class="wa-msg-bubble">' +
             '<div class="wa-msg-sender">' +
               '<span>' + site.escapeHtml(senderLabel) + '</span>' +
               '<span class="role-tag ' + (mine ? 'role-md_board' : 'status-active') + '" style="font-size:0.62rem;padding:1px 5px;">' + (mine ? 'Admin' : 'Client') + '</span>' +
+              badgeHtml +
             '</div>' +
-            '<div>' + site.escapeHtml(m.message || '') + '</div>' +
-            '<div class="wa-msg-footer"><span class="font-mono-num">' + site.escapeHtml(timeLabel) + site.escapeHtml(receipt) + '</span></div>' +
+            bodyHtml +
+            '<div class="wa-msg-footer">' +
+              actionsHtml +
+              '<span class="font-mono-num">' + site.escapeHtml(timeLabel) + site.escapeHtml(receipt) + '</span>' +
+            '</div>' +
           '</div>' +
         '</div>'
       );
     }).join('');
-    box.scrollTop = box.scrollHeight;
+
+    box.querySelectorAll('.admin-client-edit-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        adminClientEditingMsgId = btn.getAttribute('data-id');
+        renderAdminClientMessages();
+        var inp = box.querySelector('.admin-client-inline-edit-form[data-id="' + adminClientEditingMsgId + '"] .wa-inline-edit-input');
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_e) {}
+        }
+      });
+    });
+
+    box.querySelectorAll('.admin-client-edit-cancel-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        adminClientEditingMsgId = null;
+        renderAdminClientMessages();
+      });
+    });
+
+    box.querySelectorAll('.admin-client-inline-edit-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!activeClientChatMemberId) return;
+        var mid = form.getAttribute('data-id');
+        var inp = form.querySelector('.wa-inline-edit-input');
+        var nextText = inp ? inp.value.trim() : '';
+        if (!nextText) return;
+        var saveBtn = form.querySelector('button[type="submit"]');
+        if (saveBtn) saveBtn.disabled = true;
+        apiFetch('/api/staff/client-chat/' + encodeURIComponent(activeClientChatMemberId) + '/' + encodeURIComponent(mid), {
+          method: 'PUT',
+          body: JSON.stringify({ message: nextText })
+        })
+          .then(function (res) {
+            adminClientEditingMsgId = null;
+            if (res && res.message) upsertAdminClientMessage(res.message);
+            renderAdminClientMessages();
+            loadClientChatThreads();
+          })
+          .catch(function (err) {
+            if (saveBtn) saveBtn.disabled = false;
+            showToast((err && err.message) || 'Could not update message.', true);
+          });
+      });
+    });
+
+    box.querySelectorAll('.admin-client-delete-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!activeClientChatMemberId) return;
+        if (!btn.dataset.confirmed) {
+          btn.dataset.confirmed = '1';
+          btn.textContent = 'Confirm?';
+          btn.classList.add('is-confirm');
+          return;
+        }
+        var mid = btn.getAttribute('data-id');
+        btn.disabled = true;
+        btn.textContent = 'Deleting...';
+        apiFetch('/api/staff/client-chat/' + encodeURIComponent(activeClientChatMemberId) + '/' + encodeURIComponent(mid), {
+          method: 'DELETE'
+        })
+          .then(function (res) {
+            if (res && res.message) upsertAdminClientMessage(res.message);
+            renderAdminClientMessages();
+            loadClientChatThreads();
+          })
+          .catch(function (err) {
+            btn.disabled = false;
+            delete btn.dataset.confirmed;
+            btn.textContent = 'Delete';
+            btn.classList.remove('is-confirm');
+            showToast((err && err.message) || 'Could not delete message.', true);
+          });
+      });
+    });
+
+    if (!adminClientEditingMsgId) {
+      box.scrollTop = box.scrollHeight;
+    }
   }
 
   function upsertAdminClientMessage(msg) {
@@ -4881,6 +5140,11 @@
       clearInterval(staffChatFallbackPoll);
       staffChatFallbackPoll = null;
     }
+    if (typeof staffRealtimeUnsub === 'function') {
+      try { staffRealtimeUnsub(); } catch (_e) {}
+      staffRealtimeUnsub = null;
+    }
+    staffPollInFlight = false;
     staffWsToken = '';
     if (staffWs) {
       try {
@@ -4896,19 +5160,44 @@
   function startStaffFallbackPoll() {
     if (staffChatFallbackPoll) return;
     staffChatFallbackPoll = setInterval(function () {
-      if (document.visibilityState !== 'visible' || !getToken() || !state.staffUser) return;
+      if (document.visibilityState !== 'visible' || !getToken() || !state.staffUser || staffPollInFlight) return;
+      if (staffEditingMsgId || adminClientEditingMsgId) return;
       if (isTabVisible('tab-staff-chat')) {
-        loadStaffGroupChat(activeStaffChannel);
+        staffPollInFlight = true;
+        Promise.resolve(loadStaffGroupChat(activeStaffChannel)).finally(function () { staffPollInFlight = false; });
       } else if (isTabVisible('tab-client-chat') && isMdAdmin(state.staffUser.role)) {
-        loadClientChatThreads();
-        if (activeClientChatMemberId) openClientChatThread(activeClientChatMemberId);
+        staffPollInFlight = true;
+        Promise.all([
+          loadClientChatThreads(),
+          activeClientChatMemberId ? openClientChatThread(activeClientChatMemberId) : Promise.resolve()
+        ]).finally(function () { staffPollInFlight = false; });
       }
-    }, 6500);
+    }, 2000);
   }
 
   function connectStaffWebSocket() {
     var token = getToken();
     if (!token || token.indexOf('cloud_') === 0 || window.location.protocol === 'file:' || window.__SHIMOGY_STATIC_HOST) {
+      if (window.__SHIMOGY_STATIC_HOST && window.ShimogySupabase && typeof window.ShimogySupabase.subscribeRealtime === 'function') {
+        if (typeof staffRealtimeUnsub === 'function') {
+          try { staffRealtimeUnsub(); } catch (_e) {}
+          staffRealtimeUnsub = null;
+        }
+        staffRealtimeUnsub = window.ShimogySupabase.subscribeRealtime(
+          token,
+          ['staff_group_messages', 'client_support_messages'],
+          function (evt) {
+            if (!getToken() || !state.staffUser) return;
+            var tbl = evt && evt.table ? String(evt.table) : '';
+            if (tbl === 'staff_group_messages') {
+              if (!staffEditingMsgId) loadStaffGroupChat(activeStaffChannel);
+            } else if (tbl === 'client_support_messages' && isMdAdmin(state.staffUser.role)) {
+              loadClientChatThreads();
+              if (activeClientChatMemberId && !adminClientEditingMsgId) openClientChatThread(activeClientChatMemberId);
+            }
+          }
+        );
+      }
       startStaffFallbackPoll();
       return;
     }
@@ -4947,14 +5236,14 @@
           return;
         }
 
-        if (data.type === 'staff:chat:message' && data.message) {
+        if ((data.type === 'staff:chat:message' || data.type === 'staff:chat:updated' || data.type === 'staff:chat:deleted') && data.message) {
           var ch = data.channel || data.message.channel || 'general';
           upsertStaffGroupMessage(ch, data.message);
           if (ch === activeStaffChannel && isTabVisible('tab-staff-chat')) {
             renderStaffGroupMessages(ch);
             var tipEl = document.getElementById('staffChatTypingIndicator');
             if (tipEl) tipEl.textContent = '';
-          } else {
+          } else if (data.type === 'staff:chat:message') {
             var myId = state.staffUser ? Number(state.staffUser.id) : -1;
             if (Number(data.message.sender_id) !== myId) {
               staffChatUnreadByChannel[ch] = Number(staffChatUnreadByChannel[ch] || 0) + 1;
@@ -4988,13 +5277,13 @@
           return;
         }
 
-        if (data.type === 'support:chat:message' && data.message && state.staffUser && isMdAdmin(state.staffUser.role)) {
+        if ((data.type === 'support:chat:message' || data.type === 'support:chat:updated' || data.type === 'support:chat:deleted') && data.message && state.staffUser && isMdAdmin(state.staffUser.role)) {
           var mid = Number(data.memberId || data.message.member_id);
           if (activeClientChatMemberId && mid === Number(activeClientChatMemberId)) {
             upsertAdminClientMessage(data.message);
             if (isTabVisible('tab-client-chat')) {
               renderAdminClientMessages();
-              if (String(data.message.sender_type) === 'member') {
+              if (data.type === 'support:chat:message' && String(data.message.sender_type) === 'member') {
                 apiFetch('/api/staff/client-chat/' + encodeURIComponent(mid) + '/read', {
                   method: 'POST',
                   body: JSON.stringify({})

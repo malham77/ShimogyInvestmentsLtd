@@ -641,7 +641,7 @@
     if (pathOnly === '/api/health' && verb === 'GET') {
       return Promise.resolve({
         status: 200,
-        data: { status: 'ok', database: 'postgres', supabaseUrl: SUPABASE_URL, timestamp: new Date().toISOString() }
+        data: { status: 'ok', database: 'postgres', timestamp: new Date().toISOString() }
       });
     }
 
@@ -786,45 +786,57 @@
         var isMetaAdmin = user.app_metadata && String(user.app_metadata.role || '').toLowerCase() === 'admin';
         var admInfo = { prefix: 'sb_adm_', role: 'admin', jwt: jwt, raw: 'sb_adm_' + jwt };
 
-        return rpcCall('is_shimogy_admin', {}, admInfo).then(function (rpcRes) {
+        return Promise.all([
+          rpcCall('is_shimogy_admin', {}, admInfo),
+          restGet('admin_users?select=id,email,name,role,approval_limit,is_active,staff_code&limit=200', admInfo)
+        ]).then(function (pair) {
+          var rpcRes = pair[0];
+          var allRows = Array.isArray(pair[1]) ? pair[1] : null;
           var isDbAdmin = Boolean(rpcRes && rpcRes.ok && rpcRes.data === true);
-          if (!isDbAdmin && !isMetaAdmin && !BOOTSTRAPPED_ADMINS[userEmail]) {
+          var row = allRows
+            ? allRows.find(function (a) { return String(a.email || '').trim().toLowerCase() === userEmail; })
+            : null;
+          var canBootstrapEmpty = allRows !== null && allRows.length === 0 && (isMetaAdmin || BOOTSTRAPPED_ADMINS[userEmail]);
+          if (!row && !canBootstrapEmpty) {
             return {
               status: 403,
-              data: { error: 'This Supabase Auth user (' + userEmail + ') is not authorized as a SHIMOGY administrator.' }
+              data: { error: 'This account (' + userEmail + ') is not authorized or has been removed from SHIMOGY staff.' }
             };
           }
-          saveRefreshToken(authRes.data.refresh_token || '');
-          return restGet('admin_users?email=ilike.' + encodeURIComponent(userEmail) + '&select=id,email,name,role,approval_limit,is_active,staff_code&limit=1', admInfo).then(function (rows) {
-            var row = rows && rows[0];
-            if (row && Number(row.is_active === undefined ? 1 : row.is_active) === 0) {
-              return { status: 403, data: { error: 'This staff account has been suspended. Contact an Administrator.' } };
-            }
-            var assignedRole = String((row && row.role) || 'admin').toLowerCase();
-            var requestedDept = String(b.selected_department || b.department || '').trim().toLowerCase();
-            if (!requestedDept || requestedDept === 'all') {
-              return { status: 400, data: { error: 'Please select your specific Staff Department before signing in.' } };
-            }
-            if (normalizeDeptKey(requestedDept) !== normalizeDeptKey(assignedRole)) {
-              return { status: 403, data: { error: 'Access denied: Your account belongs strictly to ' + normalizeDeptKey(assignedRole).toUpperCase() + '.' } };
-            }
+          if (!isDbAdmin && !canBootstrapEmpty) {
             return {
-              status: 200,
-              data: {
-                token: 'sb_adm_' + jwt,
-                refresh_token: authRes.data.refresh_token || '',
-                supabaseAuth: true,
-                admin: {
-                  id: (row && row.id) || user.id,
-                  email: userEmail,
-                  name: (row && row.name) || (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || 'SHIMOGY Staff',
-                  role: assignedRole,
-                  approval_limit: Number((row && row.approval_limit) || 0),
-                  staff_code: (row && row.staff_code) || ''
-                }
-              }
+              status: 403,
+              data: { error: 'This Supabase Auth user (' + userEmail + ') is not authorized as an active SHIMOGY administrator.' }
             };
-          });
+          }
+          if (row && Number(row.is_active === undefined ? 1 : row.is_active) === 0) {
+            return { status: 403, data: { error: 'This staff account has been suspended. Contact an Administrator.' } };
+          }
+          saveRefreshToken(authRes.data.refresh_token || '');
+          var assignedRole = String((row && row.role) || 'admin').toLowerCase();
+          var requestedDept = String(b.selected_department || b.department || '').trim().toLowerCase();
+          if (!requestedDept || requestedDept === 'all') {
+            return { status: 400, data: { error: 'Please select your specific Staff Department before signing in.' } };
+          }
+          if (normalizeDeptKey(requestedDept) !== normalizeDeptKey(assignedRole)) {
+            return { status: 403, data: { error: 'Access denied: Your account belongs strictly to ' + normalizeDeptKey(assignedRole).toUpperCase() + '.' } };
+          }
+          return {
+            status: 200,
+            data: {
+              token: 'sb_adm_' + jwt,
+              refresh_token: authRes.data.refresh_token || '',
+              supabaseAuth: true,
+              admin: {
+                id: (row && row.id) || user.id,
+                email: userEmail,
+                name: (row && row.name) || (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || 'SHIMOGY Staff',
+                role: assignedRole,
+                approval_limit: Number((row && row.approval_limit) || 0),
+                staff_code: (row && row.staff_code) || ''
+              }
+            }
+          };
         });
       });
     }
@@ -1185,59 +1197,134 @@
       }
 
       if (pathOnly === '/api/member/support-chat' && verb === 'GET') {
-        return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
-          if (!profRes.ok || !profRes.data || !profRes.data.member) {
-            return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+        return rpcCall('member_portal_get_support_chat', { p_token: tokenInfo.jwt ? '' : tokenInfo.raw }, tokenInfo).then(function (rpcRes) {
+          if (rpcRes.ok && rpcRes.data) {
+            if (!rpcRes.data.ok) return { status: rpcRes.data.status || 401, data: { error: rpcRes.data.error || 'Authentication required.' } };
+            return { status: 200, data: { messages: rpcRes.data.messages || [], unreadCount: Number(rpcRes.data.unreadCount || 0) } };
           }
-          var mem = profRes.data.member;
-          if (!tokenInfo.jwt) return { status: 200, data: { messages: [], unreadCount: 0 } };
-          return restGet('client_support_messages?member_id=eq.' + mem.id + '&order=id.asc&limit=200', tokenInfo).then(function (rows) {
-            var list = Array.isArray(rows) ? rows : [];
-            var unread = list.filter(function (m) { return m.sender_type === 'admin' && Number(m.is_read_by_member || 0) === 0; }).length;
-            return { status: 200, data: { messages: list, unreadCount: unread } };
+          if (!tokenInfo.jwt) {
+            return { status: rpcRes.status || 401, data: { error: (rpcRes.data && rpcRes.data.error) || 'Unable to load support chat.' } };
+          }
+          return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
+            if (!profRes.ok || !profRes.data || !profRes.data.member) {
+              return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+            }
+            var mem = profRes.data.member;
+            return restGet('client_support_messages?member_id=eq.' + mem.id + '&order=id.asc&limit=200', tokenInfo).then(function (rows) {
+              var list = Array.isArray(rows) ? rows : [];
+              var unread = list.filter(function (m) { return m.sender_type === 'admin' && Number(m.is_read_by_member || 0) === 0; }).length;
+              return { status: 200, data: { messages: list, unreadCount: unread } };
+            });
           });
         });
       }
 
       if (pathOnly === '/api/member/support-chat' && verb === 'POST') {
         var msgTxt = String(b.message || '').trim().slice(0, 2000);
+        var cidTxt = String(b.client_msg_id || '').trim().slice(0, 80);
         if (!msgTxt) return Promise.resolve({ status: 400, data: { error: 'Message cannot be empty.' } });
-        return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
-          if (!profRes.ok || !profRes.data || !profRes.data.member) {
-            return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+        return rpcCall('member_portal_send_support_chat', {
+          p_token: tokenInfo.jwt ? '' : tokenInfo.raw,
+          p_message: msgTxt,
+          p_client_msg_id: cidTxt
+        }, tokenInfo).then(function (rpcRes) {
+          if (rpcRes.ok && rpcRes.data) {
+            if (!rpcRes.data.ok) return { status: rpcRes.data.status || 400, data: { error: rpcRes.data.error || 'Unable to send message.' } };
+            return { status: rpcRes.data.duplicate ? 200 : 201, data: { message: rpcRes.data.message || {} } };
           }
-          var mem = profRes.data.member;
-          var msgCode = 'CSM-' + Date.now().toString(36).toUpperCase() + '-' + randomHex(2).toUpperCase();
-          return restPost('client_support_messages', {
-            message_code: msgCode,
-            member_id: mem.id,
-            member_name: mem.name,
-            member_phone: mem.phone,
-            sender_type: 'member',
-            sender_id: mem.id,
-            sender_name: mem.name,
-            message: msgTxt,
-            attachment_url: '',
-            is_read_by_admin: 0,
-            is_read_by_member: 1,
-            client_msg_id: String(b.client_msg_id || '').slice(0, 80),
-            created_at: nowTimestampISO()
+          if (!tokenInfo.jwt) {
+            return { status: rpcRes.status || 403, data: { error: (rpcRes.data && rpcRes.data.error) || 'Unable to send message.' } };
+          }
+          return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
+            if (!profRes.ok || !profRes.data || !profRes.data.member) {
+              return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+            }
+            var mem = profRes.data.member;
+            var msgCode = 'CSM-' + Date.now().toString(36).toUpperCase() + '-' + randomHex(2).toUpperCase();
+            return restPost('client_support_messages', {
+              message_code: msgCode,
+              member_id: mem.id,
+              member_name: mem.name,
+              member_phone: mem.phone,
+              sender_type: 'member',
+              sender_id: mem.id,
+              sender_name: mem.name,
+              message: msgTxt,
+              attachment_url: '',
+              is_read_by_admin: 0,
+              is_read_by_member: 1,
+              client_msg_id: cidTxt,
+              created_at: nowTimestampISO()
+            }, tokenInfo).then(function (r) {
+              if (!r.ok) return { status: r.status, data: r.data };
+              return { status: 201, data: { message: (r.data && r.data[0]) || { message: msgTxt, sender_type: 'member', sender_name: mem.name, created_at: nowTimestampISO() } } };
+            });
+          });
+        });
+      }
+
+      var mMemChatMsg = pathOnly.match(/^\/api\/member\/support-chat\/(\d+)$/);
+      if (mMemChatMsg && verb === 'PUT') {
+        var editMsgId = Number(mMemChatMsg[1]);
+        var editMsgTxt = String(b.message || '').trim().slice(0, 2000);
+        if (!editMsgTxt) return Promise.resolve({ status: 400, data: { error: 'Message cannot be empty.' } });
+        return rpcCall('member_portal_edit_support_chat', {
+          p_token: tokenInfo.jwt ? '' : tokenInfo.raw,
+          p_message_id: editMsgId,
+          p_message: editMsgTxt
+        }, tokenInfo).then(function (rpcRes) {
+          if (rpcRes.ok && rpcRes.data) {
+            if (!rpcRes.data.ok) return { status: rpcRes.data.status || 400, data: { error: rpcRes.data.error || 'Unable to edit message.' } };
+            return { status: 200, data: { message: rpcRes.data.message || {} } };
+          }
+          if (!tokenInfo.jwt) return { status: rpcRes.status || 403, data: { error: (rpcRes.data && rpcRes.data.error) || 'Unable to edit message.' } };
+          return restPatch('client_support_messages?id=eq.' + editMsgId + '&sender_type=eq.member', {
+            message: editMsgTxt,
+            is_edited: 1,
+            edited_at: nowTimestampISO()
           }, tokenInfo).then(function (r) {
-            if (!r.ok) return { status: r.status, data: r.data };
-            return { status: 201, data: { message: (r.data && r.data[0]) || { message: msgTxt, sender_type: 'member', sender_name: mem.name, created_at: nowTimestampISO() } } };
+            return r.ok ? { status: 200, data: { message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+          });
+        });
+      }
+
+      if (mMemChatMsg && verb === 'DELETE') {
+        var delMsgId = Number(mMemChatMsg[1]);
+        return rpcCall('member_portal_delete_support_chat', {
+          p_token: tokenInfo.jwt ? '' : tokenInfo.raw,
+          p_message_id: delMsgId
+        }, tokenInfo).then(function (rpcRes) {
+          if (rpcRes.ok && rpcRes.data) {
+            if (!rpcRes.data.ok) return { status: rpcRes.data.status || 400, data: { error: rpcRes.data.error || 'Unable to delete message.' } };
+            return { status: 200, data: { success: true, message: rpcRes.data.message || {} } };
+          }
+          if (!tokenInfo.jwt) return { status: rpcRes.status || 403, data: { error: (rpcRes.data && rpcRes.data.error) || 'Unable to delete message.' } };
+          return restPatch('client_support_messages?id=eq.' + delMsgId + '&sender_type=eq.member', {
+            message: 'This message was deleted',
+            attachment_url: '',
+            is_deleted: 1,
+            deleted_at: nowTimestampISO(),
+            deleted_by_name: 'Client'
+          }, tokenInfo).then(function (r) {
+            return r.ok ? { status: 200, data: { success: true, message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
           });
         });
       }
 
       if (pathOnly === '/api/member/support-chat/read' && verb === 'POST') {
-        return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
-          if (!profRes.ok || !profRes.data || !profRes.data.member) {
-            return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
-          }
-          var mem = profRes.data.member;
-          if (!tokenInfo.jwt) return { status: 200, data: { success: true } };
-          return restPatch('client_support_messages?member_id=eq.' + mem.id + '&sender_type=eq.admin&is_read_by_member=eq.0', { is_read_by_member: 1 }, tokenInfo).then(function () {
+        return rpcCall('member_portal_mark_support_chat_read', { p_token: tokenInfo.jwt ? '' : tokenInfo.raw }, tokenInfo).then(function (rpcRes) {
+          if (rpcRes.ok && rpcRes.data && rpcRes.data.ok) {
             return { status: 200, data: { success: true } };
+          }
+          if (!tokenInfo.jwt) return { status: 200, data: { success: true } };
+          return fetchMemberFullProfileRest(tokenInfo).then(function (profRes) {
+            if (!profRes.ok || !profRes.data || !profRes.data.member) {
+              return { status: profRes.status || 401, data: profRes.data || { error: 'Authentication required.' } };
+            }
+            var mem = profRes.data.member;
+            return restPatch('client_support_messages?member_id=eq.' + mem.id + '&sender_type=eq.admin&is_read_by_member=eq.0', { is_read_by_member: 1 }, tokenInfo).then(function () {
+              return { status: 200, data: { success: true } };
+            });
           });
         });
       }
@@ -1259,22 +1346,15 @@
             return { status: 401, data: { error: 'Admin session expired.' } };
           }
           var email = String(uRes.data.email).trim().toLowerCase();
-          return restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code&limit=50', tokenInfo).then(function (rows) {
-            var match = (rows || []).find(function (a) { return String(a.email || '').toLowerCase() === email; });
-            return {
-              status: 200,
-              data: {
-                admin: match || {
-                  id: uRes.data.id,
-                  email: email,
-                  name: (uRes.data.user_metadata && (uRes.data.user_metadata.full_name || uRes.data.user_metadata.name)) || 'SHIMOGY Staff',
-                  role: 'admin',
-                  approval_limit: 0,
-                  is_active: 1,
-                  staff_code: ''
-                }
-              }
-            };
+          return restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code&limit=100', tokenInfo).then(function (rows) {
+            var match = (rows || []).find(function (a) { return String(a.email || '').trim().toLowerCase() === email; });
+            if (!match) {
+              return { status: 401, data: { error: 'This staff account has been removed.' } };
+            }
+            if (Number(match.is_active === undefined ? 1 : match.is_active) === 0) {
+              return { status: 403, data: { error: 'This staff account has been suspended.' } };
+            }
+            return { status: 200, data: { admin: match } };
           });
         });
       }
@@ -1466,9 +1546,19 @@
 
       if (pathOnly === '/api/admin/overview' && verb === 'GET') {
         return authRequest('user', 'GET', undefined, tokenInfo.jwt).then(function (uRes) {
-          var email = String((uRes && uRes.data && uRes.data.email) || '').trim().toLowerCase();
-          return restGet('admin_users?email=ilike.' + encodeURIComponent(email) + '&select=role&limit=1', tokenInfo).then(function (aRows) {
-            var sDept = normalizeDeptKey((aRows && aRows[0] && aRows[0].role) || 'admin');
+          if (!uRes.ok || !uRes.data || !uRes.data.email) {
+            return { status: 401, data: { error: 'Admin session expired.' } };
+          }
+          var email = String(uRes.data.email).trim().toLowerCase();
+          return restGet('admin_users?email=ilike.' + encodeURIComponent(email) + '&select=role,is_active&limit=1', tokenInfo).then(function (aRows) {
+            var aRow = aRows && aRows[0];
+            if (!aRow) {
+              return { status: 401, data: { error: 'This staff account has been removed.' } };
+            }
+            if (Number(aRow.is_active === undefined ? 1 : aRow.is_active) === 0) {
+              return { status: 403, data: { error: 'This staff account has been suspended.' } };
+            }
+            var sDept = normalizeDeptKey(aRow.role || 'admin');
             if (sDept === 'finance') {
               return { status: 403, data: { error: 'Access denied: Finance Officers operate in execution and ledger workspaces.' } };
             }
@@ -1515,7 +1605,6 @@
                 status: 200,
                 data: {
                   databaseMode: 'postgres',
-                  supabaseUrl: SUPABASE_URL,
                   settings: settings,
                   members: members,
                   investments: investments,
@@ -2417,14 +2506,15 @@
           var email = String(uRes.data.email).trim().toLowerCase();
           return restGet('admin_users?email=ilike.' + encodeURIComponent(email) + '&select=id,email,name,role,approval_limit,is_active,staff_code&limit=1', tokenInfo).then(function (rows) {
             var row = rows && rows[0];
-            if (row && Number(row.is_active === undefined ? 1 : row.is_active) === 0) return { suspended: true };
+            if (!row) return null;
+            if (Number(row.is_active === undefined ? 1 : row.is_active) === 0) return { suspended: true };
             return {
-              id: Number((row && row.id) || 1),
+              id: Number(row.id),
               email: email,
-              name: String((row && row.name) || 'SHIMOGY Staff'),
-              role: String((row && row.role) || 'admin').toLowerCase(),
-              approval_limit: Number((row && row.approval_limit) || 0),
-              staff_code: String((row && row.staff_code) || '')
+              name: String(row.name || 'SHIMOGY Staff'),
+              role: String(row.role || 'admin').toLowerCase(),
+              approval_limit: Number(row.approval_limit || 0),
+              staff_code: String(row.staff_code || '')
             };
           });
         });
@@ -3189,6 +3279,47 @@
           });
         }
 
+        var mGcMsgSb = pathOnly.match(/^\/api\/staff\/group-chat\/(\d+)$/);
+        if (mGcMsgSb && (verb === 'PUT' || verb === 'DELETE')) {
+          var gcMsgId = Number(mGcMsgSb[1]);
+          return restGet('staff_group_messages?id=eq.' + gcMsgId + '&limit=1', tokenInfo).then(function (rows) {
+            var row = rows && rows[0];
+            if (!row) return { status: 404, data: { error: 'Message not found.' } };
+            if (String(row.channel || '') === 'leadership' && !isMdOrAdmin(staff.role)) {
+              return { status: 403, data: { error: 'Access denied.' } };
+            }
+            if (verb === 'PUT') {
+              if (Number(row.sender_id) !== Number(staff.id)) {
+                return { status: 403, data: { error: 'You can only edit your own sent messages.' } };
+              }
+              if (Number(row.is_deleted || 0) === 1) {
+                return { status: 400, data: { error: 'Deleted messages cannot be edited.' } };
+              }
+              var nxtGcTxt = String(b.message || '').trim().slice(0, 2000);
+              if (!nxtGcTxt && !row.attachment_url) return { status: 400, data: { error: 'Message cannot be empty.' } };
+              return restPatch('staff_group_messages?id=eq.' + gcMsgId, {
+                message: nxtGcTxt,
+                is_edited: 1,
+                edited_at: nowTimestampISO()
+              }, tokenInfo).then(function (r) {
+                return r.ok ? { status: 200, data: { message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+              });
+            }
+            if (Number(row.sender_id) !== Number(staff.id) && !isMdOrAdmin(staff.role)) {
+              return { status: 403, data: { error: 'You can only delete your own sent messages.' } };
+            }
+            return restPatch('staff_group_messages?id=eq.' + gcMsgId, {
+              message: 'This message was deleted',
+              attachment_url: '',
+              is_deleted: 1,
+              deleted_at: nowTimestampISO(),
+              deleted_by_name: staff.name
+            }, tokenInfo).then(function (r) {
+              return r.ok ? { status: 200, data: { success: true, message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+            });
+          });
+        }
+
         if (pathOnly === '/api/staff/client-chat' && verb === 'GET') {
           if (!isMdOrAdmin(staff.role)) return { status: 403, data: { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' } };
           return Promise.all([
@@ -3200,8 +3331,15 @@
             var byMem = {};
             msgs.forEach(function (m) {
               var id = Number(m.member_id);
-              if (!byMem[id]) byMem[id] = { unread: 0, last_message: m.message, last_sender_type: m.sender_type, last_at: m.created_at };
-              if (m.sender_type === 'member' && Number(m.is_read_by_admin || 0) === 0) byMem[id].unread += 1;
+              if (!byMem[id]) {
+                byMem[id] = {
+                  unread: 0,
+                  last_message: Number(m.is_deleted || 0) === 1 ? 'This message was deleted' : m.message,
+                  last_sender_type: m.sender_type,
+                  last_at: m.created_at
+                };
+              }
+              if (m.sender_type === 'member' && Number(m.is_read_by_admin || 0) === 0 && Number(m.is_deleted || 0) === 0) byMem[id].unread += 1;
             });
             var threads = mems.map(function (m) {
               var st = byMem[Number(m.id)] || {};
@@ -3216,6 +3354,43 @@
           if (!isMdOrAdmin(staff.role)) return { status: 403, data: { error: 'Access denied: MD & Admin only.' } };
           return restPatch('client_support_messages?member_id=eq.' + mCcReadSb[1] + '&sender_type=eq.member&is_read_by_admin=eq.0', { is_read_by_admin: 1 }, tokenInfo).then(function () {
             return { status: 200, data: { success: true } };
+          });
+        }
+
+        var mCcMsgSb = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/(\d+)$/);
+        if (mCcMsgSb && (verb === 'PUT' || verb === 'DELETE')) {
+          if (!isMdOrAdmin(staff.role)) return { status: 403, data: { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' } };
+          var cMemId = Number(mCcMsgSb[1]);
+          var cMsgId = Number(mCcMsgSb[2]);
+          return restGet('client_support_messages?id=eq.' + cMsgId + '&member_id=eq.' + cMemId + '&limit=1', tokenInfo).then(function (rows) {
+            var row = rows && rows[0];
+            if (!row) return { status: 404, data: { error: 'Message not found.' } };
+            if (verb === 'PUT') {
+              if (String(row.sender_type || '').toLowerCase() !== 'admin') {
+                return { status: 403, data: { error: 'You can only edit SHIMOGY Admin messages.' } };
+              }
+              if (Number(row.is_deleted || 0) === 1) {
+                return { status: 400, data: { error: 'Deleted messages cannot be edited.' } };
+              }
+              var nxtAdmMsg = String(b.message || '').trim().slice(0, 2000);
+              if (!nxtAdmMsg) return { status: 400, data: { error: 'Message cannot be empty.' } };
+              return restPatch('client_support_messages?id=eq.' + cMsgId, {
+                message: nxtAdmMsg,
+                is_edited: 1,
+                edited_at: nowTimestampISO()
+              }, tokenInfo).then(function (r) {
+                return r.ok ? { status: 200, data: { message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+              });
+            }
+            return restPatch('client_support_messages?id=eq.' + cMsgId, {
+              message: 'This message was deleted',
+              attachment_url: '',
+              is_deleted: 1,
+              deleted_at: nowTimestampISO(),
+              deleted_by_name: staff.name
+            }, tokenInfo).then(function (r) {
+              return r.ok ? { status: 200, data: { success: true, message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+            });
           });
         }
 
@@ -3264,14 +3439,80 @@
     return Promise.resolve(null);
   }
 
+  function subscribeRealtime(rawToken, tables, onChange) {
+    var closed = false;
+    var ws = null;
+    var hb = null;
+    var rec = null;
+    var refCounter = 1;
+    var tokenInfo = unwrapToken(rawToken);
+    var tableList = Array.isArray(tables) && tables.length ? tables : ['staff_group_messages', 'client_support_messages'];
+
+    function connect() {
+      if (closed || typeof window.WebSocket !== 'function') return;
+      try {
+        var wsBase = SUPABASE_URL.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+        ws = new window.WebSocket(wsBase + '/realtime/v1/websocket?apikey=' + encodeURIComponent(SUPABASE_ANON_KEY) + '&vsn=1.0.0');
+        ws.onopen = function () {
+          if (closed || !ws) return;
+          if (tokenInfo.jwt) {
+            ws.send(JSON.stringify({ topic: 'realtime:shimogy-chat', event: 'access_token', payload: { access_token: tokenInfo.jwt }, ref: String(refCounter++) }));
+          }
+          var pgChanges = tableList.map(function (tbl) {
+            return { event: '*', schema: 'public', table: tbl };
+          });
+          ws.send(JSON.stringify({
+            topic: 'realtime:shimogy-chat',
+            event: 'phx_join',
+            payload: { config: { postgres_changes: pgChanges }, access_token: tokenInfo.jwt || SUPABASE_ANON_KEY },
+            ref: String(refCounter++)
+          }));
+          if (hb) clearInterval(hb);
+          hb = setInterval(function () {
+            if (ws && ws.readyState === 1) {
+              try {
+                ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(refCounter++) }));
+              } catch (_e) {}
+            }
+          }, 25000);
+        };
+        ws.onmessage = function (ev) {
+          try {
+            var pkt = JSON.parse(String(ev.data || '{}'));
+            if (pkt && pkt.event === 'postgres_changes' && pkt.payload) {
+              var chg = pkt.payload.data || pkt.payload;
+              if (typeof onChange === 'function') onChange(chg);
+            }
+          } catch (_e) {}
+        };
+        ws.onclose = function () {
+          if (hb) { clearInterval(hb); hb = null; }
+          if (!closed) rec = setTimeout(connect, 4000);
+        };
+        ws.onerror = function () {};
+      } catch (_e) {}
+    }
+
+    connect();
+    return function unsubscribe() {
+      closed = true;
+      if (hb) clearInterval(hb);
+      if (rec) clearTimeout(rec);
+      if (ws) {
+        try { ws.close(); } catch (_e) {}
+        ws = null;
+      }
+    };
+  }
+
   window.ShimogySupabase = {
-    url: SUPABASE_URL,
     anonKey: SUPABASE_ANON_KEY,
     isConfigured: function () { return true; },
     isSchemaReady: function () { return !schemaMissing; },
     getPublicSiteData: getPublicSiteData,
     createServiceRequest: createServiceRequest,
     createDeletionRequest: createDeletionRequest,
+    subscribeRealtime: subscribeRealtime,
     handleApi: handleApi
   };
 })();
