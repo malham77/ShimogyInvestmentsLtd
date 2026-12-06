@@ -884,6 +884,20 @@ CREATE TABLE IF NOT EXISTS client_support_messages (
   client_msg_id TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id BIGSERIAL PRIMARY KEY,
+  account_type TEXT NOT NULL,
+  user_id BIGINT NOT NULL,
+  identifier TEXT NOT NULL DEFAULT '',
+  code_hash TEXT NOT NULL,
+  delivery_channel TEXT NOT NULL DEFAULT 'code',
+  issued_by TEXT NOT NULL DEFAULT 'self',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  used_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
 `;
 
 export const PG_RLS_SQL = `
@@ -927,6 +941,7 @@ ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE board_room_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_group_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE client_support_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -939,7 +954,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
   communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
-  staff_group_messages, client_support_messages
+  staff_group_messages, client_support_messages, password_reset_tokens
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -1180,6 +1195,9 @@ CREATE POLICY "Admin full staff_group_messages" ON staff_group_messages FOR ALL 
 
 DROP POLICY IF EXISTS "Admin full client_support_messages" ON client_support_messages;
 CREATE POLICY "Admin full client_support_messages" ON client_support_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full password_reset_tokens" ON password_reset_tokens;
+CREATE POLICY "Admin full password_reset_tokens" ON password_reset_tokens FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;
@@ -1735,6 +1753,7 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS board_room_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_code TEXT UNIQUE NOT NULL, parent_id INTEGER, sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', target_department TEXT NOT NULL DEFAULT 'all', priority TEXT NOT NULL DEFAULT 'normal', subject TEXT NOT NULL, message TEXT NOT NULL, reference_code TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', resolved_by_name TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_type TEXT NOT NULL, user_id INTEGER NOT NULL, identifier TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, delivery_channel TEXT NOT NULL DEFAULT 'code', issued_by TEXT NOT NULL DEFAULT 'self', attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
     `);
 
     this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");

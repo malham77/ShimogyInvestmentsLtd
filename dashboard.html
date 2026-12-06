@@ -204,6 +204,7 @@
             </div>
             <div id="memberLoginFeedback" role="status" aria-live="polite"></div>
             <button type="submit" class="btn btn-primary btn-full">Sign In to Portfolio</button>
+            <button type="button" id="openMemberForgotPassBtn" class="btn btn-outline btn-sm btn-full" style="margin-top:8px;">Forgot Password? Reset via Code or Email</button>
           </form>
 
           <div class="alert-box alert-info" style="margin-top:18px;font-size:0.84rem;">
@@ -676,6 +677,49 @@
         </div>
         <div id="changePassFeedback" role="status" aria-live="polite"></div>
         <button type="submit" class="btn btn-primary btn-full">Update Password</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Client Forgot Password Modal -->
+  <div id="memberForgotPasswordModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="memForgotPassTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="memForgotPassTitle">Reset Client Portal Password</h3>
+        <button type="button" id="closeMemForgotPassModalBtn" class="modal-close-btn" aria-label="Close forgot password modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p style="font-size:0.86rem;color:var(--text-muted);margin:0 0 12px;line-height:1.5;">
+        Enter your registered phone number or email to receive a 6-digit recovery code (valid for 15 minutes), or obtain a one-time code from our Kawempe Tula Operations Desk.
+      </p>
+      <form id="memberForgotPasswordForm">
+        <div class="form-field">
+          <label for="memForgotPhoneOrEmail">Registered Phone Number or Email</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="text" id="memForgotPhoneOrEmail" required placeholder="0752259416 or client@email.com" style="flex:1 1 200px;" />
+            <button type="button" id="memReqResetCodeBtn" class="btn btn-outline btn-sm" style="min-height:44px;">Request Code</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="memResetCodeInput">6-Digit Recovery Code</label>
+          <input type="text" id="memResetCodeInput" inputmode="numeric" maxlength="10" required placeholder="Enter 6-digit code" class="font-mono-num" />
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="memResetNewPass">New Password (min 4 chars)</label>
+            <input type="password" id="memResetNewPass" minlength="4" required autocomplete="new-password" />
+          </div>
+          <div class="form-field">
+            <label for="memResetConfirmPass">Confirm Password</label>
+            <input type="password" id="memResetConfirmPass" minlength="4" required autocomplete="new-password" />
+          </div>
+        </div>
+        <div id="memForgotPassFeedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+          <button type="button" id="cancelMemForgotPassModalBtn" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Confirm Password Reset</button>
+        </div>
       </form>
     </div>
   </div>

@@ -731,6 +731,42 @@
       });
     }
 
+    if (pathOnly === '/api/auth/request-password-reset' && verb === 'POST') {
+      var reqAcctType = String(b.accountType || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+      var reqIdent = String(b.identifier || b.email || b.phone || '').trim();
+      if (!reqIdent) {
+        return Promise.resolve({ status: 400, data: { error: 'Enter your registered email or phone number.' } });
+      }
+      if (reqIdent.indexOf('@') !== -1) {
+        return authRequest('recover', 'POST', { email: reqIdent.toLowerCase() }).then(function () {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              accountType: reqAcctType,
+              emailResetDispatched: true,
+              message: 'If an email-registered account matches, a Supabase password recovery email has been dispatched. For 6-digit recovery codes, contact the SHIMOGY Admin Desk.'
+            }
+          };
+        });
+      }
+      return Promise.resolve({
+        status: 200,
+        data: {
+          success: true,
+          accountType: reqAcctType,
+          message: 'If your phone matches a registered account, request a 6-digit recovery code from the SHIMOGY Operations Desk or sign in via the main app server.'
+        }
+      });
+    }
+
+    if (pathOnly === '/api/auth/confirm-password-reset' && verb === 'POST') {
+      return Promise.resolve({
+        status: 503,
+        data: { error: '6-digit recovery code confirmation requires the live SHIMOGY API server or an emailed recovery link.' }
+      });
+    }
+
     // ============================================================
     // ADMIN & CLIENT PORTAL SIGN-IN ENDPOINTS
     // ============================================================
@@ -1252,20 +1288,133 @@
       if (pathOnly === '/api/admin/admins' && verb === 'POST') {
         var addEmail = String(b.email || '').trim().toLowerCase();
         var addName = String(b.name || 'SHIMOGY Administrator').trim().slice(0, 120);
+        var addRole = String(b.role || 'admin').trim().toLowerCase();
+        if (!['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(addRole)) addRole = 'admin';
+        var addPhone = String(b.phone || '').trim().slice(0, 40);
+        var addLimit = Math.max(0, Math.round(Number(b.approval_limit || 0) || 0));
         if (!addEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addEmail)) {
           return Promise.resolve({ status: 400, data: { error: 'Please enter a valid administrator email address.' } });
         }
-        return restPost('admin_users', { email: addEmail, name: addName, password_hash: 'supabase_auth' }, tokenInfo).then(function (r) {
+        var genStaffCode = 'STF-' + addRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
+        return restPost('admin_users', {
+          email: addEmail,
+          name: addName,
+          password_hash: 'supabase_auth',
+          role: addRole,
+          approval_limit: addLimit,
+          is_active: 1,
+          phone: addPhone,
+          staff_code: genStaffCode
+        }, tokenInfo).then(function (r) {
           if (!r.ok) return { status: r.status, data: r.data };
-          var row = Array.isArray(r.data) && r.data[0] ? r.data[0] : { id: Date.now(), email: addEmail, name: addName };
+          var row = Array.isArray(r.data) && r.data[0] ? r.data[0] : { id: Date.now(), email: addEmail, name: addName, role: addRole, is_active: 1, staff_code: genStaffCode };
           return { status: 201, data: row };
+        });
+      }
+
+      var mEditAdm = pathOnly.match(/^\/api\/admin\/admins\/(\d+)$/);
+      if (mEditAdm && verb === 'PUT') {
+        var updAdmId = Number(mEditAdm[1]);
+        return Promise.all([
+          authRequest('user', 'GET', undefined, tokenInfo.jwt),
+          restGet('admin_users?id=eq.' + updAdmId + '&limit=1', tokenInfo)
+        ]).then(function (pair) {
+          var curEmail = String((pair[0] && pair[0].data && pair[0].data.email) || '').trim().toLowerCase();
+          var targetRow = pair[1] && pair[1][0];
+          if (!targetRow) return { status: 404, data: { error: 'Administrator or staff account not found.' } };
+          var isSelf = String(targetRow.email || '').toLowerCase() === curEmail;
+          var nextEmail = b.email !== undefined ? String(b.email || '').trim().toLowerCase() : String(targetRow.email || '').toLowerCase();
+          if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+            return { status: 400, data: { error: 'Please enter a valid email address.' } };
+          }
+          var nextRole = b.role !== undefined ? String(b.role || '').trim().toLowerCase() : String(targetRow.role || 'admin').toLowerCase();
+          if (!['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(nextRole)) {
+            return { status: 400, data: { error: 'Invalid staff or admin role selected.' } };
+          }
+          var nextActive = b.is_active !== undefined ? (Number(b.is_active) === 0 || b.is_active === false ? 0 : 1) : Number(targetRow.is_active === 0 ? 0 : 1);
+          if (isSelf && nextActive === 0) {
+            return { status: 400, data: { error: 'You cannot suspend your own currently signed-in account.' } };
+          }
+          if (isSelf && !isMdOrAdmin(nextRole)) {
+            return { status: 400, data: { error: 'You cannot downgrade your own MD / Admin role.' } };
+          }
+          var nextName = b.name !== undefined ? String(b.name || '').trim().slice(0, 120) : targetRow.name;
+          if (!nextName) return { status: 400, data: { error: 'Staff name cannot be empty.' } };
+          var dupPromise = nextEmail !== String(targetRow.email || '').toLowerCase()
+            ? restGet('admin_users?email=ilike.' + encodeURIComponent(nextEmail) + '&id=neq.' + updAdmId + '&select=id&limit=1', tokenInfo)
+            : Promise.resolve([]);
+          return dupPromise.then(function (dups) {
+            if (Array.isArray(dups) && dups.length) {
+              return { status: 409, data: { error: 'Another staff or admin account already uses that email address.' } };
+            }
+            var patchObj = {
+              email: nextEmail,
+              name: nextName,
+              role: nextRole,
+              approval_limit: b.approval_limit !== undefined ? Math.max(0, Math.round(Number(b.approval_limit) || 0)) : Number(targetRow.approval_limit || 0),
+              is_active: nextActive,
+              phone: b.phone !== undefined ? String(b.phone || '').trim().slice(0, 40) : (targetRow.phone || '')
+            };
+            return restPatch('admin_users?id=eq.' + updAdmId, patchObj, tokenInfo).then(function (pRes) {
+              if (!pRes.ok) return { status: pRes.status, data: pRes.data };
+              return { status: 200, data: { success: true, admin: (pRes.data && pRes.data[0]) || Object.assign({}, targetRow, patchObj) } };
+            });
+          });
+        });
+      }
+
+      var mAdmRst = pathOnly.match(/^\/api\/admin\/admins\/(\d+)\/(reset-password|issue-reset-code)$/);
+      if (mAdmRst && verb === 'POST') {
+        var rstAdmId = Number(mAdmRst[1]);
+        var rstMode = mAdmRst[2];
+        return restGet('admin_users?id=eq.' + rstAdmId + '&select=id,email,name&limit=1', tokenInfo).then(function (rows) {
+          var targetAdm = rows && rows[0];
+          if (!targetAdm) return { status: 404, data: { error: 'Administrator or staff account not found.' } };
+          if (rstMode === 'reset-password') {
+            return authRequest('recover', 'POST', { email: String(targetAdm.email || '').toLowerCase() }).then(function () {
+              return {
+                status: 200,
+                data: {
+                  success: true,
+                  message: 'Supabase Auth password recovery link sent to ' + targetAdm.email + '. (Direct password override requires the live Node server.)'
+                }
+              };
+            });
+          }
+          return authRequest('recover', 'POST', { email: String(targetAdm.email || '').toLowerCase() }).then(function () {
+            return {
+              status: 200,
+              data: {
+                success: true,
+                deliveryChannel: 'EMAIL',
+                message: 'Password recovery email dispatched to ' + targetAdm.email + ' via Supabase Auth.'
+              }
+            };
+          });
         });
       }
 
       var mDelAdm = pathOnly.match(/^\/api\/admin\/admins\/(\d+)$/);
       if (mDelAdm && verb === 'DELETE') {
-        return restDelete('admin_users?id=eq.' + Number(mDelAdm[1]), tokenInfo).then(function (r) {
-          return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+        var delAdmId = Number(mDelAdm[1]);
+        return Promise.all([
+          authRequest('user', 'GET', undefined, tokenInfo.jwt),
+          restGet('admin_users?select=id,email,role,is_active', tokenInfo)
+        ]).then(function (pair) {
+          var curEmail = String((pair[0] && pair[0].data && pair[0].data.email) || '').trim().toLowerCase();
+          var allRows = Array.isArray(pair[1]) ? pair[1] : [];
+          var targetRow = allRows.find(function (a) { return Number(a.id) === delAdmId; });
+          if (!targetRow) return { status: 404, data: { error: 'Administrator or staff account not found.' } };
+          if (String(targetRow.email || '').toLowerCase() === curEmail) {
+            return { status: 400, data: { error: 'You cannot delete the currently signed-in administrator account.' } };
+          }
+          var activeAdmins = allRows.filter(function (a) { return isMdOrAdmin(a.role) && Number(a.is_active === 0 ? 0 : 1) === 1; });
+          if (isMdOrAdmin(targetRow.role) && Number(targetRow.is_active === 0 ? 0 : 1) === 1 && activeAdmins.length <= 1) {
+            return { status: 400, data: { error: 'At least one active administrator account must remain.' } };
+          }
+          return restDelete('admin_users?id=eq.' + delAdmId, tokenInfo).then(function (r) {
+            return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+          });
         });
       }
 
@@ -1829,6 +1978,62 @@
             });
           });
         }
+      }
+
+      var mMemRst = pathOnly.match(/^\/api\/admin\/members\/(\d+)\/(reset-password|issue-reset-code)$/);
+      if (mMemRst && verb === 'POST') {
+        var rstMemId = Number(mMemRst[1]);
+        var rstMemMode = mMemRst[2];
+        return restGet('members?id=eq.' + rstMemId + '&limit=1', tokenInfo).then(function (rows) {
+          var targetMem = rows && rows[0];
+          if (!targetMem) return { status: 404, data: { error: 'Client not found.' } };
+          if (rstMemMode === 'issue-reset-code') {
+            if (targetMem.email) {
+              return authRequest('recover', 'POST', { email: String(targetMem.email).toLowerCase() }).then(function () {
+                return { status: 200, data: { success: true, deliveryChannel: 'EMAIL', message: 'Recovery email sent to ' + targetMem.email + '.' } };
+              });
+            }
+            return { status: 503, data: { error: 'One-time 6-digit recovery codes require the live SHIMOGY API server.' } };
+          }
+          var nextMemPass = String(b.newPassword || b.password || '').trim();
+          if (nextMemPass.length < 4) {
+            return { status: 400, data: { error: 'New client password must be at least 4 characters.' } };
+          }
+          var pgHash = hashPgPassword(nextMemPass);
+          var nowTs = nowTimestampISO();
+          return restPatch('members?id=eq.' + rstMemId, {
+            pg_pass_hash: pgHash,
+            password_hash: pgHash,
+            password_updated_at: nowTs,
+            password_changed_by: 'Admin'
+          }, tokenInfo).then(function (pRes) {
+            if (!pRes.ok) return { status: pRes.status, data: pRes.data };
+            return Promise.all([
+              restPost('client_password_changes', {
+                member_id: rstMemId,
+                member_name: targetMem.name,
+                member_phone: targetMem.phone,
+                member_email: targetMem.email || '',
+                changed_by: 'Admin',
+                change_source: 'admin_reset',
+                change_note: String(b.note || 'Admin reset client portal password.').trim().slice(0, 200),
+                changed_at: nowTs
+              }, tokenInfo, 'return=minimal'),
+              restPost('client_notifications', {
+                member_id: rstMemId,
+                member_phone: targetMem.phone,
+                notif_type: 'security_alert',
+                cycle_name: 'Portal Password Reset',
+                title: 'Portal Password Updated',
+                message: 'Your SHIMOGY Client Portal password was reset by an Administrator.',
+                is_read: 0,
+                created_at: nowTs
+              }, tokenInfo, 'return=minimal')
+            ]).then(function () {
+              return { status: 200, data: { success: true, message: 'Client password reset successfully.' } };
+            });
+          });
+        });
       }
 
       // Investments CRUD
@@ -2526,14 +2731,53 @@
         var mStaffUser = pathOnly.match(/^\/api\/staff\/users\/(\d+)$/);
         if (mStaffUser && verb === 'PUT') {
           if (!isMdOrAdmin(staff.role)) return { status: 403, data: { error: 'Only MD & Board / Admin can update staff accounts.' } };
-          return restPatch('admin_users?id=eq.' + mStaffUser[1], {
-            name: b.name ? String(b.name).trim() : undefined,
-            role: b.role ? String(b.role).toLowerCase() : undefined,
-            approval_limit: b.approval_limit !== undefined ? Math.max(0, Math.round(Number(b.approval_limit) || 0)) : undefined,
-            is_active: b.is_active !== undefined ? (b.is_active ? 1 : 0) : undefined
-          }, tokenInfo).then(function (r) {
-            if (r.ok) writeAuditSb(staff, 'STAFF_USER_UPDATED', 'admin_users', mStaffUser[1], String(b.reason || ''));
-            return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+          var suId = Number(mStaffUser[1]);
+          return restGet('admin_users?id=eq.' + suId + '&limit=1', tokenInfo).then(function (rows) {
+            var curTarget = rows && rows[0];
+            if (!curTarget) return { status: 404, data: { error: 'Staff user not found.' } };
+            var nextSuEmail = b.email !== undefined ? String(b.email || '').trim().toLowerCase() : String(curTarget.email || '').toLowerCase();
+            if (!nextSuEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextSuEmail)) {
+              return { status: 400, data: { error: 'Valid staff email address is required.' } };
+            }
+            var nextSuRole = b.role !== undefined ? String(b.role || '').trim().toLowerCase() : String(curTarget.role || 'operations').toLowerCase();
+            var nextSuActive = b.is_active !== undefined ? (Number(b.is_active) === 0 || b.is_active === false ? 0 : 1) : Number(curTarget.is_active === 0 ? 0 : 1);
+            if (suId === Number(staff.id) && nextSuActive === 0) {
+              return { status: 400, data: { error: 'You cannot suspend your own signed-in staff account.' } };
+            }
+            if (suId === Number(staff.id) && !isMdOrAdmin(nextSuRole)) {
+              return { status: 400, data: { error: 'You cannot downgrade your own MD / Admin role.' } };
+            }
+            return restPatch('admin_users?id=eq.' + suId, {
+              email: nextSuEmail,
+              name: b.name ? String(b.name).trim() : curTarget.name,
+              role: nextSuRole,
+              approval_limit: b.approval_limit !== undefined ? Math.max(0, Math.round(Number(b.approval_limit) || 0)) : curTarget.approval_limit,
+              is_active: nextSuActive,
+              phone: b.phone !== undefined ? String(b.phone || '').trim() : (curTarget.phone || '')
+            }, tokenInfo).then(function (r) {
+              if (r.ok) writeAuditSb(staff, 'STAFF_USER_UPDATED', 'admin_users', String(suId), String(b.reason || ''));
+              return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+            });
+          });
+        }
+        if (mStaffUser && verb === 'DELETE') {
+          if (!isMdOrAdmin(staff.role)) return { status: 403, data: { error: 'Only MD & Board / Admin can remove staff accounts.' } };
+          var delSuId = Number(mStaffUser[1]);
+          if (delSuId === Number(staff.id)) {
+            return { status: 400, data: { error: 'You cannot delete your own currently signed-in account.' } };
+          }
+          return restGet('admin_users?select=id,email,role,is_active', tokenInfo).then(function (allStaff) {
+            var list = Array.isArray(allStaff) ? allStaff : [];
+            var target = list.find(function (u) { return Number(u.id) === delSuId; });
+            if (!target) return { status: 404, data: { error: 'Staff account not found.' } };
+            var activeAdmins = list.filter(function (u) { return isMdOrAdmin(u.role) && Number(u.is_active === 0 ? 0 : 1) === 1; });
+            if (isMdOrAdmin(target.role) && Number(target.is_active === 0 ? 0 : 1) === 1 && activeAdmins.length <= 1) {
+              return { status: 400, data: { error: 'At least one active administrator account must remain.' } };
+            }
+            return restDelete('admin_users?id=eq.' + delSuId, tokenInfo).then(function (r) {
+              if (r.ok) writeAuditSb(staff, 'STAFF_USER_DELETED', 'admin_users', target.email || String(delSuId));
+              return r.ok ? { status: 200, data: { success: true } } : { status: r.status, data: r.data };
+            });
           });
         }
 

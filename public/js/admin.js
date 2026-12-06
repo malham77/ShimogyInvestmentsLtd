@@ -416,6 +416,7 @@
       if (secEmailEl && !secEmailEl.dataset.userEdited) {
         secEmailEl.value = state.currentAdminEmail;
       }
+      loadAuthorizedAdmins();
     }
     closeMobileSidebar();
   }
@@ -1377,6 +1378,7 @@
           '<td>' + site.escapeHtml(m.status) + '</td>' +
           '<td><div class="table-actions">' +
             '<button type="button" class="btn btn-outline btn-sm inspect-mem-btn" data-phone="' + site.escapeHtml(m.phone || m.email) + '">Update Client</button>' +
+            '<button type="button" class="btn btn-outline btn-sm reset-mem-pass-btn" data-id="' + site.escapeHtml(m.id) + '" data-name="' + site.escapeHtml(m.name || '') + '" data-phone="' + site.escapeHtml(m.phone || '') + '" data-email="' + site.escapeHtml(m.email || '') + '">Reset Pass</button>' +
             '<button type="button" class="btn btn-danger btn-sm del-mem-btn" data-id="' + site.escapeHtml(m.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
@@ -1386,6 +1388,17 @@
     tbody.querySelectorAll('.inspect-mem-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         inspectMemberByPhone(btn.getAttribute('data-phone'));
+      });
+    });
+
+    tbody.querySelectorAll('.reset-mem-pass-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openTargetResetModal('member', {
+          id: btn.getAttribute('data-id'),
+          name: btn.getAttribute('data-name'),
+          phone: btn.getAttribute('data-phone'),
+          email: btn.getAttribute('data-email')
+        });
       });
     });
 
@@ -1861,6 +1874,103 @@
         fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error. Please try again.') + '</div>';
       });
   });
+
+  function openAdminForgotPasswordModal() {
+    var modal = document.getElementById('adminForgotPasswordModal');
+    if (!modal) return;
+    var loginEmail = document.getElementById('adminEmailInput') ? document.getElementById('adminEmailInput').value.trim() : '';
+    var targetEmailEl = document.getElementById('admForgotEmailInput');
+    if (targetEmailEl && loginEmail) targetEmailEl.value = loginEmail;
+    var codeEl = document.getElementById('admResetCodeInput');
+    var p1El = document.getElementById('admResetNewPass');
+    var p2El = document.getElementById('admResetConfirmPass');
+    var fbEl = document.getElementById('admForgotPassFeedback');
+    if (codeEl) codeEl.value = '';
+    if (p1El) p1El.value = '';
+    if (p2El) p2El.value = '';
+    if (fbEl) fbEl.innerHTML = '';
+    site.openModal(modal);
+  }
+
+  var openAdmForgotBtn = document.getElementById('openAdminForgotPassBtn');
+  if (openAdmForgotBtn) openAdmForgotBtn.addEventListener('click', openAdminForgotPasswordModal);
+  var closeAdmForgotBtn = document.getElementById('closeAdminForgotPassBtn');
+  if (closeAdmForgotBtn) closeAdmForgotBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminForgotPasswordModal')); });
+  var cancelAdmForgotBtn = document.getElementById('cancelAdminForgotPassBtn');
+  if (cancelAdmForgotBtn) cancelAdmForgotBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminForgotPasswordModal')); });
+
+  var admReqCodeBtn = document.getElementById('admReqResetCodeBtn');
+  if (admReqCodeBtn) {
+    admReqCodeBtn.addEventListener('click', function () {
+      var emailEl = document.getElementById('admForgotEmailInput');
+      var fbEl = document.getElementById('admForgotPassFeedback');
+      var email = emailEl ? emailEl.value.trim().toLowerCase() : '';
+      if (!email || email.indexOf('@') === -1) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Enter your registered staff or admin email first.</div>';
+        return;
+      }
+      admReqCodeBtn.disabled = true;
+      if (fbEl) fbEl.innerHTML = '';
+      site.apiFetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'admin', identifier: email })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Unable to request code.') + '</div>';
+            return;
+          }
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Recovery code request processed.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error requesting reset code.') + '</div>';
+        })
+        .finally(function () { admReqCodeBtn.disabled = false; });
+    });
+  }
+
+  var admForgotForm = document.getElementById('adminForgotPasswordForm');
+  if (admForgotForm) {
+    admForgotForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var email = (document.getElementById('admForgotEmailInput') && document.getElementById('admForgotEmailInput').value || '').trim().toLowerCase();
+      var code = (document.getElementById('admResetCodeInput') && document.getElementById('admResetCodeInput').value || '').trim();
+      var p1 = (document.getElementById('admResetNewPass') && document.getElementById('admResetNewPass').value) || '';
+      var p2 = (document.getElementById('admResetConfirmPass') && document.getElementById('admResetConfirmPass').value) || '';
+      var fbEl = document.getElementById('admForgotPassFeedback');
+      if (fbEl) fbEl.innerHTML = '';
+      if (p1.length < 8) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">New staff/admin password must be at least 8 characters.</div>';
+        return;
+      }
+      if (p1 !== p2) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Passwords do not match.</div>';
+        return;
+      }
+      site.apiFetch('/api/auth/confirm-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'admin', identifier: email, code: code, newPassword: p1 })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Password reset failed.') + '</div>';
+            return;
+          }
+          var loginEmailEl = document.getElementById('adminEmailInput');
+          if (loginEmailEl && email) loginEmailEl.value = email;
+          site.closeModal(document.getElementById('adminForgotPasswordModal'));
+          var loginFb = document.getElementById('adminLoginFeedback');
+          if (loginFb) loginFb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Password reset successfully. Sign in with your new password.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error resetting password.') + '</div>';
+        });
+    });
+  }
 
   function checkFirstRunSetup() {
     var setupBox = document.getElementById('adminFirstRunSetupBox');
@@ -2497,6 +2607,166 @@
     }).catch(function (err) { showToast(err.message, true); });
   });
 
+  function openStaffEditModal(userObj) {
+    var modal = document.getElementById('staffUserEditModal');
+    if (!modal || !userObj) return;
+    document.getElementById('editSuId').value = String(userObj.id || '');
+    document.getElementById('editSuName').value = userObj.name || '';
+    document.getElementById('editSuEmail').value = userObj.email || '';
+    document.getElementById('editSuRole').value = String(userObj.role || 'admin').toLowerCase();
+    document.getElementById('editSuStatus').value = Number(userObj.is_active === 0 ? 0 : 1) === 0 ? '0' : '1';
+    document.getElementById('editSuPhone').value = userObj.phone || '';
+    document.getElementById('editSuLimit').value = String(Number(userObj.approval_limit || 0));
+    document.getElementById('editSuPassword').value = '';
+    document.getElementById('editSuReason').value = '';
+    var fb = document.getElementById('staffUserEditFeedback');
+    if (fb) fb.innerHTML = '';
+    site.openModal(modal);
+  }
+
+  function openTargetResetModal(type, targetObj) {
+    var modal = document.getElementById('adminTargetResetModal');
+    if (!modal || !targetObj) return;
+    var isAdminTarget = type === 'admin';
+    document.getElementById('trResetType').value = isAdminTarget ? 'admin' : 'member';
+    document.getElementById('trResetId').value = String(targetObj.id || '');
+    document.getElementById('adminTargetResetTitle').textContent = isAdminTarget ? 'Reset Staff / Admin Password' : 'Reset Client Portal Password';
+    document.getElementById('trResetPassRule').textContent = isAdminTarget ? '(min 8 characters)' : '(min 4 characters)';
+    var passIn = document.getElementById('trResetNewPass');
+    var confIn = document.getElementById('trResetConfirmPass');
+    if (passIn) { passIn.value = ''; passIn.minLength = isAdminTarget ? 8 : 4; }
+    if (confIn) { confIn.value = ''; confIn.minLength = isAdminTarget ? 8 : 4; }
+    document.getElementById('trResetNote').value = '';
+    var sumEl = document.getElementById('trResetTargetSummary');
+    if (sumEl) {
+      sumEl.innerHTML =
+        '<strong>' + site.escapeHtml(targetObj.name || (isAdminTarget ? 'Staff / Admin' : 'Client')) + '</strong> · ' +
+        '<span class="font-mono-num">' + site.escapeHtml((isAdminTarget ? targetObj.email : (targetObj.phone || targetObj.email)) || '--') + '</span>' +
+        (targetObj.role ? ' · Role: <strong>' + site.escapeHtml(targetObj.role) + '</strong>' : '');
+    }
+    var fb = document.getElementById('trResetFeedback');
+    if (fb) fb.innerHTML = '';
+    var codeBox = document.getElementById('trGeneratedCodeBox');
+    if (codeBox) { codeBox.style.display = 'none'; codeBox.innerHTML = ''; }
+    site.openModal(modal);
+  }
+
+  var closeEditSuBtn = document.getElementById('closeStaffUserEditModalBtn');
+  if (closeEditSuBtn) closeEditSuBtn.addEventListener('click', function () { site.closeModal(document.getElementById('staffUserEditModal')); });
+  var cancelEditSuBtn = document.getElementById('cancelStaffUserEditBtn');
+  if (cancelEditSuBtn) cancelEditSuBtn.addEventListener('click', function () { site.closeModal(document.getElementById('staffUserEditModal')); });
+
+  var staffUserEditForm = document.getElementById('staffUserEditForm');
+  if (staffUserEditForm) {
+    staffUserEditForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var uid = document.getElementById('editSuId').value;
+      var pw = document.getElementById('editSuPassword').value;
+      var fb = document.getElementById('staffUserEditFeedback');
+      if (fb) fb.innerHTML = '';
+      if (pw && pw.length < 8) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">New password must be at least 8 characters.</div>';
+        return;
+      }
+      var payload = {
+        name: document.getElementById('editSuName').value.trim(),
+        email: document.getElementById('editSuEmail').value.trim().toLowerCase(),
+        role: document.getElementById('editSuRole').value,
+        is_active: document.getElementById('editSuStatus').value === '1' ? 1 : 0,
+        phone: document.getElementById('editSuPhone').value.trim(),
+        approval_limit: Number(document.getElementById('editSuLimit').value || 0),
+        reason: document.getElementById('editSuReason').value.trim()
+      };
+      if (pw) payload.password = pw;
+      apiFetch('/api/admin/admins/' + encodeURIComponent(uid), {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+        .then(function () {
+          site.closeModal(document.getElementById('staffUserEditModal'));
+          showToast('Admin / staff account updated.', false);
+          loadAuthorizedAdmins();
+          loadOverview();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Update failed.') + '</div>';
+        });
+    });
+  }
+
+  var closeTargetResetBtn = document.getElementById('closeTargetResetModalBtn');
+  if (closeTargetResetBtn) closeTargetResetBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminTargetResetModal')); });
+
+  var targetResetForm = document.getElementById('adminTargetResetForm');
+  if (targetResetForm) {
+    targetResetForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var type = document.getElementById('trResetType').value;
+      var id = document.getElementById('trResetId').value;
+      var p1 = document.getElementById('trResetNewPass').value;
+      var p2 = document.getElementById('trResetConfirmPass').value;
+      var note = document.getElementById('trResetNote').value.trim();
+      var minLen = type === 'admin' ? 8 : 4;
+      var fb = document.getElementById('trResetFeedback');
+      if (fb) fb.innerHTML = '';
+      if (!p1 || p1.length < minLen) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Password must be at least ' + minLen + ' characters.</div>';
+        return;
+      }
+      if (p1 !== p2) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Confirmation password does not match.</div>';
+        return;
+      }
+      var endpoint = type === 'admin'
+        ? '/api/admin/admins/' + encodeURIComponent(id) + '/reset-password'
+        : '/api/admin/members/' + encodeURIComponent(id) + '/reset-password';
+      apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: p1, note: note })
+      })
+        .then(function (res) {
+          site.closeModal(document.getElementById('adminTargetResetModal'));
+          showToast((res && res.message) || 'Password reset successfully.', false);
+          loadOverview();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Reset failed.') + '</div>';
+        });
+    });
+  }
+
+  var issueResetCodeBtn = document.getElementById('trIssueResetCodeBtn');
+  if (issueResetCodeBtn) {
+    issueResetCodeBtn.addEventListener('click', function () {
+      var type = document.getElementById('trResetType').value;
+      var id = document.getElementById('trResetId').value;
+      var fb = document.getElementById('trResetFeedback');
+      var codeBox = document.getElementById('trGeneratedCodeBox');
+      if (fb) fb.innerHTML = '';
+      if (codeBox) { codeBox.style.display = 'none'; codeBox.innerHTML = ''; }
+      var endpoint = type === 'admin'
+        ? '/api/admin/admins/' + encodeURIComponent(id) + '/issue-reset-code'
+        : '/api/admin/members/' + encodeURIComponent(id) + '/issue-reset-code';
+      issueResetCodeBtn.disabled = true;
+      apiFetch(endpoint, { method: 'POST', body: JSON.stringify({}) })
+        .then(function (res) {
+          if (codeBox) {
+            codeBox.style.display = 'block';
+            codeBox.innerHTML =
+              (res && res.resetCode
+                ? '<div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:4px;">One-Time 6-Digit Recovery Code (valid 15 minutes):</div>' +
+                  '<div class="font-mono-num" style="font-size:1.5rem;font-weight:800;letter-spacing:0.18em;color:var(--navy-900);margin-bottom:6px;">' + site.escapeHtml(res.resetCode) + '</div>'
+                : '') +
+              '<div style="font-size:0.84rem;">' + site.escapeHtml((res && res.message) || 'Recovery code generated.') + '</div>';
+          }
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Could not generate recovery code.') + '</div>';
+        })
+        .finally(function () { issueResetCodeBtn.disabled = false; });
+    });
+  }
+
   function loadAuthorizedAdmins() {
     var tbody = document.getElementById('authorizedAdminsBody');
     if (!tbody) return Promise.resolve();
@@ -2505,21 +2775,46 @@
         var rows = (res && res.admins) || [];
         tbody.innerHTML = rows.map(function (a) {
           var isSelf = String(a.email || '').toLowerCase() === String(state.currentAdminEmail || '').toLowerCase();
+          var isActive = Number(a.is_active === 0 ? 0 : 1) === 1;
+          var roleVal = String(a.role || 'admin').toLowerCase();
           return (
             '<tr>' +
               '<td><strong>' + site.escapeHtml(a.email || '') + '</strong>' + (isSelf ? ' <span class="status-badge status-active">Current</span>' : '') + '</td>' +
               '<td>' + site.escapeHtml(a.name || 'SHIMOGY Administrator') + '</td>' +
+              '<td><span class="role-tag role-' + site.escapeHtml(roleVal) + '">' + site.escapeHtml(roleVal) + '</span></td>' +
+              '<td>' + statusTagHtml(isActive ? 'ACTIVE' : 'DISABLED') + '</td>' +
               '<td>' + site.escapeHtml(String(a.created_at || '').slice(0, 10) || '--') + '</td>' +
-              '<td>' + (isSelf ? '<span style="font-size:0.8rem;color:var(--text-muted);">Active Session</span>' : '<button type="button" class="btn btn-danger btn-sm del-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Remove</button>') + '</td>' +
+              '<td><div class="table-actions">' +
+                '<button type="button" class="btn btn-outline btn-sm edit-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Edit</button>' +
+                '<button type="button" class="btn btn-outline btn-sm reset-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Reset Pass</button>' +
+                (isSelf ? '<span style="font-size:0.78rem;color:var(--text-muted);padding:0 6px;">Signed In</span>' : '<button type="button" class="btn btn-danger btn-sm del-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Remove</button>') +
+              '</div></td>' +
             '</tr>'
           );
-        }).join('') || '<tr><td colspan="4">No authorized administrator accounts found.</td></tr>';
+        }).join('') || '<tr><td colspan="6">No authorized administrator accounts found.</td></tr>';
+
+        var byId = {};
+        rows.forEach(function (r) { byId[String(r.id)] = r; });
+
+        tbody.querySelectorAll('.edit-auth-admin-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var target = byId[String(btn.getAttribute('data-id'))];
+            if (target) openStaffEditModal(target);
+          });
+        });
+
+        tbody.querySelectorAll('.reset-auth-admin-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var target = byId[String(btn.getAttribute('data-id'))];
+            if (target) openTargetResetModal('admin', target);
+          });
+        });
 
         tbody.querySelectorAll('.del-auth-admin-btn').forEach(function (btn) {
           btn.addEventListener('click', function () {
             if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
             apiFetch('/api/admin/admins/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
-              .then(function () { showToast('Administrator email removed.', false); loadAuthorizedAdmins(); })
+              .then(function () { showToast('Administrator / staff account removed.', false); loadAuthorizedAdmins(); loadOverview(); })
               .catch(function (err) { showToast(err.message, true); });
           });
         });
@@ -2533,17 +2828,28 @@
       e.preventDefault();
       var emailEl = document.getElementById('authAdminEmailInput');
       var nameEl = document.getElementById('authAdminNameInput');
+      var roleEl = document.getElementById('authAdminRoleSelect');
+      var passEl = document.getElementById('authAdminPasswordInput');
       var emailVal = emailEl ? emailEl.value.trim().toLowerCase() : '';
       var nameVal = nameEl ? nameEl.value.trim() : '';
+      var roleVal = roleEl ? roleEl.value : 'admin';
+      var passVal = passEl ? passEl.value : '';
       if (!emailVal) return;
+      if (passVal && passVal.length < 8) {
+        showToast('Password must be at least 8 characters if specified.', true);
+        return;
+      }
+      var payload = { email: emailVal, name: nameVal || 'SHIMOGY Administrator', role: roleVal };
+      if (passVal) payload.password = passVal;
       apiFetch('/api/admin/admins', {
         method: 'POST',
-        body: JSON.stringify({ email: emailVal, name: nameVal || 'SHIMOGY Administrator' })
+        body: JSON.stringify(payload)
       })
         .then(function () {
           authAdminsForm.reset();
-          showToast('Authorized ' + emailVal + ' for Supabase Auth Admin sign-in.', false);
+          showToast('Added ' + emailVal + ' (' + roleVal + ').', false);
           loadAuthorizedAdmins();
+          loadOverview();
         })
         .catch(function (err) { showToast(err.message, true); });
     });
@@ -3557,27 +3863,60 @@
 
     var suBody = document.getElementById('govStaffUsersBody');
     if (suBody) {
-      suBody.innerHTML = (state.staffUsers || []).map(function (u) {
+      var staffList = state.staffUsers || [];
+      suBody.innerHTML = staffList.map(function (u) {
         var nextState = !u.is_active;
+        var isSelf = String(u.email || '').toLowerCase() === String(state.currentAdminEmail || '').toLowerCase();
         return (
           '<tr>' +
             '<td class="font-mono-num">' + site.escapeHtml(u.staff_code || '--') + '</td>' +
-            '<td><strong>' + site.escapeHtml(u.name) + '</strong></td>' +
+            '<td><strong>' + site.escapeHtml(u.name) + '</strong>' + (isSelf ? ' <span class="status-badge status-active">You</span>' : '') + '</td>' +
             '<td>' + site.escapeHtml(u.email) + '</td>' +
             '<td><span class="role-tag role-' + site.escapeHtml(String(u.role).toLowerCase()) + '">' + site.escapeHtml(u.role) + '</span></td>' +
             '<td class="tabular-nums">' + (Number(u.approval_limit || 0) > 0 ? site.formatUGX(u.approval_limit) : 'Unlimited') + '</td>' +
             '<td>' + statusTagHtml(u.is_active ? 'ACTIVE' : 'DISABLED') + '</td>' +
-            '<td><button type="button" class="btn btn-outline btn-sm gov-toggle-user-btn" data-id="' + site.escapeHtml(u.id) + '" data-active="' + (nextState ? '1' : '0') + '">' + (u.is_active ? 'Disable' : 'Enable') + '</button></td>' +
+            '<td><div class="table-actions">' +
+              '<button type="button" class="btn btn-outline btn-sm gov-edit-user-btn" data-id="' + site.escapeHtml(u.id) + '">Edit</button>' +
+              '<button type="button" class="btn btn-outline btn-sm gov-reset-user-btn" data-id="' + site.escapeHtml(u.id) + '">Reset Pass</button>' +
+              '<button type="button" class="btn btn-outline btn-sm gov-toggle-user-btn" data-id="' + site.escapeHtml(u.id) + '" data-active="' + (nextState ? '1' : '0') + '">' + (u.is_active ? 'Disable' : 'Enable') + '</button>' +
+              (isSelf ? '' : '<button type="button" class="btn btn-danger btn-sm gov-del-user-btn" data-id="' + site.escapeHtml(u.id) + '">Delete</button>') +
+            '</div></td>' +
           '</tr>'
         );
       }).join('') || '<tr><td colspan="7">Staff list restricted to Admin role.</td></tr>';
+
+      var staffById = {};
+      staffList.forEach(function (u) { staffById[String(u.id)] = u; });
+
+      suBody.querySelectorAll('.gov-edit-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = staffById[String(btn.getAttribute('data-id'))];
+          if (target) openStaffEditModal(target);
+        });
+      });
+
+      suBody.querySelectorAll('.gov-reset-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = staffById[String(btn.getAttribute('data-id'))];
+          if (target) openTargetResetModal('admin', target);
+        });
+      });
 
       suBody.querySelectorAll('.gov-toggle-user-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), {
             method: 'PUT',
             body: JSON.stringify({ is_active: btn.getAttribute('data-active') === '1' })
-          }).then(function () { showToast('Staff account status updated.', false); loadOverview(); })
+          }).then(function () { showToast('Staff account status updated.', false); loadOverview(); loadAuthorizedAdmins(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+
+      suBody.querySelectorAll('.gov-del-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
+          apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
+            .then(function () { showToast('Staff / admin account deleted.', false); loadOverview(); loadAuthorizedAdmins(); })
             .catch(function (err) { showToast(err.message, true); });
         });
       });
@@ -4076,6 +4415,7 @@
     var suForm = document.getElementById('staffUserCreateForm');
     if (suForm) suForm.addEventListener('submit', function (e) {
       e.preventDefault();
+      var phoneEl = document.getElementById('suPhone');
       apiFetch('/api/staff/users', {
         method: 'POST',
         body: JSON.stringify({
@@ -4083,9 +4423,10 @@
           email: document.getElementById('suEmail').value.trim(),
           role: document.getElementById('suRole').value,
           password: document.getElementById('suPassword').value,
+          phone: phoneEl ? phoneEl.value.trim() : '',
           approval_limit: Number(document.getElementById('suApprovalLimit').value || 0)
         })
-      }).then(function () { suForm.reset(); showToast('Staff user created.', false); loadOverview(); })
+      }).then(function () { suForm.reset(); showToast('Staff / admin user created.', false); loadOverview(); loadAuthorizedAdmins(); })
         .catch(function (err) { showToast(err.message, true); });
     });
 

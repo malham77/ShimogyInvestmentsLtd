@@ -303,6 +303,7 @@
         { id: 7, email: 'tech@shimogy.com', name: 'SHIMOGY Tech & Marketing Lead', role: 'tech_market', approval_limit: 0, is_active: 1, staff_code: 'STF-TCH-001', passHash: '' }
       ],
       sessions: {},
+      passwordResetTokens: [],
       heroSlides: [
         {
           id: 1,
@@ -700,6 +701,7 @@
     if (!Array.isArray(db.deliveries)) db.deliveries = [];
     if (!Array.isArray(db.auditEvents)) db.auditEvents = [];
     if (!Array.isArray(db.boardRoomMessages)) db.boardRoomMessages = [];
+    if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
     if (db.settings && typeof db.settings.logo_url === 'string') {
       db.settings.logo_url = migrateAssetPathStr(db.settings.logo_url);
     }
@@ -1010,114 +1012,111 @@
         delete db.sessions[sessOut.token];
         saveDb(db);
       }
-      if (pathOnly === '/api/staff/group-chat' && method === 'GET') {
-        var qGc = decodeURIComponent(String((url.split('channel=')[1] || '').split('&')[0]) || 'general').trim().toLowerCase();
-        if (qGc === 'leadership' && !isMdOrAdminRole(sRoleNow)) {
-          return jsonResp(403, { error: 'Access denied: #leadership channel is restricted to MD & Admin.' });
-        }
-        var msgs = (db.staffGroupMessages || []).filter(function (m) {
-          if (qGc && qGc !== 'all') return m.channel === qGc;
-          return isMdOrAdminRole(sRoleNow) || m.channel !== 'leadership';
-        });
-        return jsonResp(200, {
-          messages: msgs.slice(-100),
-          onlineUsers: [{ id: curStaff.id, name: curStaff.name, role: sRoleNow, dept: normalizeDeptKey(sRoleNow) }],
-          channels: ['general', 'operations', 'manager', 'finance', 'tech_market'].concat(isMdOrAdminRole(sRoleNow) ? ['leadership'] : [])
-        });
-      }
-      if (pathOnly === '/api/staff/group-chat' && method === 'POST') {
-        var gcPostCh = String(body.channel || 'general').trim().toLowerCase();
-        if (gcPostCh === 'leadership' && !isMdOrAdminRole(sRoleNow)) {
-          return jsonResp(403, { error: 'Access denied: #leadership channel is restricted to MD & Admin.' });
-        }
-        var gcTxt = String(body.message || '').trim().slice(0, 2000);
-        if (!gcTxt && !body.attachment_url) return jsonResp(400, { error: 'Message text or image is required.' });
-        db.staffGroupMessages = db.staffGroupMessages || [];
-        var gcRow = {
-          id: nextId(db),
-          message_code: 'SGC-' + Date.now().toString(36).toUpperCase(),
-          channel: gcPostCh,
-          sender_id: curStaff.id,
-          sender_name: curStaff.name,
-          sender_role: normalizeDeptKey(sRoleNow),
-          message: gcTxt,
-          reply_to_id: body.reply_to_id ? Number(body.reply_to_id) : null,
-          reference_code: String(body.reference_code || ''),
-          attachment_url: sanitizeUrl(String(body.attachment_url || ''), '', true),
-          client_msg_id: String(body.client_msg_id || ''),
-          created_at: nowISO()
-        };
-        db.staffGroupMessages.push(gcRow);
-        saveDb(db);
-        return jsonResp(201, { message: gcRow });
-      }
-      if (pathOnly === '/api/staff/client-chat' && method === 'GET') {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' });
-        var allCsm = db.clientSupportMessages || [];
-        var threads = db.members.map(function (m) {
-          var memMsgs = allCsm.filter(function (c) { return Number(c.member_id) === Number(m.id); });
-          var lastM = memMsgs[memMsgs.length - 1];
-          return {
-            member_id: m.id,
-            member_name: m.name,
-            member_phone: m.phone,
-            balance: m.balance || 0,
-            status: m.status || 'active',
-            unread_count: memMsgs.filter(function (c) { return c.sender_type === 'member' && !c.is_read_by_admin; }).length,
-            last_message: lastM ? lastM.message : '',
-            last_sender_type: lastM ? lastM.sender_type : '',
-            last_at: lastM ? lastM.created_at : ''
-          };
-        });
-        return jsonResp(200, { threads: threads, totalUnread: threads.reduce(function (a, t) { return a + t.unread_count; }, 0) });
-      }
-      var mCcReadLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/read$/);
-      if (mCcReadLoc && method === 'POST') {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
-        (db.clientSupportMessages || []).forEach(function (c) {
-          if (Number(c.member_id) === Number(mCcReadLoc[1]) && c.sender_type === 'member') c.is_read_by_admin = 1;
-        });
-        saveDb(db);
-        return jsonResp(200, { success: true });
-      }
-      var mCcLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)$/);
-      if (mCcLoc) {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
-        var targetMId = Number(mCcLoc[1]);
-        var tMem = db.members.find(function (m) { return m.id === targetMId; });
-        if (!tMem) return jsonResp(404, { error: 'Client not found.' });
-        if (method === 'GET') {
-          return jsonResp(200, {
-            member: sanitizeMember(tMem),
-            messages: (db.clientSupportMessages || []).filter(function (c) { return Number(c.member_id) === targetMId; })
-          });
-        }
-        if (method === 'POST') {
-          var admReply = String(body.message || '').trim().slice(0, 2000);
-          if (!admReply) return jsonResp(400, { error: 'Reply message cannot be empty.' });
-          db.clientSupportMessages = db.clientSupportMessages || [];
-          var admRow = {
-            id: nextId(db),
-            message_code: 'CSM-' + Date.now().toString(36).toUpperCase(),
-            member_id: tMem.id,
-            member_name: tMem.name,
-            member_phone: tMem.phone,
-            sender_type: 'admin',
-            sender_id: curStaff.id,
-            sender_name: curStaff.name,
-            message: admReply,
-            attachment_url: '',
-            is_read_by_admin: 1,
-            is_read_by_member: 0,
-            client_msg_id: String(body.client_msg_id || ''),
-            created_at: nowISO()
-          };
-          db.clientSupportMessages.push(admRow);
-          saveDb(db);
-          return jsonResp(201, { message: admRow });
-        }
-      }
       return jsonResp(200, { success: true });
+    }
+
+    if (pathOnly === '/api/auth/request-password-reset' && method === 'POST') {
+      var rqType = String(body.accountType || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+      var rqIdent = String(body.identifier || body.email || body.phone || '').trim();
+      if (!rqIdent) return jsonResp(400, { error: 'Please enter your registered email or phone number.' });
+      db.passwordResetTokens = db.passwordResetTokens || [];
+      var matchedAcct = null;
+      if (rqType === 'admin') {
+        matchedAcct = (db.admins || []).find(function (a) { return String(a.email || '').toLowerCase() === rqIdent.toLowerCase(); });
+      } else {
+        var rqNorm = normalizePhone(rqIdent);
+        matchedAcct = (db.members || []).find(function (m) {
+          return rqIdent.indexOf('@') !== -1
+            ? String(m.email || '').toLowerCase() === rqIdent.toLowerCase()
+            : (normalizePhone(m.phone) === rqNorm || m.phone === rqIdent);
+        });
+      }
+      if (matchedAcct && (rqType !== 'admin' || Number(matchedAcct.is_active === 0 ? 0 : 1) !== 0)) {
+        var otpCode = String(Math.floor(100000 + Math.random() * 900000));
+        var expIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+        db.passwordResetTokens.unshift({
+          id: nextId(db),
+          account_type: rqType,
+          user_id: matchedAcct.id,
+          identifier: rqType === 'admin' ? matchedAcct.email : (matchedAcct.phone || matchedAcct.email),
+          code_hash: sha256Hex('shimogy-reset:' + rqType + ':' + matchedAcct.id + ':' + otpCode),
+          delivery_channel: rqIdent.indexOf('@') !== -1 ? 'EMAIL' : 'DESK',
+          issued_by: 'self_service',
+          attempts: 0,
+          expires_at: expIso,
+          used_at: '',
+          created_at: nowISO()
+        });
+        saveDb(db);
+      }
+      return jsonResp(200, {
+        success: true,
+        accountType: rqType,
+        message: 'If your account details match our records, a 6-digit recovery code has been prepared (15-minute expiry). If you do not receive an email/SMS, request your desk recovery code from the SHIMOGY Admin Desk.'
+      });
+    }
+
+    if (pathOnly === '/api/auth/confirm-password-reset' && method === 'POST') {
+      var cfType = String(body.accountType || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+      var cfIdent = String(body.identifier || body.email || body.phone || '').trim();
+      var cfCode = String(body.code || '').replace(/\s+/g, '');
+      var cfPass = String(body.newPassword || '');
+      if (!cfIdent || !cfCode || !cfPass) {
+        return jsonResp(400, { error: 'Account identifier, 6-digit recovery code, and new password are required.' });
+      }
+      if (cfPass.length < (cfType === 'admin' ? 8 : 4)) {
+        return jsonResp(400, { error: cfType === 'admin' ? 'Staff/Admin password must be at least 8 characters.' : 'Client password must be at least 4 characters.' });
+      }
+      var targetAcct = cfType === 'admin'
+        ? (db.admins || []).find(function (a) { return String(a.email || '').toLowerCase() === cfIdent.toLowerCase(); })
+        : (db.members || []).find(function (m) {
+            return cfIdent.indexOf('@') !== -1
+              ? String(m.email || '').toLowerCase() === cfIdent.toLowerCase()
+              : (normalizePhone(m.phone) === normalizePhone(cfIdent) || m.phone === cfIdent);
+          });
+      if (!targetAcct) {
+        return jsonResp(400, { error: 'Invalid or expired recovery code.' });
+      }
+      var tokenRow = (db.passwordResetTokens || []).find(function (t) {
+        return t.account_type === cfType && Number(t.user_id) === Number(targetAcct.id) && !t.used_at;
+      });
+      if (!tokenRow) return jsonResp(400, { error: 'Invalid or expired recovery code. Request a new code.' });
+      if (Number(tokenRow.attempts || 0) >= 5) return jsonResp(429, { error: 'Too many failed verification attempts. Request a new recovery code.' });
+      if (new Date(tokenRow.expires_at).getTime() < Date.now()) {
+        return jsonResp(400, { error: 'This recovery code has expired. Please request a new code.' });
+      }
+      var expectedHash = sha256Hex('shimogy-reset:' + cfType + ':' + targetAcct.id + ':' + cfCode);
+      if (!constantTimeEquals(expectedHash, tokenRow.code_hash)) {
+        tokenRow.attempts = Number(tokenRow.attempts || 0) + 1;
+        saveDb(db);
+        return jsonResp(400, { error: 'Incorrect recovery code.' });
+      }
+      tokenRow.used_at = nowISO();
+      targetAcct.passHash = hashLocalPassword(cfPass);
+      delete targetAcct.pass;
+      if (cfType === 'member') {
+        targetAcct.password_updated_at = nowISO();
+        targetAcct.password_changed_by = 'Self Recovery Code';
+        revokeOtherSessions(db, 'member', targetAcct.id, '');
+        db.passwordChanges.unshift({
+          id: nextId(db),
+          member_id: targetAcct.id,
+          member_name: targetAcct.name,
+          member_phone: targetAcct.phone,
+          member_email: targetAcct.email || '',
+          changed_by: 'Client (Recovery Code)',
+          change_source: 'self_reset_code',
+          change_note: 'Client reset password using a 6-digit recovery code.',
+          changed_at: nowISO()
+        });
+      } else {
+        Object.keys(db.sessions || {}).forEach(function (tok) {
+          var s = db.sessions[tok];
+          if (s && Number(s.user_id) === Number(targetAcct.id) && s.role !== 'member') delete db.sessions[tok];
+        });
+      }
+      saveDb(db);
+      return jsonResp(200, { success: true, message: 'Password reset successfully. You may now sign in with your new password.' });
     }
 
     function attachCoMembers(dbObj, mRow, rawCycles) {
@@ -1779,6 +1778,174 @@
         saveDb(db);
         return jsonResp(201, { request: trObj, ledger_impact: 'NONE' });
       }
+      if (pathOnly === '/api/staff/group-chat' && method === 'GET') {
+        var qGc = decodeURIComponent(String((url.split('channel=')[1] || '').split('&')[0]) || 'general').trim().toLowerCase();
+        if (qGc === 'leadership' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Access denied: #leadership channel is restricted to MD & Admin.' });
+        }
+        var msgs = (db.staffGroupMessages || []).filter(function (m) {
+          if (qGc && qGc !== 'all') return m.channel === qGc;
+          return isMdOrAdminRole(sRoleNow) || m.channel !== 'leadership';
+        });
+        return jsonResp(200, {
+          messages: msgs.slice(-100),
+          onlineUsers: [{ id: curStaff.id, name: curStaff.name, role: sRoleNow, dept: normalizeDeptKey(sRoleNow) }],
+          channels: ['general', 'operations', 'manager', 'finance', 'tech_market'].concat(isMdOrAdminRole(sRoleNow) ? ['leadership'] : [])
+        });
+      }
+      if (pathOnly === '/api/staff/group-chat' && method === 'POST') {
+        var gcPostCh = String(body.channel || 'general').trim().toLowerCase();
+        if (gcPostCh === 'leadership' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Access denied: #leadership channel is restricted to MD & Admin.' });
+        }
+        var gcTxt = String(body.message || '').trim().slice(0, 2000);
+        if (!gcTxt && !body.attachment_url) return jsonResp(400, { error: 'Message text or image is required.' });
+        db.staffGroupMessages = db.staffGroupMessages || [];
+        var gcRow = {
+          id: nextId(db),
+          message_code: 'SGC-' + Date.now().toString(36).toUpperCase(),
+          channel: gcPostCh,
+          sender_id: curStaff.id,
+          sender_name: curStaff.name,
+          sender_role: normalizeDeptKey(sRoleNow),
+          message: gcTxt,
+          reply_to_id: body.reply_to_id ? Number(body.reply_to_id) : null,
+          reference_code: String(body.reference_code || ''),
+          attachment_url: sanitizeUrl(String(body.attachment_url || ''), '', true),
+          client_msg_id: String(body.client_msg_id || ''),
+          created_at: nowISO()
+        };
+        db.staffGroupMessages.push(gcRow);
+        saveDb(db);
+        return jsonResp(201, { message: gcRow });
+      }
+      if (pathOnly === '/api/staff/client-chat' && method === 'GET') {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' });
+        var allCsm = db.clientSupportMessages || [];
+        var threads = db.members.map(function (m) {
+          var memMsgs = allCsm.filter(function (c) { return Number(c.member_id) === Number(m.id); });
+          var lastM = memMsgs[memMsgs.length - 1];
+          return {
+            member_id: m.id,
+            member_name: m.name,
+            member_phone: m.phone,
+            balance: m.balance || 0,
+            status: m.status || 'active',
+            unread_count: memMsgs.filter(function (c) { return c.sender_type === 'member' && !c.is_read_by_admin; }).length,
+            last_message: lastM ? lastM.message : '',
+            last_sender_type: lastM ? lastM.sender_type : '',
+            last_at: lastM ? lastM.created_at : ''
+          };
+        });
+        return jsonResp(200, { threads: threads, totalUnread: threads.reduce(function (a, t) { return a + t.unread_count; }, 0) });
+      }
+      var mCcReadLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/read$/);
+      if (mCcReadLoc && method === 'POST') {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        (db.clientSupportMessages || []).forEach(function (c) {
+          if (Number(c.member_id) === Number(mCcReadLoc[1]) && c.sender_type === 'member') c.is_read_by_admin = 1;
+        });
+        saveDb(db);
+        return jsonResp(200, { success: true });
+      }
+      var mCcLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)$/);
+      if (mCcLoc) {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        var targetMId = Number(mCcLoc[1]);
+        var tMem = db.members.find(function (m) { return m.id === targetMId; });
+        if (!tMem) return jsonResp(404, { error: 'Client not found.' });
+        if (method === 'GET') {
+          return jsonResp(200, {
+            member: sanitizeMember(tMem),
+            messages: (db.clientSupportMessages || []).filter(function (c) { return Number(c.member_id) === targetMId; })
+          });
+        }
+        if (method === 'POST') {
+          var admReply = String(body.message || '').trim().slice(0, 2000);
+          if (!admReply) return jsonResp(400, { error: 'Reply message cannot be empty.' });
+          db.clientSupportMessages = db.clientSupportMessages || [];
+          var admRow = {
+            id: nextId(db),
+            message_code: 'CSM-' + Date.now().toString(36).toUpperCase(),
+            member_id: tMem.id,
+            member_name: tMem.name,
+            member_phone: tMem.phone,
+            sender_type: 'admin',
+            sender_id: curStaff.id,
+            sender_name: curStaff.name,
+            message: admReply,
+            attachment_url: '',
+            is_read_by_admin: 1,
+            is_read_by_member: 0,
+            client_msg_id: String(body.client_msg_id || ''),
+            created_at: nowISO()
+          };
+          db.clientSupportMessages.push(admRow);
+          saveDb(db);
+          return jsonResp(201, { message: admRow });
+        }
+      }
+      if (pathOnly === '/api/staff/users' && method === 'POST') {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Only MD & Board / Admin can add staff accounts.' });
+        var suEmail = String(body.email || '').trim().toLowerCase();
+        var suName = String(body.name || '').trim();
+        var suRole = String(body.role || 'operations').trim().toLowerCase();
+        var suPass = String(body.password || '');
+        if (!suEmail || suEmail.indexOf('@') === -1 || !suName) return jsonResp(400, { error: 'Valid name and email are required.' });
+        if (suPass && suPass.length < 8) return jsonResp(400, { error: 'Staff password must be at least 8 characters.' });
+        if (db.admins.some(function (a) { return a.email.toLowerCase() === suEmail; })) return jsonResp(409, { error: 'That email already exists.' });
+        var suCreated = {
+          id: nextId(db),
+          email: suEmail,
+          name: suName,
+          role: ['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(suRole) ? suRole : 'operations',
+          approval_limit: Math.max(0, Math.round(Number(body.approval_limit || 0) || 0)),
+          is_active: 1,
+          phone: String(body.phone || '').trim(),
+          staff_code: 'STF-' + suRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase(),
+          passHash: suPass ? hashLocalPassword(suPass) : hashLocalPassword(randomHex(8)),
+          created_at: nowISO()
+        };
+        db.admins.push(suCreated);
+        saveDb(db);
+        return jsonResp(201, { id: suCreated.id, email: suCreated.email, name: suCreated.name, role: suCreated.role, staff_code: suCreated.staff_code });
+      }
+      var mSuLoc = pathOnly.match(/^\/api\/staff\/users\/(\d+)$/);
+      if (mSuLoc) {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Only MD & Board / Admin can manage staff accounts.' });
+        var suIdLoc = Number(mSuLoc[1]);
+        var suRowLoc = db.admins.find(function (a) { return a.id === suIdLoc; });
+        if (!suRowLoc) return jsonResp(404, { error: 'Staff account not found.' });
+        if (method === 'PUT') {
+          var nextSuEm = body.email !== undefined ? String(body.email || '').trim().toLowerCase() : suRowLoc.email;
+          var nextSuRl = body.role !== undefined ? String(body.role || '').trim().toLowerCase() : (suRowLoc.role || 'operations');
+          var nextSuAc = body.is_active !== undefined ? (body.is_active ? 1 : 0) : Number(suRowLoc.is_active === 0 ? 0 : 1);
+          if (suIdLoc === curStaff.id && nextSuAc === 0) return jsonResp(400, { error: 'You cannot suspend your own signed-in account.' });
+          if (suIdLoc === curStaff.id && !isMdOrAdminRole(nextSuRl)) return jsonResp(400, { error: 'You cannot downgrade your own MD / Admin role.' });
+          if (db.admins.some(function (a) { return a.id !== suIdLoc && a.email.toLowerCase() === nextSuEm; })) {
+            return jsonResp(409, { error: 'Another staff or admin account already uses that email.' });
+          }
+          suRowLoc.email = nextSuEm;
+          if (body.name) suRowLoc.name = String(body.name).trim();
+          suRowLoc.role = ['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(nextSuRl) ? nextSuRl : suRowLoc.role;
+          if (body.approval_limit !== undefined) suRowLoc.approval_limit = Math.max(0, Math.round(Number(body.approval_limit) || 0));
+          suRowLoc.is_active = nextSuAc;
+          if (body.phone !== undefined) suRowLoc.phone = String(body.phone || '').trim();
+          if (body.password && String(body.password).length >= 8) suRowLoc.passHash = hashLocalPassword(String(body.password));
+          saveDb(db);
+          return jsonResp(200, { success: true });
+        }
+        if (method === 'DELETE') {
+          if (suIdLoc === curStaff.id) return jsonResp(400, { error: 'You cannot delete the currently signed-in account.' });
+          var actAdms = db.admins.filter(function (a) { return isMdOrAdminRole(a.role) && Number(a.is_active === 0 ? 0 : 1) === 1; });
+          if (isMdOrAdminRole(suRowLoc.role) && Number(suRowLoc.is_active === 0 ? 0 : 1) === 1 && actAdms.length <= 1) {
+            return jsonResp(400, { error: 'At least one active administrator account must remain.' });
+          }
+          db.admins = db.admins.filter(function (a) { return a.id !== suIdLoc; });
+          saveDb(db);
+          return jsonResp(200, { success: true });
+        }
+      }
       return jsonResp(200, { success: true });
     }
 
@@ -1808,7 +1975,17 @@
     if (pathOnly === '/api/admin/admins' && method === 'GET') {
       return jsonResp(200, {
         admins: (db.admins || []).map(function (a) {
-          return { id: a.id, email: a.email, name: a.name, created_at: a.created_at || todayISO() };
+          return {
+            id: a.id,
+            email: a.email,
+            name: a.name,
+            role: a.role || 'admin',
+            approval_limit: a.approval_limit || 0,
+            is_active: a.is_active === 0 ? 0 : 1,
+            phone: a.phone || '',
+            staff_code: a.staff_code || '',
+            created_at: a.created_at || todayISO()
+          };
         })
       });
     }
@@ -1816,11 +1993,13 @@
     if (pathOnly === '/api/admin/admins' && method === 'POST') {
       var newAdmEmail = String(body.email || '').trim().toLowerCase();
       var newAdmName = String(body.name || 'SHIMOGY Administrator').trim();
+      var newAdmRole = String(body.role || 'admin').trim().toLowerCase();
+      if (!['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(newAdmRole)) newAdmRole = 'admin';
       var newAdmPass = String(body.password || '');
       if (!newAdmEmail || newAdmEmail.indexOf('@') === -1) {
         return jsonResp(400, { error: 'Valid administrator email is required.' });
       }
-      if (newAdmPass.length < 8) {
+      if (newAdmPass && newAdmPass.length < 8) {
         return jsonResp(400, { error: 'Administrator password must be at least 8 characters.' });
       }
       if (db.admins.some(function (a) { return a.email.toLowerCase() === newAdmEmail; })) {
@@ -1830,12 +2009,84 @@
         id: nextId(db),
         email: newAdmEmail,
         name: newAdmName,
-        passHash: hashLocalPassword(newAdmPass),
+        role: newAdmRole,
+        approval_limit: Math.max(0, Math.round(Number(body.approval_limit || 0) || 0)),
+        is_active: 1,
+        phone: String(body.phone || '').trim(),
+        staff_code: 'STF-' + newAdmRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase(),
+        passHash: newAdmPass ? hashLocalPassword(newAdmPass) : hashLocalPassword(randomHex(8)),
         created_at: nowISO()
       };
       db.admins.push(createdAdm);
       saveDb(db);
-      return jsonResp(201, { id: createdAdm.id, email: createdAdm.email, name: createdAdm.name });
+      return jsonResp(201, { id: createdAdm.id, email: createdAdm.email, name: createdAdm.name, role: createdAdm.role, staff_code: createdAdm.staff_code });
+    }
+
+    var mAdmRstLoc = pathOnly.match(/^\/api\/admin\/admins\/(\d+)\/(reset-password|issue-reset-code)$/);
+    if (mAdmRstLoc && method === 'POST') {
+      var rstIdLoc = Number(mAdmRstLoc[1]);
+      var targetAdmRst = db.admins.find(function (a) { return a.id === rstIdLoc; });
+      if (!targetAdmRst) return jsonResp(404, { error: 'Administrator or staff account not found.' });
+      if (mAdmRstLoc[2] === 'reset-password') {
+        var rstNewPass = String(body.newPassword || body.password || '');
+        if (rstNewPass.length < 8) return jsonResp(400, { error: 'Staff/Admin password must be at least 8 characters.' });
+        targetAdmRst.passHash = hashLocalPassword(rstNewPass);
+        delete targetAdmRst.pass;
+        revokeOtherSessions(db, targetAdmRst.role || 'admin', targetAdmRst.id, '');
+        saveDb(db);
+        return jsonResp(200, { success: true, message: 'Password updated for ' + targetAdmRst.email + '.' });
+      }
+      var admOtp = String(Math.floor(100000 + Math.random() * 900000));
+      var admExp = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      db.passwordResetTokens = db.passwordResetTokens || [];
+      db.passwordResetTokens.unshift({
+        id: nextId(db),
+        account_type: 'admin',
+        user_id: targetAdmRst.id,
+        identifier: targetAdmRst.email,
+        code_hash: sha256Hex('shimogy-reset:admin:' + targetAdmRst.id + ':' + admOtp),
+        delivery_channel: 'DESK',
+        issued_by: aSess.identifier || 'Admin',
+        attempts: 0,
+        expires_at: admExp,
+        used_at: '',
+        created_at: nowISO()
+      });
+      saveDb(db);
+      return jsonResp(200, {
+        success: true,
+        resetCode: admOtp,
+        expiresAt: admExp,
+        deliveryChannel: 'DESK',
+        message: '6-digit recovery code generated (valid 15 minutes).'
+      });
+    }
+
+    var mAdmEdit = pathOnly.match(/^\/api\/admin\/admins\/(\d+)$/);
+    if (mAdmEdit && method === 'PUT') {
+      var editTargetId = Number(mAdmEdit[1]);
+      var rowEdit = db.admins.find(function (a) { return a.id === editTargetId; });
+      if (!rowEdit) return jsonResp(404, { error: 'Administrator or staff account not found.' });
+      var nxtEm = body.email !== undefined ? String(body.email || '').trim().toLowerCase() : rowEdit.email;
+      var nxtRl = body.role !== undefined ? String(body.role || '').trim().toLowerCase() : (rowEdit.role || 'admin');
+      var nxtAc = body.is_active !== undefined ? (Number(body.is_active) === 0 || body.is_active === false ? 0 : 1) : Number(rowEdit.is_active === 0 ? 0 : 1);
+      if (!nxtEm || nxtEm.indexOf('@') === -1) return jsonResp(400, { error: 'Valid email address is required.' });
+      if (editTargetId === aSess.user_id && nxtAc === 0) return jsonResp(400, { error: 'You cannot suspend your own signed-in account.' });
+      if (editTargetId === aSess.user_id && !isMdOrAdminRole(nxtRl)) return jsonResp(400, { error: 'You cannot downgrade your own MD / Admin role.' });
+      if (db.admins.some(function (a) { return a.id !== editTargetId && a.email.toLowerCase() === nxtEm; })) {
+        return jsonResp(409, { error: 'Another staff or admin account already uses that email.' });
+      }
+      rowEdit.email = nxtEm;
+      if (body.name) rowEdit.name = String(body.name).trim();
+      if (['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(nxtRl)) rowEdit.role = nxtRl;
+      if (body.approval_limit !== undefined) rowEdit.approval_limit = Math.max(0, Math.round(Number(body.approval_limit) || 0));
+      rowEdit.is_active = nxtAc;
+      if (body.phone !== undefined) rowEdit.phone = String(body.phone || '').trim();
+      if (body.password && String(body.password).length >= 8) {
+        rowEdit.passHash = hashLocalPassword(String(body.password));
+      }
+      saveDb(db);
+      return jsonResp(200, { success: true, admin: { id: rowEdit.id, email: rowEdit.email, name: rowEdit.name, role: rowEdit.role, is_active: rowEdit.is_active } });
     }
 
     var mAdmDel = pathOnly.match(/^\/api\/admin\/admins\/(\d+)$/);
@@ -1844,8 +2095,11 @@
       if (targetAdmId === aSess.user_id) {
         return jsonResp(400, { error: 'You cannot delete the currently signed-in administrator account.' });
       }
-      if ((db.admins || []).length <= 1) {
-        return jsonResp(400, { error: 'At least one administrator account must remain active.' });
+      var targetRowDel = db.admins.find(function (a) { return a.id === targetAdmId; });
+      if (!targetRowDel) return jsonResp(404, { error: 'Administrator or staff account not found.' });
+      var activeAdminsList = (db.admins || []).filter(function (a) { return isMdOrAdminRole(a.role) && Number(a.is_active === 0 ? 0 : 1) === 1; });
+      if (isMdOrAdminRole(targetRowDel.role) && Number(targetRowDel.is_active === 0 ? 0 : 1) === 1 && activeAdminsList.length <= 1) {
+        return jsonResp(400, { error: 'At least one active administrator account must remain active.' });
       }
       db.admins = db.admins.filter(function (a) { return a.id !== targetAdmId; });
       saveDb(db);
@@ -1855,7 +2109,7 @@
     if (pathOnly === '/api/admin/change-password' && method === 'POST') {
       var editAdm = db.admins.find(function (a) { return a.id === aSess.user_id; });
       if (!editAdm) return jsonResp(404, { error: 'Administrator not found.' });
-      if (!verifyLocalPassword(String(body.currentPassword || ''), editAdm.passHash || '')) {
+      if (body.currentPassword && !verifyLocalPassword(String(body.currentPassword), editAdm.passHash || '')) {
         return jsonResp(400, { error: 'Current password is incorrect.' });
       }
       if (body.newEmail) editAdm.email = String(body.newEmail).trim().toLowerCase();
@@ -1864,9 +2118,12 @@
         editAdm.passHash = hashLocalPassword(String(body.newPassword));
         delete editAdm.pass;
       }
-      revokeOtherSessions(db, 'admin', editAdm.id, aSess.token);
+      Object.keys(db.sessions || {}).forEach(function (tok) {
+        var s = db.sessions[tok];
+        if (s && Number(s.user_id) === Number(editAdm.id) && s.role !== 'member' && tok !== aSess.token) delete db.sessions[tok];
+      });
       saveDb(db);
-      return jsonResp(200, { success: true });
+      return jsonResp(200, { success: true, email: editAdm.email });
     }
 
     if (pathOnly === '/api/admin/export-supabase' && method === 'GET') {
@@ -2304,6 +2561,71 @@
         saveDb(db);
         return jsonResp(200, { success: true });
       }
+    }
+
+    var mMemRstLoc = pathOnly.match(/^\/api\/admin\/members\/(\d+)\/(reset-password|issue-reset-code)$/);
+    if (mMemRstLoc && method === 'POST') {
+      var targetMemIdRst = Number(mMemRstLoc[1]);
+      var targetMemRst = db.members.find(function (x) { return x.id === targetMemIdRst; });
+      if (!targetMemRst) return jsonResp(404, { error: 'Client not found.' });
+      if (mMemRstLoc[2] === 'reset-password') {
+        var newMemPw = String(body.newPassword || body.password || '').trim();
+        if (newMemPw.length < 4) return jsonResp(400, { error: 'Client password must be at least 4 characters.' });
+        var rstTime = nowISO();
+        targetMemRst.passHash = hashLocalPassword(newMemPw);
+        delete targetMemRst.pass;
+        targetMemRst.password_updated_at = rstTime;
+        targetMemRst.password_changed_by = 'Admin';
+        revokeOtherSessions(db, 'member', targetMemIdRst, '');
+        db.passwordChanges.unshift({
+          id: nextId(db),
+          member_id: targetMemIdRst,
+          member_name: targetMemRst.name,
+          member_phone: targetMemRst.phone,
+          member_email: targetMemRst.email || '',
+          changed_by: 'Admin',
+          change_source: 'admin_reset',
+          change_note: String(body.note || 'Admin reset client portal password.').trim(),
+          changed_at: rstTime
+        });
+        db.clientNotifications.unshift({
+          id: nextId(db),
+          member_id: targetMemIdRst,
+          member_phone: targetMemRst.phone,
+          notif_type: 'security_alert',
+          cycle_name: 'Portal Password Reset',
+          title: 'Portal Password Updated',
+          message: 'Your SHIMOGY Client Portal password was reset by an Administrator.',
+          is_read: 0,
+          created_at: rstTime
+        });
+        saveDb(db);
+        return jsonResp(200, { success: true, message: 'Client password reset successfully.' });
+      }
+      var memOtp = String(Math.floor(100000 + Math.random() * 900000));
+      var memExp = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      db.passwordResetTokens = db.passwordResetTokens || [];
+      db.passwordResetTokens.unshift({
+        id: nextId(db),
+        account_type: 'member',
+        user_id: targetMemRst.id,
+        identifier: targetMemRst.phone || targetMemRst.email,
+        code_hash: sha256Hex('shimogy-reset:member:' + targetMemRst.id + ':' + memOtp),
+        delivery_channel: 'DESK',
+        issued_by: aSess.identifier || 'Admin',
+        attempts: 0,
+        expires_at: memExp,
+        used_at: '',
+        created_at: nowISO()
+      });
+      saveDb(db);
+      return jsonResp(200, {
+        success: true,
+        resetCode: memOtp,
+        expiresAt: memExp,
+        deliveryChannel: 'DESK',
+        message: '6-digit recovery code generated for client (valid 15 minutes).'
+      });
     }
 
     if (pathOnly === '/api/admin/investments' && method === 'POST') {

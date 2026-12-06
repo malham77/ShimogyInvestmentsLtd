@@ -73,6 +73,7 @@
         </div>
         <div id="adminLoginFeedback" role="status" aria-live="polite"></div>
         <button type="submit" class="btn btn-primary btn-full">Sign In to Console</button>
+        <button type="button" id="openAdminForgotPassBtn" class="btn btn-outline btn-sm btn-full" style="margin-top:8px;">Forgot Password? Reset via Code or Email</button>
       </form>
 
       <div id="adminFirstRunSetupBox" style="display:none;margin-top:18px;padding:16px;border-radius:10px;background:var(--bg-soft, #f4f7fb);border:1px solid var(--border-light);">
@@ -1028,19 +1029,34 @@
               Users created in <strong>Supabase Authentication &rarr; Users</strong> can sign in across all devices. Add administrator emails below to grant Admin Console access, and set each client's matching email in <strong>Clients Directory</strong> so clients can open their portfolio anywhere.
             </p>
             <form id="adminAuthorizedEmailsForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;">
-              <div class="form-field" style="flex:1 1 220px;margin-bottom:0;">
-                <label for="authAdminEmailInput">Supabase Auth Admin Email</label>
+              <div class="form-field" style="flex:1 1 200px;margin-bottom:0;">
+                <label for="authAdminEmailInput">Staff / Admin Email</label>
                 <input type="email" id="authAdminEmailInput" required placeholder="newadmin@email.com" />
               </div>
-              <div class="form-field" style="flex:1 1 180px;margin-bottom:0;">
+              <div class="form-field" style="flex:1 1 160px;margin-bottom:0;">
                 <label for="authAdminNameInput">Display Name</label>
                 <input type="text" id="authAdminNameInput" placeholder="Operations Officer" />
               </div>
-              <button type="submit" class="btn btn-primary" style="min-height:44px;">Authorize Admin Email</button>
+              <div class="form-field" style="flex:1 1 160px;margin-bottom:0;">
+                <label for="authAdminRoleSelect">Role / Portal</label>
+                <select id="authAdminRoleSelect">
+                  <option value="admin">System Administrator</option>
+                  <option value="md_board">Managing Director / Board</option>
+                  <option value="operations">Operations &amp; Teller</option>
+                  <option value="manager">Manager / Approver</option>
+                  <option value="finance">Finance Executor</option>
+                  <option value="tech_market">Tech &amp; Marketing</option>
+                </select>
+              </div>
+              <div class="form-field" style="flex:1 1 170px;margin-bottom:0;">
+                <label for="authAdminPasswordInput">Password (Optional, min 8)</label>
+                <input type="password" id="authAdminPasswordInput" minlength="8" autocomplete="new-password" placeholder="Optional local login pass" />
+              </div>
+              <button type="submit" class="btn btn-primary" style="min-height:44px;">Add Admin / Staff</button>
             </form>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Email</th><th>Name</th><th>Added</th><th>Action</th></tr></thead>
+                <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Added</th><th>Actions</th></tr></thead>
                 <tbody id="authorizedAdminsBody"></tbody>
               </table>
             </div>
@@ -1940,16 +1956,18 @@
                       <option value="finance">Finance Executor</option>
                       <option value="tech_market">Tech &amp; Marketing</option>
                       <option value="md_board">Managing Director / Board</option>
+                      <option value="admin">System Administrator</option>
                     </select>
                   </div>
                   <div class="form-field"><label for="suPassword">Initial Password (min 8 chars)</label><input type="text" id="suPassword" required minlength="8" placeholder="Temporary strong password" /></div>
+                  <div class="form-field"><label for="suPhone">Phone (Optional)</label><input type="tel" id="suPhone" placeholder="+256 7XX XXX XXX" /></div>
                   <div class="form-field"><label for="suApprovalLimit">Approval Limit (UGX, 0 = unlimited)</label><input type="number" id="suApprovalLimit" value="0" min="0" /></div>
                 </div>
-                <button type="submit" class="btn btn-primary btn-sm">Create Staff User</button>
+                <button type="submit" class="btn btn-primary btn-sm">Create Staff / Admin User</button>
               </form>
               <div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>Code</th><th>Name</th><th>Email</th><th>Role</th><th>Limit (UGX)</th><th>Status</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Code</th><th>Name</th><th>Email</th><th>Role</th><th>Limit (UGX)</th><th>Status</th><th>Actions</th></tr></thead>
                   <tbody id="govStaffUsersBody"></tbody>
                 </table>
               </div>
@@ -1996,6 +2014,129 @@
         <button type="button" id="downloadReceiptJsonBtn" class="btn btn-outline btn-sm">Download Receipt JSON</button>
         <button type="button" id="printReceiptBtn" class="btn btn-primary btn-sm">Print / Save PDF Receipt</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Edit Staff / Administrator Modal -->
+  <div id="staffUserEditModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="staffUserEditTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="staffUserEditTitle">Edit Admin / Staff Account</h3>
+        <button type="button" id="closeStaffUserEditModalBtn" class="modal-close-btn" aria-label="Close edit modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="staffUserEditForm">
+        <input type="hidden" id="editSuId" />
+        <div class="form-field"><label for="editSuName">Full Name</label><input type="text" id="editSuName" required /></div>
+        <div class="form-field"><label for="editSuEmail">Email Address</label><input type="email" id="editSuEmail" required /></div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="editSuRole">Department / Role</label>
+            <select id="editSuRole" required>
+              <option value="admin">System Administrator</option>
+              <option value="md_board">Managing Director / Board</option>
+              <option value="operations">Operations / Teller</option>
+              <option value="manager">Manager / Approver</option>
+              <option value="finance">Finance Executor</option>
+              <option value="tech_market">Tech &amp; Marketing</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="editSuStatus">Account Status</label>
+            <select id="editSuStatus">
+              <option value="1">Active</option>
+              <option value="0">Disabled / Suspended</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="form-field"><label for="editSuPhone">Phone Number</label><input type="tel" id="editSuPhone" placeholder="+256 7XX XXX XXX" /></div>
+          <div class="form-field"><label for="editSuLimit">Approval Limit (UGX, 0 = Unlimited)</label><input type="number" id="editSuLimit" min="0" value="0" /></div>
+        </div>
+        <div class="form-field">
+          <label for="editSuPassword">Set New Password (Optional, min 8 chars)</label>
+          <input type="password" id="editSuPassword" minlength="8" autocomplete="new-password" placeholder="Leave blank to keep existing password" />
+        </div>
+        <div class="form-field"><label for="editSuReason">Audit Reason / Note</label><input type="text" id="editSuReason" placeholder="e.g., Role transfer or contact update" /></div>
+        <div id="staffUserEditFeedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+          <button type="button" id="cancelStaffUserEditBtn" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save Account Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin-Assisted Password Reset Modal (Client OR Admin/Staff) -->
+  <div id="adminTargetResetModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="adminTargetResetTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="adminTargetResetTitle">Reset Account Password</h3>
+        <button type="button" id="closeTargetResetModalBtn" class="modal-close-btn" aria-label="Close reset password modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div id="trResetTargetSummary" style="padding:10px 12px;border-radius:8px;background:var(--bg-soft, #f4f7fb);border:1px solid var(--border-light);margin-bottom:14px;font-size:0.86rem;"></div>
+      <form id="adminTargetResetForm">
+        <input type="hidden" id="trResetType" value="member" />
+        <input type="hidden" id="trResetId" value="" />
+        <div class="form-field">
+          <label for="trResetNewPass">New Password <span id="trResetPassRule">(min 4 chars for client, 8 for staff)</span></label>
+          <input type="password" id="trResetNewPass" autocomplete="new-password" placeholder="Enter new password" />
+        </div>
+        <div class="form-field">
+          <label for="trResetConfirmPass">Confirm New Password</label>
+          <input type="password" id="trResetConfirmPass" autocomplete="new-password" placeholder="Re-enter new password" />
+        </div>
+        <div class="form-field">
+          <label for="trResetNote">Audit Note (Optional)</label>
+          <input type="text" id="trResetNote" placeholder="e.g., Identity verified at Kawempe desk" />
+        </div>
+        <div id="trResetFeedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-top:12px;">
+          <button type="button" id="trIssueResetCodeBtn" class="btn btn-outline btn-sm">Generate 6-Digit Recovery Code (15m)</button>
+          <button type="submit" class="btn btn-primary btn-sm">Reset Password Now</button>
+        </div>
+      </form>
+      <div id="trGeneratedCodeBox" style="display:none;margin-top:14px;padding:12px;border-radius:8px;border:1px solid var(--blue-primary);background:var(--bg-soft, #eff6ff);"></div>
+    </div>
+  </div>
+
+  <!-- Staff / Admin Login Forgot Password Modal -->
+  <div id="adminForgotPasswordModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="adminForgotPassTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="adminForgotPassTitle">Reset Staff / Admin Password</h3>
+        <button type="button" id="closeAdminForgotPassBtn" class="modal-close-btn" aria-label="Close staff password reset modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p style="font-size:0.84rem;color:var(--text-muted);margin:0 0 12px;line-height:1.5;">
+        Step 1: Request a 6-digit recovery code (sent to your email or issued by an MD/Admin). Step 2: Enter the code and set your new password (min 8 characters).
+      </p>
+      <form id="adminForgotPasswordForm">
+        <div class="form-field">
+          <label for="admForgotEmailInput">Registered Staff / Admin Email</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="email" id="admForgotEmailInput" required placeholder="staff@shimogy.com" style="flex:1 1 200px;" />
+            <button type="button" id="admReqResetCodeBtn" class="btn btn-outline btn-sm" style="min-height:44px;">Request Code</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="admResetCodeInput">6-Digit Recovery Code</label>
+          <input type="text" id="admResetCodeInput" inputmode="numeric" maxlength="10" required placeholder="Enter 6-digit code" class="font-mono-num" />
+        </div>
+        <div class="form-grid">
+          <div class="form-field"><label for="admResetNewPass">New Password (min 8 chars)</label><input type="password" id="admResetNewPass" minlength="8" required autocomplete="new-password" /></div>
+          <div class="form-field"><label for="admResetConfirmPass">Confirm Password</label><input type="password" id="admResetConfirmPass" minlength="8" required autocomplete="new-password" /></div>
+        </div>
+        <div id="admForgotPassFeedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+          <button type="button" id="cancelAdminForgotPassBtn" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Confirm Password Reset</button>
+        </div>
+      </form>
     </div>
   </div>
 

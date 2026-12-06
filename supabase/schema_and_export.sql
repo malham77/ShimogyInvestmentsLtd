@@ -1,6 +1,6 @@
 -- ============================================================================
 -- SHIMOGY Investment Group Ltd - Supabase PostgreSQL Schema & Data Export
--- Generated: 2026-11-23T10:24:08.204Z
+-- Generated: 2026-12-06T15:41:40.695Z
 -- Project URL: https://ihgfsvkcpgxklotjmokl.supabase.co
 -- Instructions: Paste and run this file in your Supabase SQL Editor.
 -- ============================================================================
@@ -550,6 +550,71 @@ CREATE TABLE IF NOT EXISTS audit_events (
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+CREATE TABLE IF NOT EXISTS board_room_messages (
+  id BIGSERIAL PRIMARY KEY,
+  thread_code TEXT UNIQUE NOT NULL,
+  parent_id BIGINT,
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  sender_role TEXT NOT NULL DEFAULT 'operations',
+  target_department TEXT NOT NULL DEFAULT 'all',
+  priority TEXT NOT NULL DEFAULT 'normal',
+  subject TEXT NOT NULL,
+  message TEXT NOT NULL,
+  reference_code TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  resolved_by_name TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS staff_group_messages (
+  id BIGSERIAL PRIMARY KEY,
+  message_code TEXT UNIQUE NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'general',
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  sender_role TEXT NOT NULL DEFAULT 'operations',
+  message TEXT NOT NULL DEFAULT '',
+  reply_to_id BIGINT,
+  reference_code TEXT NOT NULL DEFAULT '',
+  attachment_url TEXT NOT NULL DEFAULT '',
+  client_msg_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS client_support_messages (
+  id BIGSERIAL PRIMARY KEY,
+  message_code TEXT UNIQUE NOT NULL,
+  member_id BIGINT NOT NULL,
+  member_name TEXT NOT NULL DEFAULT '',
+  member_phone TEXT NOT NULL DEFAULT '',
+  sender_type TEXT NOT NULL DEFAULT 'member',
+  sender_id BIGINT NOT NULL DEFAULT 0,
+  sender_name TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  attachment_url TEXT NOT NULL DEFAULT '',
+  is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+  is_read_by_member INTEGER NOT NULL DEFAULT 0,
+  client_msg_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id BIGSERIAL PRIMARY KEY,
+  account_type TEXT NOT NULL,
+  user_id BIGINT NOT NULL,
+  identifier TEXT NOT NULL DEFAULT '',
+  code_hash TEXT NOT NULL,
+  delivery_channel TEXT NOT NULL DEFAULT 'code',
+  issued_by TEXT NOT NULL DEFAULT 'self',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  used_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
 ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT '';
@@ -571,7 +636,7 @@ INSERT INTO site_settings (key, value) VALUES ('address', 'Kawempe Tula, Kampala
 INSERT INTO site_settings (key, value) VALUES ('age_consent_policy', 'Account holders must be at least 18 years old. Savings accounts for minors under 18 require verified parent or legal guardian consent and supervision.') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('company_name', 'SHIMOGY Investment Group Ltd') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('email', 'shimogygroup@gmail.com') ON CONFLICT DO NOTHING;
-INSERT INTO site_settings (key, value) VALUES ('logo_url', '/assets/shimogy/logo2_be71428a.jpg') ON CONFLICT DO NOTHING;
+INSERT INTO site_settings (key, value) VALUES ('logo_url', '/assets/shimogy/shimogy_app_logo.jpg') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('phone_primary', '+256 752 259 416') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('phone_secondary', '+256 746 788 042') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('quick_updates_ticker', 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.') ON CONFLICT DO NOTHING;
@@ -603,19 +668,19 @@ INSERT INTO testimonials (id, client_name, role, location, quote, photo_url, pho
 SELECT setval(pg_get_serial_sequence('testimonials', 'id'), COALESCE((SELECT MAX(id) FROM testimonials), 1));
 
 -- investment_plans (6 rows)
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('investment_plans', 'id'), COALESCE((SELECT MAX(id) FROM investment_plans), 1));
 
 -- public_cycles (4 rows)
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-11-23 10:24:07') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-12-06 15:41:40') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('public_cycles', 'id'), COALESCE((SELECT MAX(id) FROM public_cycles), 1));
 
 -- updates (4 rows)
@@ -684,6 +749,10 @@ ALTER TABLE message_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE message_campaigns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE message_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE board_room_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE staff_group_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE client_support_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -695,7 +764,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   deletion_requests, media_files, cycle_exit_requests, client_notifications, client_password_changes,
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
-  communications_consent, message_templates, message_campaigns, message_deliveries, audit_events
+  communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
+  staff_group_messages, client_support_messages, password_reset_tokens
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -928,6 +998,18 @@ CREATE POLICY "Admin full message_deliveries" ON message_deliveries FOR ALL TO a
 DROP POLICY IF EXISTS "Admin full audit_events" ON audit_events;
 CREATE POLICY "Admin full audit_events" ON audit_events FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
+DROP POLICY IF EXISTS "Admin full board_room_messages" ON board_room_messages;
+CREATE POLICY "Admin full board_room_messages" ON board_room_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full staff_group_messages" ON staff_group_messages;
+CREATE POLICY "Admin full staff_group_messages" ON staff_group_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full client_support_messages" ON client_support_messages;
+CREATE POLICY "Admin full client_support_messages" ON client_support_messages FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full password_reset_tokens" ON password_reset_tokens;
+CREATE POLICY "Admin full password_reset_tokens" ON password_reset_tokens FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;
 CREATE POLICY "Client read own member" ON members FOR SELECT TO authenticated USING (id = public.shimogy_member_id());
@@ -969,6 +1051,19 @@ DROP POLICY IF EXISTS "Client mark own notifications read" ON client_notificatio
 CREATE POLICY "Client mark own notifications read" ON client_notifications FOR UPDATE TO authenticated
   USING (member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone()))
   WITH CHECK ((member_id = public.shimogy_member_id() OR (member_id IS NULL AND COALESCE(public.shimogy_member_phone(), '') <> '' AND member_phone = public.shimogy_member_phone())) AND is_read = 1);
+
+DROP POLICY IF EXISTS "Client read own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client read own client_support_messages" ON client_support_messages FOR SELECT TO authenticated
+  USING (member_id = public.shimogy_member_id());
+
+DROP POLICY IF EXISTS "Client insert own client_support_messages" ON client_support_messages;
+CREATE POLICY "Client insert own client_support_messages" ON client_support_messages FOR INSERT TO authenticated
+  WITH CHECK (member_id = public.shimogy_member_id() AND sender_type = 'member');
+
+DROP POLICY IF EXISTS "Client mark own client_support_messages read" ON client_support_messages;
+CREATE POLICY "Client mark own client_support_messages read" ON client_support_messages FOR UPDATE TO authenticated
+  USING (member_id = public.shimogy_member_id())
+  WITH CHECK (member_id = public.shimogy_member_id() AND is_read_by_member = 1);
 
 -- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
 CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()

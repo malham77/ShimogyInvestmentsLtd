@@ -1122,6 +1122,102 @@
       });
   });
 
+  var memForgotModal = document.getElementById('memberForgotPasswordModal');
+  var openMemForgotBtn = document.getElementById('openMemberForgotPassBtn');
+  var closeMemForgotBtn = document.getElementById('closeMemForgotPassModalBtn');
+  var cancelMemForgotBtn = document.getElementById('cancelMemForgotPassModalBtn');
+  if (openMemForgotBtn && memForgotModal) {
+    openMemForgotBtn.addEventListener('click', function () {
+      var curIdent = document.getElementById('memberPhoneInput') ? document.getElementById('memberPhoneInput').value.trim() : '';
+      var idIn = document.getElementById('memForgotPhoneOrEmail');
+      if (idIn && curIdent) idIn.value = curIdent;
+      var codeIn = document.getElementById('memResetCodeInput');
+      var p1In = document.getElementById('memResetNewPass');
+      var p2In = document.getElementById('memResetConfirmPass');
+      var fbIn = document.getElementById('memForgotPassFeedback');
+      if (codeIn) codeIn.value = '';
+      if (p1In) p1In.value = '';
+      if (p2In) p2In.value = '';
+      if (fbIn) fbIn.innerHTML = '';
+      site.openModal(memForgotModal);
+    });
+  }
+  if (closeMemForgotBtn && memForgotModal) closeMemForgotBtn.addEventListener('click', function () { site.closeModal(memForgotModal); });
+  if (cancelMemForgotBtn && memForgotModal) cancelMemForgotBtn.addEventListener('click', function () { site.closeModal(memForgotModal); });
+
+  var memReqCodeBtn = document.getElementById('memReqResetCodeBtn');
+  if (memReqCodeBtn) {
+    memReqCodeBtn.addEventListener('click', function () {
+      var identEl = document.getElementById('memForgotPhoneOrEmail');
+      var fbEl = document.getElementById('memForgotPassFeedback');
+      var ident = identEl ? identEl.value.trim() : '';
+      if (!ident) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Enter your registered phone number or email first.</div>';
+        return;
+      }
+      memReqCodeBtn.disabled = true;
+      if (fbEl) fbEl.innerHTML = '';
+      site.apiFetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'member', identifier: ident })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not process recovery code request.') + '</div>';
+            return;
+          }
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Recovery code request processed.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error requesting reset code.') + '</div>';
+        })
+        .finally(function () { memReqCodeBtn.disabled = false; });
+    });
+  }
+
+  var memForgotForm = document.getElementById('memberForgotPasswordForm');
+  if (memForgotForm) {
+    memForgotForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var ident = (document.getElementById('memForgotPhoneOrEmail') && document.getElementById('memForgotPhoneOrEmail').value || '').trim();
+      var code = (document.getElementById('memResetCodeInput') && document.getElementById('memResetCodeInput').value || '').trim();
+      var p1 = (document.getElementById('memResetNewPass') && document.getElementById('memResetNewPass').value) || '';
+      var p2 = (document.getElementById('memResetConfirmPass') && document.getElementById('memResetConfirmPass').value) || '';
+      var fbEl = document.getElementById('memForgotPassFeedback');
+      if (fbEl) fbEl.innerHTML = '';
+      if (p1.length < 4) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">New client password must be at least 4 characters.</div>';
+        return;
+      }
+      if (p1 !== p2) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Passwords do not match.</div>';
+        return;
+      }
+      site.apiFetch('/api/auth/confirm-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'member', identifier: ident, code: code, newPassword: p1 })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Password reset failed.') + '</div>';
+            return;
+          }
+          var loginIdentEl = document.getElementById('memberPhoneInput');
+          if (loginIdentEl && ident) loginIdentEl.value = ident;
+          site.closeModal(memForgotModal);
+          var loginFb = document.getElementById('memberLoginFeedback');
+          if (loginFb) loginFb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Password reset successfully. Sign in with your new password.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error resetting password.') + '</div>';
+        });
+    });
+  }
+
   function exchangeMemberGoogleToken(idToken) {
     return site.apiFetch('/api/member/google-login', {
       method: 'POST',

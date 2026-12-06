@@ -2012,6 +2012,242 @@ app.post(
   })
 );
 
+function hashResetCode(code: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyResetCode(code: string, stored: string): boolean {
+  if (!code || !stored || !stored.includes(':')) return false;
+  const [salt, expected] = stored.split(':');
+  if (!salt || !expected || !/^[0-9a-f]+$/i.test(expected)) return false;
+  const actual = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  return timingSafeStringEqual(actual, expected);
+}
+
+async function triggerSupabaseRecoveryEmail(email: string): Promise<boolean> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ email: cleanEmail })
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+app.post(
+  '/api/auth/request-password-reset',
+  passwordLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const accountType = String(b.accountType || b.account_type || 'member').trim().toLowerCase() === 'admin' ? 'admin' : 'member';
+    const rawIdentifier = String(b.identifier || '').trim();
+    if (!rawIdentifier) {
+      res.status(400).json({ error: 'Please enter your registered email address or phone number.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const resetCode = String(crypto.randomInt(100000, 999999));
+    const codeHash = hashResetCode(resetCode);
+    let recoveryEmailSent = false;
+
+    if (accountType === 'admin') {
+      const cleanEmail = rawIdentifier.toLowerCase();
+      const admin = await db.get<Record<string, any>>(
+        'SELECT id, email, name, is_active FROM admin_users WHERE lower(email) = lower(?) LIMIT 1',
+        [cleanEmail]
+      );
+      if (admin && Number(admin.is_active ?? 1) === 1) {
+        await db.run(
+          "UPDATE password_reset_tokens SET used_at = ? WHERE account_type = 'admin' AND user_id = ? AND used_at = ''",
+          [nowIso, Number(admin.id)]
+        );
+        await db.run(
+          `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+           VALUES ('admin', ?, ?, ?, 'email_and_code', 'self', 0, ?, '')`,
+          [Number(admin.id), cleanEmail, codeHash, expiresAt]
+        );
+        recoveryEmailSent = await triggerSupabaseRecoveryEmail(cleanEmail);
+        await logAuditEvent(
+          { id: Number(admin.id), name: String(admin.name || cleanEmail), role: 'admin' },
+          'ADMIN_PASSWORD_RESET_REQUESTED',
+          'admin_users',
+          admin.id
+        );
+      }
+      res.json({
+        success: true,
+        emailDispatched: recoveryEmailSent,
+        message: 'If that administrator email is active, a 6-digit recovery code and email reset notice have been issued (valid for 15 minutes). Contact your Managing Director if you need direct desk assistance.'
+      });
+      return;
+    }
+
+    // Client ("member") reset request
+    const isEmail = rawIdentifier.includes('@');
+    const cleanEmail = rawIdentifier.toLowerCase();
+    const normPhone = normalizePhone(rawIdentifier);
+    const member = isEmail
+      ? await db.get<Record<string, any>>('SELECT * FROM members WHERE lower(trim(email)) = lower(?) LIMIT 1', [cleanEmail])
+      : await db.get<Record<string, any>>('SELECT * FROM members WHERE phone = ? OR phone = ? LIMIT 1', [normPhone, rawIdentifier]);
+
+    if (member && String(member.status || 'active').toLowerCase() !== 'deleted') {
+      await db.run(
+        "UPDATE password_reset_tokens SET used_at = ? WHERE account_type = 'member' AND user_id = ? AND used_at = ''",
+        [nowIso, Number(member.id)]
+      );
+      await db.run(
+        `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+         VALUES ('member', ?, ?, ?, 'sms_or_desk', 'self', 0, ?, '')`,
+        [Number(member.id), String(member.phone || cleanEmail), codeHash, expiresAt]
+      );
+      if (member.email) {
+        recoveryEmailSent = await triggerSupabaseRecoveryEmail(String(member.email));
+      }
+      if (member.phone) {
+        try {
+          await dispatchClientMessage({
+            category: 'password_reset',
+            recipientPhone: String(member.phone),
+            recipientName: String(member.name || 'Client'),
+            body: `SHIMOGY Password Reset Code: ${resetCode}. Valid for 15 minutes. Do not share this code with anyone.`,
+            senderName: 'SHIMOGY Security',
+            isTransactional: true,
+            includeWhatsappFallback: true
+          });
+        } catch {}
+      }
+      await logAuditEvent(
+        { id: Number(member.id), name: String(member.name || 'Client'), role: 'member' },
+        'CLIENT_PASSWORD_RESET_REQUESTED',
+        'members',
+        member.id
+      );
+    }
+
+    res.json({
+      success: true,
+      emailDispatched: recoveryEmailSent,
+      message: 'If a client account matches that phone number or email, a 6-digit password reset code has been dispatched (valid for 15 minutes). If you do not receive an SMS/email, ask SHIMOGY Admin (+256 752 259 416) to issue your one-time recovery code.'
+    });
+  })
+);
+
+app.post(
+  '/api/auth/confirm-password-reset',
+  passwordLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const accountType = String(b.accountType || b.account_type || 'member').trim().toLowerCase() === 'admin' ? 'admin' : 'member';
+    const rawIdentifier = String(b.identifier || '').trim();
+    const resetCode = String(b.resetCode || b.code || '').trim();
+    const newPassword = String(b.newPassword || b.new_password || b.password || '');
+
+    if (!rawIdentifier || !/^\d{6}$/.test(resetCode)) {
+      res.status(400).json({ error: 'Enter your registered identifier and the 6-digit recovery code.' });
+      return;
+    }
+
+    const minLen = accountType === 'admin' ? 8 : 6;
+    if (newPassword.length < minLen) {
+      res.status(400).json({ error: `New password must be at least ${minLen} characters.` });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (accountType === 'admin') {
+      const cleanEmail = rawIdentifier.toLowerCase();
+      const admin = await db.get<Record<string, any>>(
+        'SELECT * FROM admin_users WHERE lower(email) = lower(?) LIMIT 1',
+        [cleanEmail]
+      );
+      if (!admin || Number(admin.is_active ?? 1) === 0) {
+        res.status(400).json({ error: 'Invalid or expired recovery code.' });
+        return;
+      }
+      const tokenRow = await db.get<Record<string, any>>(
+        "SELECT * FROM password_reset_tokens WHERE account_type = 'admin' AND user_id = ? AND used_at = '' AND expires_at > ? ORDER BY id DESC LIMIT 1",
+        [Number(admin.id), nowIso]
+      );
+      if (!tokenRow || Number(tokenRow.attempts || 0) >= 5) {
+        res.status(400).json({ error: 'Recovery code expired or locked. Request a new recovery code.' });
+        return;
+      }
+      if (!verifyResetCode(resetCode, String(tokenRow.code_hash || ''))) {
+        await db.run('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [tokenRow.id]);
+        res.status(400).json({ error: 'Incorrect 6-digit recovery code.' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx.run('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?', [nowIso, tokenRow.id]);
+        await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), admin.id]);
+        await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [admin.id]);
+      });
+      await logAuditEvent(
+        { id: Number(admin.id), name: String(admin.name || admin.email), role: String(admin.role || 'admin') },
+        'ADMIN_PASSWORD_RESET_CONFIRMED',
+        'admin_users',
+        admin.id
+      );
+      res.json({ success: true, message: 'Staff password updated successfully. You may now sign in with your new password.' });
+      return;
+    }
+
+    // Client confirm
+    const isEmail = rawIdentifier.includes('@');
+    const cleanEmail = rawIdentifier.toLowerCase();
+    const normPhone = normalizePhone(rawIdentifier);
+    const member = isEmail
+      ? await db.get<Record<string, any>>('SELECT * FROM members WHERE lower(trim(email)) = lower(?) LIMIT 1', [cleanEmail])
+      : await db.get<Record<string, any>>('SELECT * FROM members WHERE phone = ? OR phone = ? LIMIT 1', [normPhone, rawIdentifier]);
+
+    if (!member) {
+      res.status(400).json({ error: 'Invalid or expired recovery code.' });
+      return;
+    }
+    const tokenRow = await db.get<Record<string, any>>(
+      "SELECT * FROM password_reset_tokens WHERE account_type = 'member' AND user_id = ? AND used_at = '' AND expires_at > ? ORDER BY id DESC LIMIT 1",
+      [Number(member.id), nowIso]
+    );
+    if (!tokenRow || Number(tokenRow.attempts || 0) >= 5) {
+      res.status(400).json({ error: 'Recovery code expired or locked. Request a new code or contact SHIMOGY Admin.' });
+      return;
+    }
+    if (!verifyResetCode(resetCode, String(tokenRow.code_hash || ''))) {
+      await db.run('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [tokenRow.id]);
+      res.status(400).json({ error: 'Incorrect 6-digit recovery code.' });
+      return;
+    }
+    const changedAt = nowTimestampISO();
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?', [nowIso, tokenRow.id]);
+      await tx.run(
+        'UPDATE members SET password_hash = ?, pg_pass_hash = ?, password_updated_at = ?, password_changed_by = ? WHERE id = ?',
+        [hashPassword(newPassword), hashPgPassword(newPassword), changedAt, 'Client Reset', member.id]
+      );
+      await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ?", [member.id]);
+      await tx.run(
+        `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
+         VALUES (?, ?, ?, ?, 'Client', 'self_reset_code', 'Client reset password using verified 6-digit recovery code.', ?)`,
+        [member.id, member.name, member.phone, member.email || '', changedAt]
+      );
+    });
+    res.json({ success: true, message: 'Client password updated successfully. You may now sign in with your new password.' });
+  })
+);
+
 // ============================================================
 // ADMIN AUTH & MANAGEMENT API
 // ============================================================
@@ -2298,6 +2534,174 @@ app.post(
   })
 );
 
+app.put(
+  '/api/admin/admins/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid staff ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff / Administrator account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const nextEmail = String(b.email ?? existing.email ?? '').trim().toLowerCase();
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'Please enter a valid staff email address.' });
+      return;
+    }
+    if (nextEmail !== String(existing.email || '').trim().toLowerCase()) {
+      const conflict = await db.get<{ id: number }>(
+        'SELECT id FROM admin_users WHERE lower(email) = lower(?) AND id <> ?',
+        [nextEmail, id]
+      );
+      if (conflict) {
+        res.status(409).json({ error: 'Another staff account already uses that email address.' });
+        return;
+      }
+    }
+    const nextRoleRaw = String(b.role ?? existing.role ?? 'admin').trim().toLowerCase();
+    const nextRole = STAFF_ROLES.has(nextRoleRaw) ? nextRoleRaw : String(existing.role || 'admin');
+    const nextName = String(b.name ?? existing.name ?? '').trim().slice(0, 120) || String(existing.name || 'SHIMOGY Staff');
+    const nextLimit = Math.max(0, Math.round(Number(b.approval_limit ?? existing.approval_limit ?? 0) || 0));
+    const rawActive = b.is_active !== undefined ? b.is_active : (b.active !== undefined ? b.active : existing.is_active);
+    const nextActive = rawActive === false || rawActive === 0 || rawActive === '0' ? 0 : 1;
+    const nextPhone = String(b.phone ?? existing.phone ?? '').trim().slice(0, 32);
+
+    if (id === Number(req.authSession!.user_id) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
+      res.status(400).json({ error: 'You cannot suspend or downgrade your own active MD/Admin account.' });
+      return;
+    }
+    if (isMdOrAdmin(String(existing.role || 'admin')) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
+      const otherActiveAdmins = await db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM admin_users WHERE id <> ? AND COALESCE(is_active, 1) = 1 AND lower(COALESCE(role, 'admin')) IN ('admin', 'md_board')",
+        [id]
+      );
+      if (Number(otherActiveAdmins?.cnt || 0) === 0) {
+        res.status(400).json({ error: 'At least one active MD / Admin account must remain.' });
+        return;
+      }
+    }
+
+    const newPass = typeof b.password === 'string' ? b.password.trim() : '';
+    if (newPass && newPass.length < 6) {
+      res.status(400).json({ error: 'Updated password must be at least 6 characters.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE admin_users SET email = ?, name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ? WHERE id = ?',
+        [nextEmail, nextName, nextRole, nextLimit, nextActive, nextPhone, id]
+      );
+      if (newPass) {
+        await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPass), id]);
+      }
+      if (newPass || nextActive === 0 || nextRole !== String(existing.role || 'admin').toLowerCase()) {
+        await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ? AND token <> ?", [
+          id,
+          req.authSession!.token
+        ]);
+      }
+    });
+
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
+      'STAFF_USER_UPDATED',
+      'admin_users',
+      id,
+      String(b.reason || ''),
+      { email: nextEmail, role: nextRole, approval_limit: nextLimit, is_active: nextActive }
+    );
+    res.json({ success: true });
+  })
+);
+
+app.post(
+  '/api/admin/admins/:id/reset-password',
+  passwordLimiter,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    const newPass = String((req.body && (req.body.newPassword || req.body.new_password || req.body.password)) || '').trim();
+    if (!id || newPass.length < 8) {
+      res.status(400).json({ error: 'Valid staff ID and a new password (min 8 characters) are required.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff / Administrator account not found.' });
+      return;
+    }
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPass), id]);
+      await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ? AND token <> ?", [
+        id,
+        req.authSession!.token
+      ]);
+    });
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
+      'STAFF_PASSWORD_RESET_BY_ADMIN',
+      'admin_users',
+      id,
+      String(req.body?.reason || ''),
+      { target_email: existing.email }
+    );
+    res.json({ success: true, message: `Password reset successfully for ${existing.email}.` });
+  })
+);
+
+app.post(
+  '/api/admin/admins/:id/issue-reset-code',
+  passwordLimiter,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid staff ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff / Administrator account not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const resetCode = String(crypto.randomInt(100000, 999999));
+    await db.run(
+      "UPDATE password_reset_tokens SET used_at = ? WHERE account_type = 'admin' AND user_id = ? AND used_at = ''",
+      [nowIso, id]
+    );
+    await db.run(
+      `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+       VALUES ('admin', ?, ?, ?, 'admin_desk', ?, 0, ?, '')`,
+      [id, String(existing.email || ''), hashResetCode(resetCode), String(req.authSession!.staff_name || 'Admin'), expiresAt]
+    );
+    await triggerSupabaseRecoveryEmail(String(existing.email || ''));
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
+      'STAFF_RESET_CODE_ISSUED',
+      'admin_users',
+      id,
+      '',
+      { target_email: existing.email }
+    );
+    res.json({
+      success: true,
+      resetCode,
+      expiresAt,
+      staffName: existing.name,
+      identifier: existing.email
+    });
+  })
+);
+
 app.delete(
   '/api/admin/admins/:id',
   requireAdmin,
@@ -2311,12 +2715,32 @@ app.delete(
       res.status(400).json({ error: 'You cannot remove the currently signed-in administrator account.' });
       return;
     }
-    await db.run('DELETE FROM admin_users WHERE id = ?', [id]);
+    const target = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!target) {
+      res.status(404).json({ error: 'Staff / Administrator account not found.' });
+      return;
+    }
+    if (isMdOrAdmin(String(target.role || 'admin'))) {
+      const otherActiveAdmins = await db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM admin_users WHERE id <> ? AND COALESCE(is_active, 1) = 1 AND lower(COALESCE(role, 'admin')) IN ('admin', 'md_board')",
+        [id]
+      );
+      if (Number(otherActiveAdmins?.cnt || 0) === 0) {
+        res.status(400).json({ error: 'At least one active MD / Admin account must remain.' });
+        return;
+      }
+    }
+    await db.transaction(async (tx) => {
+      await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [id]);
+      await tx.run('DELETE FROM admin_users WHERE id = ?', [id]);
+    });
     await logAuditEvent(
       { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
       'STAFF_USER_DELETED',
       'admin_users',
-      id
+      id,
+      '',
+      { email: target.email, role: target.role }
     );
     res.json({ success: true });
   })
@@ -3034,6 +3458,114 @@ app.put(
     });
 
     res.json({ success: true });
+  })
+);
+
+app.post(
+  '/api/admin/members/:id/reset-password',
+  passwordLimiter,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    const newPass = String((req.body && (req.body.newPassword || req.body.new_password || req.body.password)) || '').trim();
+    if (!id || newPass.length < 4) {
+      res.status(400).json({ error: 'Valid client ID and a new password (min 4 characters) are required.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+    const nowTs = nowTimestampISO();
+    const actorName = String(req.authSession!.staff_name || 'SHIMOGY Admin');
+    await db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE members SET password_hash = ?, pg_pass_hash = ?, password_updated_at = ?, password_changed_by = ? WHERE id = ?',
+        [hashPassword(newPass), hashPgPassword(newPass), nowTs, `Admin (${actorName})`, id]
+      );
+      await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ?", [id]);
+      await tx.run(
+        `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
+         VALUES (?, ?, ?, ?, 'Admin', 'admin_password_reset', 'Client portal password reset directly by Admin.', ?)`,
+        [id, existing.name, existing.phone, existing.email || '', nowTs]
+      );
+      await tx.run(
+        `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+         VALUES (?, ?, 'security_notice', 'Account Security', ?, ?, 0)`,
+        [
+          id,
+          existing.phone,
+          'Client Portal Password Updated',
+          'Your SHIMOGY Client Portal password was reset by our Administration Desk. If you did not request this, contact +256 752 259 416 immediately.'
+        ]
+      );
+    });
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: actorName, role: String(req.authSession!.role || 'admin') },
+      'CLIENT_PASSWORD_RESET_BY_ADMIN',
+      'members',
+      id,
+      String(req.body?.reason || '')
+    );
+    res.json({ success: true, message: `Password reset for ${existing.name} (${existing.phone}).` });
+  })
+);
+
+app.post(
+  '/api/admin/members/:id/issue-reset-code',
+  passwordLimiter,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const resetCode = String(crypto.randomInt(100000, 999999));
+    const actorName = String(req.authSession!.staff_name || 'SHIMOGY Admin');
+    await db.run(
+      "UPDATE password_reset_tokens SET used_at = ? WHERE account_type = 'member' AND user_id = ? AND used_at = ''",
+      [nowIso, id]
+    );
+    await db.run(
+      `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+       VALUES ('member', ?, ?, ?, 'admin_desk', ?, 0, ?, '')`,
+      [id, String(existing.phone || existing.email || ''), hashResetCode(resetCode), actorName, expiresAt]
+    );
+    if (existing.phone) {
+      try {
+        await dispatchClientMessage({
+          category: 'password_reset',
+          recipientPhone: String(existing.phone),
+          recipientName: String(existing.name || 'Client'),
+          body: `SHIMOGY Password Reset Code: ${resetCode}. Valid for 15 minutes.`,
+          senderName: actorName,
+          isTransactional: true,
+          includeWhatsappFallback: true
+        });
+      } catch {}
+    }
+    await logAuditEvent(
+      { id: Number(req.authSession!.user_id), name: actorName, role: String(req.authSession!.role || 'admin') },
+      'CLIENT_RESET_CODE_ISSUED',
+      'members',
+      id
+    );
+    res.json({
+      success: true,
+      resetCode,
+      expiresAt,
+      memberName: existing.name,
+      identifier: existing.phone || existing.email || ''
+    });
   })
 );
 
@@ -4972,32 +5504,115 @@ app.put(
       return;
     }
     const b = req.body || {};
+    const nextEmail = String(b.email ?? existing.email ?? '').trim().toLowerCase();
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'Valid staff email address is required.' });
+      return;
+    }
+    if (nextEmail !== String(existing.email || '').trim().toLowerCase()) {
+      const conflict = await db.get<{ id: number }>(
+        'SELECT id FROM admin_users WHERE lower(email) = lower(?) AND id <> ?',
+        [nextEmail, id]
+      );
+      if (conflict) {
+        res.status(409).json({ error: 'Another staff account already uses that email address.' });
+        return;
+      }
+    }
     const nextRoleRaw = String(b.role ?? existing.role ?? 'admin').trim().toLowerCase();
     const nextRole = STAFF_ROLES.has(nextRoleRaw) ? nextRoleRaw : String(existing.role || 'admin');
-    const nextName = String(b.name ?? existing.name).trim().slice(0, 120);
+    const nextName = String(b.name ?? existing.name).trim().slice(0, 120) || String(existing.name || 'SHIMOGY Staff');
     const nextLimit = Math.max(0, Math.round(Number(b.approval_limit ?? existing.approval_limit ?? 0) || 0));
-    const nextActive = b.is_active === false || b.is_active === 0 ? 0 : 1;
+    const nextActive = b.is_active === false || b.is_active === 0 || b.is_active === '0' ? 0 : 1;
     const nextPhone = String(b.phone ?? existing.phone ?? '').trim().slice(0, 32);
 
     if (id === Number(req.authSession!.user_id) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
       res.status(400).json({ error: 'You cannot suspend or downgrade your own active MD/Admin account.' });
       return;
     }
-
-    await db.run(
-      'UPDATE admin_users SET name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ? WHERE id = ?',
-      [nextName, nextRole, nextLimit, nextActive, nextPhone, id]
-    );
-    if (typeof b.password === 'string' && b.password.trim().length >= 6) {
-      await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(b.password.trim()), id]);
+    if (isMdOrAdmin(String(existing.role || 'admin')) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
+      const otherActiveAdmins = await db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM admin_users WHERE id <> ? AND COALESCE(is_active, 1) = 1 AND lower(COALESCE(role, 'admin')) IN ('admin', 'md_board')",
+        [id]
+      );
+      if (Number(otherActiveAdmins?.cnt || 0) === 0) {
+        res.status(400).json({ error: 'At least one active MD / Admin account must remain.' });
+        return;
+      }
     }
+
+    const newPass = typeof b.password === 'string' ? b.password.trim() : '';
+    if (newPass && newPass.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE admin_users SET email = ?, name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ? WHERE id = ?',
+        [nextEmail, nextName, nextRole, nextLimit, nextActive, nextPhone, id]
+      );
+      if (newPass) {
+        await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPass), id]);
+      }
+      if (newPass || nextActive === 0 || nextRole !== String(existing.role || 'admin').toLowerCase()) {
+        await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ? AND token <> ?", [
+          id,
+          req.authSession!.token
+        ]);
+      }
+    });
     await logAuditEvent(
       { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
       'STAFF_USER_UPDATED',
       'admin_users',
       id,
       String(b.reason || ''),
-      { role: nextRole, approval_limit: nextLimit, is_active: nextActive }
+      { email: nextEmail, role: nextRole, approval_limit: nextLimit, is_active: nextActive }
+    );
+    res.json({ success: true });
+  })
+);
+
+app.delete(
+  '/api/staff/users/:id',
+  requireStaffRole('admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid staff user ID.' });
+      return;
+    }
+    if (id === Number(req.authSession!.user_id)) {
+      res.status(400).json({ error: 'You cannot delete the currently signed-in account.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Staff user not found.' });
+      return;
+    }
+    if (isMdOrAdmin(String(existing.role || 'admin'))) {
+      const otherActiveAdmins = await db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM admin_users WHERE id <> ? AND COALESCE(is_active, 1) = 1 AND lower(COALESCE(role, 'admin')) IN ('admin', 'md_board')",
+        [id]
+      );
+      if (Number(otherActiveAdmins?.cnt || 0) === 0) {
+        res.status(400).json({ error: 'At least one active MD / Admin account must remain.' });
+        return;
+      }
+    }
+    await db.transaction(async (tx) => {
+      await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [id]);
+      await tx.run('DELETE FROM admin_users WHERE id = ?', [id]);
+    });
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
+      'STAFF_USER_DELETED',
+      'admin_users',
+      id,
+      '',
+      { email: existing.email, role: existing.role }
     );
     res.json({ success: true });
   })

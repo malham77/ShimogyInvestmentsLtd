@@ -9,6 +9,7 @@
   var adminBarChart = null;
   var adminTxPipelineChart = null;
   var adminChannelReconChart = null;
+  var techMarketBarChart = null;
   var DEFAULT_LOGO_URL = 'assets/shimogy/shimogy_app_logo.jpg';
   var state = {
     databaseMode: 'sqlite',
@@ -17,6 +18,8 @@
     staffUser: null,
     kpis: {},
     channelReconciliation: {},
+    onlineStaffUsers: [],
+    clientChatUnreadCount: 0,
     servicesCatalogue: [],
     routingRules: [],
     accounts: [],
@@ -51,6 +54,28 @@
     cycleExitRequests: [],
     passwordChanges: []
   };
+
+  var staffWs = null;
+  var staffWsToken = '';
+  var staffWsReconnectTimer = null;
+  var staffWsAttempts = 0;
+  var staffWsEverOpened = false;
+  var staffChatFallbackPoll = null;
+  var activeStaffChannel = 'general';
+  var staffChatMessagesByChannel = {};
+  var staffChatUnreadByChannel = {};
+  var staffChatReplyTarget = null;
+  var staffChatPendingAttachUrl = '';
+  var staffTypingSent = false;
+  var staffTypingIdleTimer = null;
+  var staffRemoteTypingTimer = null;
+
+  var adminClientThreads = [];
+  var activeClientChatMemberId = null;
+  var activeClientChatMessages = [];
+  var adminClientTypingSent = false;
+  var adminClientTypingIdleTimer = null;
+  var adminClientRemoteTypingTimer = null;
 
   function getToken() {
     if (memoryToken) return memoryToken;
@@ -370,14 +395,28 @@
       requestAnimationFrame(function () {
         if (adminTxPipelineChart && typeof adminTxPipelineChart.resize === 'function') adminTxPipelineChart.resize();
         if (adminChannelReconChart && typeof adminChannelReconChart.resize === 'function') adminChannelReconChart.resize();
+        if (techMarketBarChart && typeof techMarketBarChart.resize === 'function') techMarketBarChart.resize();
         if (adminPieChart && typeof adminPieChart.resize === 'function') adminPieChart.resize();
         if (adminBarChart && typeof adminBarChart.resize === 'function') adminBarChart.resize();
+      });
+    } else if (tabId === 'tab-staff-chat') {
+      staffChatUnreadByChannel[activeStaffChannel] = 0;
+      updateStaffChatBadges();
+      loadStaffGroupChat(activeStaffChannel);
+      var scInp = document.getElementById('staffChatInput');
+      if (scInp) setTimeout(function () { scInp.focus(); }, 60);
+    } else if (tabId === 'tab-client-chat') {
+      loadClientChatThreads().then(function () {
+        if (activeClientChatMemberId) {
+          openClientChatThread(activeClientChatMemberId);
+        }
       });
     } else if (tabId === 'tab-account' && state.currentAdminEmail) {
       var secEmailEl = document.getElementById('secAdminEmail');
       if (secEmailEl && !secEmailEl.dataset.userEdited) {
         secEmailEl.value = state.currentAdminEmail;
       }
+      loadAuthorizedAdmins();
     }
     closeMobileSidebar();
   }
@@ -407,7 +446,8 @@
 
     var pipeCanvas = document.getElementById('adminTxPipelineBar');
     var reconCanvas = document.getElementById('adminChannelReconBar');
-    if (!pipeCanvas && !reconCanvas) return;
+    var tmCanvas = document.getElementById('techMarketContentBar');
+    if (!pipeCanvas && !reconCanvas && !tmCanvas) return;
 
     if (adminTxPipelineChart) {
       adminTxPipelineChart.destroy();
@@ -416,6 +456,10 @@
     if (adminChannelReconChart) {
       adminChannelReconChart.destroy();
       adminChannelReconChart = null;
+    }
+    if (techMarketBarChart) {
+      techMarketBarChart.destroy();
+      techMarketBarChart = null;
     }
 
     var isDark = document.documentElement.classList.contains('dark');
@@ -512,6 +556,43 @@
             y: {
               beginAtZero: true,
               ticks: { color: tickMuted, font: { size: 11 } },
+              grid: { color: gridColor }
+            },
+            x: {
+              ticks: { color: legendColor, font: { size: 11, weight: '600' } },
+              grid: { display: false }
+            }
+          }
+        }
+      });
+    }
+
+    if (tmCanvas && state.staffUser && normalizeRole(state.staffUser.role) === 'tech_market') {
+      techMarketBarChart = new window.Chart(tmCanvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: ['Plans', 'Cycles', 'Updates', 'Hero Slides', 'Stories'],
+          datasets: [{
+            label: 'Published Items',
+            data: [
+              Number(k.plansCount !== undefined ? k.plansCount : (state.plans || []).length),
+              Number(k.cyclesCount !== undefined ? k.cyclesCount : (state.publicCycles || []).length),
+              Number(k.updatesCount !== undefined ? k.updatesCount : (state.updates || []).length),
+              Number(k.slidesCount !== undefined ? k.slidesCount : (state.heroSlides || []).length),
+              Number(k.testimonialsCount !== undefined ? k.testimonialsCount : (state.testimonials || []).length)
+            ],
+            backgroundColor: ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#6366F1'],
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: {
+              beginAtZero: true,
+              ticks: { stepSize: 1, precision: 0, color: tickMuted, font: { size: 11 } },
               grid: { color: gridColor }
             },
             x: {
@@ -1297,6 +1378,7 @@
           '<td>' + site.escapeHtml(m.status) + '</td>' +
           '<td><div class="table-actions">' +
             '<button type="button" class="btn btn-outline btn-sm inspect-mem-btn" data-phone="' + site.escapeHtml(m.phone || m.email) + '">Update Client</button>' +
+            '<button type="button" class="btn btn-outline btn-sm reset-mem-pass-btn" data-id="' + site.escapeHtml(m.id) + '" data-name="' + site.escapeHtml(m.name || '') + '" data-phone="' + site.escapeHtml(m.phone || '') + '" data-email="' + site.escapeHtml(m.email || '') + '">Reset Pass</button>' +
             '<button type="button" class="btn btn-danger btn-sm del-mem-btn" data-id="' + site.escapeHtml(m.id) + '">Delete</button>' +
           '</div></td>' +
         '</tr>'
@@ -1306,6 +1388,17 @@
     tbody.querySelectorAll('.inspect-mem-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         inspectMemberByPhone(btn.getAttribute('data-phone'));
+      });
+    });
+
+    tbody.querySelectorAll('.reset-mem-pass-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openTargetResetModal('member', {
+          id: btn.getAttribute('data-id'),
+          name: btn.getAttribute('data-name'),
+          phone: btn.getAttribute('data-phone'),
+          email: btn.getAttribute('data-email')
+        });
       });
     });
 
@@ -1648,6 +1741,8 @@
         state.boardRoomMessages = staffData.boardRoomMessages || [];
         state.staffUsers = staffData.staffUsers || [];
         state.backupStatus = staffData.backupStatus || null;
+        state.onlineStaffUsers = staffData.onlineStaffUsers || [];
+        state.clientChatUnreadCount = Number(staffData.clientChatUnreadCount || 0);
 
         document.getElementById('adminLoginView').style.display = 'none';
         document.getElementById('adminWorkspaceView').style.display = 'flex';
@@ -1656,6 +1751,13 @@
         if (typeof window._renderShimogyV2All === 'function') {
           window._renderShimogyV2All();
         }
+        renderStaffOnlineList();
+        updateClientInboxBadge(state.clientChatUnreadCount);
+        connectStaffWebSocket();
+        if (isMdAdmin(state.staffUser.role)) {
+          loadClientChatThreads();
+        }
+        loadStaffGroupChat(activeStaffChannel);
 
         if (site && typeof site.observeReveals === 'function') {
           site.observeReveals(document.getElementById('adminMain'));
@@ -1740,6 +1842,12 @@
     var fb = document.getElementById('adminLoginFeedback');
     fb.innerHTML = '';
 
+    if (!selectedDept || selectedDept === 'all') {
+      fb.innerHTML = '<div class="alert-box alert-error">Please select your assigned Staff Department Workspace before signing in.</div>';
+      if (deptEl) deptEl.focus();
+      return;
+    }
+
     site.apiFetch('/api/admin/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1766,6 +1874,103 @@
         fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error. Please try again.') + '</div>';
       });
   });
+
+  function openAdminForgotPasswordModal() {
+    var modal = document.getElementById('adminForgotPasswordModal');
+    if (!modal) return;
+    var loginEmail = document.getElementById('adminEmailInput') ? document.getElementById('adminEmailInput').value.trim() : '';
+    var targetEmailEl = document.getElementById('admForgotEmailInput');
+    if (targetEmailEl && loginEmail) targetEmailEl.value = loginEmail;
+    var codeEl = document.getElementById('admResetCodeInput');
+    var p1El = document.getElementById('admResetNewPass');
+    var p2El = document.getElementById('admResetConfirmPass');
+    var fbEl = document.getElementById('admForgotPassFeedback');
+    if (codeEl) codeEl.value = '';
+    if (p1El) p1El.value = '';
+    if (p2El) p2El.value = '';
+    if (fbEl) fbEl.innerHTML = '';
+    site.openModal(modal);
+  }
+
+  var openAdmForgotBtn = document.getElementById('openAdminForgotPassBtn');
+  if (openAdmForgotBtn) openAdmForgotBtn.addEventListener('click', openAdminForgotPasswordModal);
+  var closeAdmForgotBtn = document.getElementById('closeAdminForgotPassBtn');
+  if (closeAdmForgotBtn) closeAdmForgotBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminForgotPasswordModal')); });
+  var cancelAdmForgotBtn = document.getElementById('cancelAdminForgotPassBtn');
+  if (cancelAdmForgotBtn) cancelAdmForgotBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminForgotPasswordModal')); });
+
+  var admReqCodeBtn = document.getElementById('admReqResetCodeBtn');
+  if (admReqCodeBtn) {
+    admReqCodeBtn.addEventListener('click', function () {
+      var emailEl = document.getElementById('admForgotEmailInput');
+      var fbEl = document.getElementById('admForgotPassFeedback');
+      var email = emailEl ? emailEl.value.trim().toLowerCase() : '';
+      if (!email || email.indexOf('@') === -1) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Enter your registered staff or admin email first.</div>';
+        return;
+      }
+      admReqCodeBtn.disabled = true;
+      if (fbEl) fbEl.innerHTML = '';
+      site.apiFetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'admin', identifier: email })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Unable to request code.') + '</div>';
+            return;
+          }
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Recovery code request processed.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error requesting reset code.') + '</div>';
+        })
+        .finally(function () { admReqCodeBtn.disabled = false; });
+    });
+  }
+
+  var admForgotForm = document.getElementById('adminForgotPasswordForm');
+  if (admForgotForm) {
+    admForgotForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var email = (document.getElementById('admForgotEmailInput') && document.getElementById('admForgotEmailInput').value || '').trim().toLowerCase();
+      var code = (document.getElementById('admResetCodeInput') && document.getElementById('admResetCodeInput').value || '').trim();
+      var p1 = (document.getElementById('admResetNewPass') && document.getElementById('admResetNewPass').value) || '';
+      var p2 = (document.getElementById('admResetConfirmPass') && document.getElementById('admResetConfirmPass').value) || '';
+      var fbEl = document.getElementById('admForgotPassFeedback');
+      if (fbEl) fbEl.innerHTML = '';
+      if (p1.length < 8) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">New staff/admin password must be at least 8 characters.</div>';
+        return;
+      }
+      if (p1 !== p2) {
+        if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">Passwords do not match.</div>';
+        return;
+      }
+      site.apiFetch('/api/auth/confirm-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountType: 'admin', identifier: email, code: code, newPassword: p1 })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Password reset failed.') + '</div>';
+            return;
+          }
+          var loginEmailEl = document.getElementById('adminEmailInput');
+          if (loginEmailEl && email) loginEmailEl.value = email;
+          site.closeModal(document.getElementById('adminForgotPasswordModal'));
+          var loginFb = document.getElementById('adminLoginFeedback');
+          if (loginFb) loginFb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Password reset successfully. Sign in with your new password.') + '</div>';
+        })
+        .catch(function (err) {
+          if (fbEl) fbEl.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error resetting password.') + '</div>';
+        });
+    });
+  }
 
   function checkFirstRunSetup() {
     var setupBox = document.getElementById('adminFirstRunSetupBox');
@@ -1844,7 +2049,7 @@
   function exchangeAdminGoogleToken(idToken, fallbackCloudToken) {
     if (window.location.protocol !== 'file:' && idToken) {
       var deptEl = document.getElementById('adminDeptSelect');
-      var selectedDept = deptEl ? deptEl.value : '';
+      var selectedDept = (deptEl && deptEl.value) || (state.staffUser && normalizeRole(state.staffUser.role)) || '';
       return site.apiFetch('/api/admin/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1867,6 +2072,14 @@
   function handleGoogleAdminSignIn() {
     var fb = document.getElementById('adminLoginFeedback');
     if (fb) fb.innerHTML = '';
+    var loginVisible = document.getElementById('adminLoginView') && document.getElementById('adminLoginView').style.display !== 'none';
+    var deptEl = document.getElementById('adminDeptSelect');
+    var selectedDept = deptEl ? deptEl.value : '';
+    if (loginVisible && (!selectedDept || selectedDept === 'all')) {
+      if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please select your assigned Staff Department Workspace before signing in with Google.</div>';
+      if (deptEl) deptEl.focus();
+      return;
+    }
     if (!window.ShimogyCloud || typeof window.ShimogyCloud.signInAdminWithGoogle !== 'function') {
       if (fb) fb.innerHTML = '<div class="alert-box alert-error">Google Cloud Sign-In is unavailable offline.</div>';
       else showToast('Google Cloud Sign-In is unavailable offline.', true);
@@ -1904,6 +2117,12 @@
   if (connectCloudBtn) connectCloudBtn.addEventListener('click', handleGoogleAdminSignIn);
 
   document.getElementById('adminLogoutBtn').addEventListener('click', function () {
+    disconnectStaffWebSocket();
+    staffChatMessagesByChannel = {};
+    staffChatUnreadByChannel = {};
+    adminClientThreads = [];
+    activeClientChatMemberId = null;
+    activeClientChatMessages = [];
     apiFetch('/api/logout', { method: 'POST' }).catch(function () {});
     if (window.ShimogyCloud && typeof window.ShimogyCloud.signOutCloud === 'function') {
       window.ShimogyCloud.signOutCloud().catch(function () {});
@@ -2388,6 +2607,166 @@
     }).catch(function (err) { showToast(err.message, true); });
   });
 
+  function openStaffEditModal(userObj) {
+    var modal = document.getElementById('staffUserEditModal');
+    if (!modal || !userObj) return;
+    document.getElementById('editSuId').value = String(userObj.id || '');
+    document.getElementById('editSuName').value = userObj.name || '';
+    document.getElementById('editSuEmail').value = userObj.email || '';
+    document.getElementById('editSuRole').value = String(userObj.role || 'admin').toLowerCase();
+    document.getElementById('editSuStatus').value = Number(userObj.is_active === 0 ? 0 : 1) === 0 ? '0' : '1';
+    document.getElementById('editSuPhone').value = userObj.phone || '';
+    document.getElementById('editSuLimit').value = String(Number(userObj.approval_limit || 0));
+    document.getElementById('editSuPassword').value = '';
+    document.getElementById('editSuReason').value = '';
+    var fb = document.getElementById('staffUserEditFeedback');
+    if (fb) fb.innerHTML = '';
+    site.openModal(modal);
+  }
+
+  function openTargetResetModal(type, targetObj) {
+    var modal = document.getElementById('adminTargetResetModal');
+    if (!modal || !targetObj) return;
+    var isAdminTarget = type === 'admin';
+    document.getElementById('trResetType').value = isAdminTarget ? 'admin' : 'member';
+    document.getElementById('trResetId').value = String(targetObj.id || '');
+    document.getElementById('adminTargetResetTitle').textContent = isAdminTarget ? 'Reset Staff / Admin Password' : 'Reset Client Portal Password';
+    document.getElementById('trResetPassRule').textContent = isAdminTarget ? '(min 8 characters)' : '(min 4 characters)';
+    var passIn = document.getElementById('trResetNewPass');
+    var confIn = document.getElementById('trResetConfirmPass');
+    if (passIn) { passIn.value = ''; passIn.minLength = isAdminTarget ? 8 : 4; }
+    if (confIn) { confIn.value = ''; confIn.minLength = isAdminTarget ? 8 : 4; }
+    document.getElementById('trResetNote').value = '';
+    var sumEl = document.getElementById('trResetTargetSummary');
+    if (sumEl) {
+      sumEl.innerHTML =
+        '<strong>' + site.escapeHtml(targetObj.name || (isAdminTarget ? 'Staff / Admin' : 'Client')) + '</strong> · ' +
+        '<span class="font-mono-num">' + site.escapeHtml((isAdminTarget ? targetObj.email : (targetObj.phone || targetObj.email)) || '--') + '</span>' +
+        (targetObj.role ? ' · Role: <strong>' + site.escapeHtml(targetObj.role) + '</strong>' : '');
+    }
+    var fb = document.getElementById('trResetFeedback');
+    if (fb) fb.innerHTML = '';
+    var codeBox = document.getElementById('trGeneratedCodeBox');
+    if (codeBox) { codeBox.style.display = 'none'; codeBox.innerHTML = ''; }
+    site.openModal(modal);
+  }
+
+  var closeEditSuBtn = document.getElementById('closeStaffUserEditModalBtn');
+  if (closeEditSuBtn) closeEditSuBtn.addEventListener('click', function () { site.closeModal(document.getElementById('staffUserEditModal')); });
+  var cancelEditSuBtn = document.getElementById('cancelStaffUserEditBtn');
+  if (cancelEditSuBtn) cancelEditSuBtn.addEventListener('click', function () { site.closeModal(document.getElementById('staffUserEditModal')); });
+
+  var staffUserEditForm = document.getElementById('staffUserEditForm');
+  if (staffUserEditForm) {
+    staffUserEditForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var uid = document.getElementById('editSuId').value;
+      var pw = document.getElementById('editSuPassword').value;
+      var fb = document.getElementById('staffUserEditFeedback');
+      if (fb) fb.innerHTML = '';
+      if (pw && pw.length < 8) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">New password must be at least 8 characters.</div>';
+        return;
+      }
+      var payload = {
+        name: document.getElementById('editSuName').value.trim(),
+        email: document.getElementById('editSuEmail').value.trim().toLowerCase(),
+        role: document.getElementById('editSuRole').value,
+        is_active: document.getElementById('editSuStatus').value === '1' ? 1 : 0,
+        phone: document.getElementById('editSuPhone').value.trim(),
+        approval_limit: Number(document.getElementById('editSuLimit').value || 0),
+        reason: document.getElementById('editSuReason').value.trim()
+      };
+      if (pw) payload.password = pw;
+      apiFetch('/api/admin/admins/' + encodeURIComponent(uid), {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+        .then(function () {
+          site.closeModal(document.getElementById('staffUserEditModal'));
+          showToast('Admin / staff account updated.', false);
+          loadAuthorizedAdmins();
+          loadOverview();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Update failed.') + '</div>';
+        });
+    });
+  }
+
+  var closeTargetResetBtn = document.getElementById('closeTargetResetModalBtn');
+  if (closeTargetResetBtn) closeTargetResetBtn.addEventListener('click', function () { site.closeModal(document.getElementById('adminTargetResetModal')); });
+
+  var targetResetForm = document.getElementById('adminTargetResetForm');
+  if (targetResetForm) {
+    targetResetForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var type = document.getElementById('trResetType').value;
+      var id = document.getElementById('trResetId').value;
+      var p1 = document.getElementById('trResetNewPass').value;
+      var p2 = document.getElementById('trResetConfirmPass').value;
+      var note = document.getElementById('trResetNote').value.trim();
+      var minLen = type === 'admin' ? 8 : 4;
+      var fb = document.getElementById('trResetFeedback');
+      if (fb) fb.innerHTML = '';
+      if (!p1 || p1.length < minLen) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Password must be at least ' + minLen + ' characters.</div>';
+        return;
+      }
+      if (p1 !== p2) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Confirmation password does not match.</div>';
+        return;
+      }
+      var endpoint = type === 'admin'
+        ? '/api/admin/admins/' + encodeURIComponent(id) + '/reset-password'
+        : '/api/admin/members/' + encodeURIComponent(id) + '/reset-password';
+      apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: p1, note: note })
+      })
+        .then(function (res) {
+          site.closeModal(document.getElementById('adminTargetResetModal'));
+          showToast((res && res.message) || 'Password reset successfully.', false);
+          loadOverview();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Reset failed.') + '</div>';
+        });
+    });
+  }
+
+  var issueResetCodeBtn = document.getElementById('trIssueResetCodeBtn');
+  if (issueResetCodeBtn) {
+    issueResetCodeBtn.addEventListener('click', function () {
+      var type = document.getElementById('trResetType').value;
+      var id = document.getElementById('trResetId').value;
+      var fb = document.getElementById('trResetFeedback');
+      var codeBox = document.getElementById('trGeneratedCodeBox');
+      if (fb) fb.innerHTML = '';
+      if (codeBox) { codeBox.style.display = 'none'; codeBox.innerHTML = ''; }
+      var endpoint = type === 'admin'
+        ? '/api/admin/admins/' + encodeURIComponent(id) + '/issue-reset-code'
+        : '/api/admin/members/' + encodeURIComponent(id) + '/issue-reset-code';
+      issueResetCodeBtn.disabled = true;
+      apiFetch(endpoint, { method: 'POST', body: JSON.stringify({}) })
+        .then(function (res) {
+          if (codeBox) {
+            codeBox.style.display = 'block';
+            codeBox.innerHTML =
+              (res && res.resetCode
+                ? '<div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:4px;">One-Time 6-Digit Recovery Code (valid 15 minutes):</div>' +
+                  '<div class="font-mono-num" style="font-size:1.5rem;font-weight:800;letter-spacing:0.18em;color:var(--navy-900);margin-bottom:6px;">' + site.escapeHtml(res.resetCode) + '</div>'
+                : '') +
+              '<div style="font-size:0.84rem;">' + site.escapeHtml((res && res.message) || 'Recovery code generated.') + '</div>';
+          }
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(err.message || 'Could not generate recovery code.') + '</div>';
+        })
+        .finally(function () { issueResetCodeBtn.disabled = false; });
+    });
+  }
+
   function loadAuthorizedAdmins() {
     var tbody = document.getElementById('authorizedAdminsBody');
     if (!tbody) return Promise.resolve();
@@ -2396,21 +2775,46 @@
         var rows = (res && res.admins) || [];
         tbody.innerHTML = rows.map(function (a) {
           var isSelf = String(a.email || '').toLowerCase() === String(state.currentAdminEmail || '').toLowerCase();
+          var isActive = Number(a.is_active === 0 ? 0 : 1) === 1;
+          var roleVal = String(a.role || 'admin').toLowerCase();
           return (
             '<tr>' +
               '<td><strong>' + site.escapeHtml(a.email || '') + '</strong>' + (isSelf ? ' <span class="status-badge status-active">Current</span>' : '') + '</td>' +
               '<td>' + site.escapeHtml(a.name || 'SHIMOGY Administrator') + '</td>' +
+              '<td><span class="role-tag role-' + site.escapeHtml(roleVal) + '">' + site.escapeHtml(roleVal) + '</span></td>' +
+              '<td>' + statusTagHtml(isActive ? 'ACTIVE' : 'DISABLED') + '</td>' +
               '<td>' + site.escapeHtml(String(a.created_at || '').slice(0, 10) || '--') + '</td>' +
-              '<td>' + (isSelf ? '<span style="font-size:0.8rem;color:var(--text-muted);">Active Session</span>' : '<button type="button" class="btn btn-danger btn-sm del-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Remove</button>') + '</td>' +
+              '<td><div class="table-actions">' +
+                '<button type="button" class="btn btn-outline btn-sm edit-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Edit</button>' +
+                '<button type="button" class="btn btn-outline btn-sm reset-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Reset Pass</button>' +
+                (isSelf ? '<span style="font-size:0.78rem;color:var(--text-muted);padding:0 6px;">Signed In</span>' : '<button type="button" class="btn btn-danger btn-sm del-auth-admin-btn" data-id="' + site.escapeHtml(a.id) + '">Remove</button>') +
+              '</div></td>' +
             '</tr>'
           );
-        }).join('') || '<tr><td colspan="4">No authorized administrator accounts found.</td></tr>';
+        }).join('') || '<tr><td colspan="6">No authorized administrator accounts found.</td></tr>';
+
+        var byId = {};
+        rows.forEach(function (r) { byId[String(r.id)] = r; });
+
+        tbody.querySelectorAll('.edit-auth-admin-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var target = byId[String(btn.getAttribute('data-id'))];
+            if (target) openStaffEditModal(target);
+          });
+        });
+
+        tbody.querySelectorAll('.reset-auth-admin-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var target = byId[String(btn.getAttribute('data-id'))];
+            if (target) openTargetResetModal('admin', target);
+          });
+        });
 
         tbody.querySelectorAll('.del-auth-admin-btn').forEach(function (btn) {
           btn.addEventListener('click', function () {
             if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
             apiFetch('/api/admin/admins/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
-              .then(function () { showToast('Administrator email removed.', false); loadAuthorizedAdmins(); })
+              .then(function () { showToast('Administrator / staff account removed.', false); loadAuthorizedAdmins(); loadOverview(); })
               .catch(function (err) { showToast(err.message, true); });
           });
         });
@@ -2424,17 +2828,28 @@
       e.preventDefault();
       var emailEl = document.getElementById('authAdminEmailInput');
       var nameEl = document.getElementById('authAdminNameInput');
+      var roleEl = document.getElementById('authAdminRoleSelect');
+      var passEl = document.getElementById('authAdminPasswordInput');
       var emailVal = emailEl ? emailEl.value.trim().toLowerCase() : '';
       var nameVal = nameEl ? nameEl.value.trim() : '';
+      var roleVal = roleEl ? roleEl.value : 'admin';
+      var passVal = passEl ? passEl.value : '';
       if (!emailVal) return;
+      if (passVal && passVal.length < 8) {
+        showToast('Password must be at least 8 characters if specified.', true);
+        return;
+      }
+      var payload = { email: emailVal, name: nameVal || 'SHIMOGY Administrator', role: roleVal };
+      if (passVal) payload.password = passVal;
       apiFetch('/api/admin/admins', {
         method: 'POST',
-        body: JSON.stringify({ email: emailVal, name: nameVal || 'SHIMOGY Administrator' })
+        body: JSON.stringify(payload)
       })
         .then(function () {
           authAdminsForm.reset();
-          showToast('Authorized ' + emailVal + ' for Supabase Auth Admin sign-in.', false);
+          showToast('Added ' + emailVal + ' (' + roleVal + ').', false);
           loadAuthorizedAdmins();
+          loadOverview();
         })
         .catch(function (err) { showToast(err.message, true); });
     });
@@ -2525,7 +2940,12 @@
       v2KpiTxApproved: k.tx_approved_pending || 0,
       v2KpiTxPosted: k.tx_posted || 0,
       v2KpiAppsPending: k.accounts_pending || 0,
-      v2KpiEnquiriesNew: k.enquiries_new || 0
+      v2KpiEnquiriesNew: k.enquiries_new || 0,
+      tmKpiPlans: k.plansCount !== undefined ? k.plansCount : (state.plans || []).length,
+      tmKpiCycles: k.cyclesCount !== undefined ? k.cyclesCount : (state.publicCycles || []).length,
+      tmKpiUpdates: k.updatesCount !== undefined ? k.updatesCount : (state.updates || []).length,
+      tmKpiSlides: k.slidesCount !== undefined ? k.slidesCount : (state.heroSlides || []).length,
+      tmKpiTestimonials: k.testimonialsCount !== undefined ? k.testimonialsCount : (state.testimonials || []).length
     };
     Object.keys(map).forEach(function (id) {
       var el = document.getElementById(id);
@@ -2547,7 +2967,12 @@
       }
       if (role === 'tech_market' || adminOverride) {
         btns.push('<button type="button" class="btn btn-accent btn-sm v2-jump-btn" data-tab="tab-updates">Push Broadcast &amp; News</button>');
+        btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-plans">Investment Plans</button>');
       }
+      if (adminOverride) {
+        btns.push('<button type="button" class="btn btn-primary btn-sm v2-jump-btn" data-tab="tab-client-chat">Client Live Chat</button>');
+      }
+      btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-staff-chat">Staff Chat</button>');
       btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-board-room">Board Room</button>');
       if (role !== 'tech_market') {
         btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-ledger-receipts">Receipts &amp; Ledger</button>');
@@ -3438,27 +3863,60 @@
 
     var suBody = document.getElementById('govStaffUsersBody');
     if (suBody) {
-      suBody.innerHTML = (state.staffUsers || []).map(function (u) {
+      var staffList = state.staffUsers || [];
+      suBody.innerHTML = staffList.map(function (u) {
         var nextState = !u.is_active;
+        var isSelf = String(u.email || '').toLowerCase() === String(state.currentAdminEmail || '').toLowerCase();
         return (
           '<tr>' +
             '<td class="font-mono-num">' + site.escapeHtml(u.staff_code || '--') + '</td>' +
-            '<td><strong>' + site.escapeHtml(u.name) + '</strong></td>' +
+            '<td><strong>' + site.escapeHtml(u.name) + '</strong>' + (isSelf ? ' <span class="status-badge status-active">You</span>' : '') + '</td>' +
             '<td>' + site.escapeHtml(u.email) + '</td>' +
             '<td><span class="role-tag role-' + site.escapeHtml(String(u.role).toLowerCase()) + '">' + site.escapeHtml(u.role) + '</span></td>' +
             '<td class="tabular-nums">' + (Number(u.approval_limit || 0) > 0 ? site.formatUGX(u.approval_limit) : 'Unlimited') + '</td>' +
             '<td>' + statusTagHtml(u.is_active ? 'ACTIVE' : 'DISABLED') + '</td>' +
-            '<td><button type="button" class="btn btn-outline btn-sm gov-toggle-user-btn" data-id="' + site.escapeHtml(u.id) + '" data-active="' + (nextState ? '1' : '0') + '">' + (u.is_active ? 'Disable' : 'Enable') + '</button></td>' +
+            '<td><div class="table-actions">' +
+              '<button type="button" class="btn btn-outline btn-sm gov-edit-user-btn" data-id="' + site.escapeHtml(u.id) + '">Edit</button>' +
+              '<button type="button" class="btn btn-outline btn-sm gov-reset-user-btn" data-id="' + site.escapeHtml(u.id) + '">Reset Pass</button>' +
+              '<button type="button" class="btn btn-outline btn-sm gov-toggle-user-btn" data-id="' + site.escapeHtml(u.id) + '" data-active="' + (nextState ? '1' : '0') + '">' + (u.is_active ? 'Disable' : 'Enable') + '</button>' +
+              (isSelf ? '' : '<button type="button" class="btn btn-danger btn-sm gov-del-user-btn" data-id="' + site.escapeHtml(u.id) + '">Delete</button>') +
+            '</div></td>' +
           '</tr>'
         );
       }).join('') || '<tr><td colspan="7">Staff list restricted to Admin role.</td></tr>';
+
+      var staffById = {};
+      staffList.forEach(function (u) { staffById[String(u.id)] = u; });
+
+      suBody.querySelectorAll('.gov-edit-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = staffById[String(btn.getAttribute('data-id'))];
+          if (target) openStaffEditModal(target);
+        });
+      });
+
+      suBody.querySelectorAll('.gov-reset-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = staffById[String(btn.getAttribute('data-id'))];
+          if (target) openTargetResetModal('admin', target);
+        });
+      });
 
       suBody.querySelectorAll('.gov-toggle-user-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), {
             method: 'PUT',
             body: JSON.stringify({ is_active: btn.getAttribute('data-active') === '1' })
-          }).then(function () { showToast('Staff account status updated.', false); loadOverview(); })
+          }).then(function () { showToast('Staff account status updated.', false); loadOverview(); loadAuthorizedAdmins(); })
+            .catch(function (err) { showToast(err.message, true); });
+        });
+      });
+
+      suBody.querySelectorAll('.gov-del-user-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!btn.dataset.confirmed) { btn.dataset.confirmed = '1'; btn.textContent = 'Confirm?'; return; }
+          apiFetch('/api/staff/users/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' })
+            .then(function () { showToast('Staff / admin account deleted.', false); loadOverview(); loadAuthorizedAdmins(); })
             .catch(function (err) { showToast(err.message, true); });
         });
       });
@@ -3957,6 +4415,7 @@
     var suForm = document.getElementById('staffUserCreateForm');
     if (suForm) suForm.addEventListener('submit', function (e) {
       e.preventDefault();
+      var phoneEl = document.getElementById('suPhone');
       apiFetch('/api/staff/users', {
         method: 'POST',
         body: JSON.stringify({
@@ -3964,9 +4423,10 @@
           email: document.getElementById('suEmail').value.trim(),
           role: document.getElementById('suRole').value,
           password: document.getElementById('suPassword').value,
+          phone: phoneEl ? phoneEl.value.trim() : '',
           approval_limit: Number(document.getElementById('suApprovalLimit').value || 0)
         })
-      }).then(function () { suForm.reset(); showToast('Staff user created.', false); loadOverview(); })
+      }).then(function () { suForm.reset(); showToast('Staff / admin user created.', false); loadOverview(); loadAuthorizedAdmins(); })
         .catch(function (err) { showToast(err.message, true); });
     });
 
@@ -4061,6 +4521,782 @@
     bindToolbarFilter('commsDelSearchInput', 'input', renderCommsModule);
     bindToolbarFilter('commsDelChannelFilter', 'change', renderCommsModule);
     bindToolbarFilter('govAuditSearchInput', 'input', renderGovernance);
+    bindRealTimeChatEvents();
+  }
+
+  /* ================================================================
+     REAL-TIME STAFF WHATSAPP-STYLE GROUP CHAT & MD/ADMIN CLIENT INBOX
+     ================================================================ */
+  var STAFF_CHANNEL_INFO = {
+    general: 'Cross-department live coordination across all SHIMOGY staff',
+    operations: 'Teller intake, member registration & front-office handoffs',
+    manager: 'Transaction approvals, risk reviews & escalations',
+    finance: 'Cash Desk, Mobile Money, Bank payouts & receipt verification',
+    tech_market: 'Website CMS publishing, hero campaigns & PWA broadcasts',
+    leadership: 'Confidential channel restricted to Managing Director & Board Admin'
+  };
+
+  function isTabVisible(tabId) {
+    var ws = document.getElementById('adminWorkspaceView');
+    var p = document.getElementById(tabId);
+    return !!(ws && ws.style.display !== 'none' && p && p.classList.contains('active'));
+  }
+
+  function renderStaffOnlineList() {
+    var listEl = document.getElementById('staffOnlineList');
+    var countEl = document.getElementById('staffOnlineCount');
+    var users = state.onlineStaffUsers || [];
+    if (countEl) countEl.textContent = String(users.length);
+    if (!listEl) return;
+    listEl.innerHTML = users.length
+      ? users.map(function (u) {
+          var dept = normalizeRole(u.dept || u.role || 'operations');
+          return (
+            '<div class="wa-presence-item">' +
+              '<span class="wa-presence-dot" aria-hidden="true"></span>' +
+              '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + site.escapeHtml(u.name || 'Staff') + '</span>' +
+              '<span class="role-tag role-' + site.escapeHtml(dept) + '" style="font-size:0.62rem;padding:1px 5px;">' + site.escapeHtml(formatDeptLabel(dept)) + '</span>' +
+            '</div>'
+          );
+        }).join('')
+      : '<div style="font-size:0.78rem;color:var(--text-muted);">No other staff active right now</div>';
+  }
+
+  function updateStaffChatBadges() {
+    var total = 0;
+    Object.keys(staffChatUnreadByChannel).forEach(function (ch) {
+      var n = Number(staffChatUnreadByChannel[ch] || 0);
+      total += n;
+      var chBadge = document.querySelector('[data-ch-unread="' + ch + '"]');
+      if (chBadge) {
+        chBadge.textContent = String(n);
+        chBadge.classList.toggle('is-zero', n <= 0);
+      }
+    });
+    var mainBadge = document.getElementById('staffChatUnreadBadge');
+    if (mainBadge) mainBadge.textContent = String(total);
+  }
+
+  function updateClientInboxBadge(count) {
+    state.clientChatUnreadCount = Math.max(0, Number(count || 0));
+    var badge = document.getElementById('clientChatInboxBadge');
+    if (badge) badge.textContent = String(state.clientChatUnreadCount);
+  }
+
+  function setStaffReplyTarget(msg) {
+    staffChatReplyTarget = msg || null;
+    var bar = document.getElementById('staffChatReplyBar');
+    var prev = document.getElementById('staffChatReplyPreview');
+    if (!bar || !prev) return;
+    if (!msg) {
+      bar.style.display = 'none';
+      prev.textContent = '';
+      return;
+    }
+    prev.textContent = 'Replying to ' + (msg.sender_name || 'Staff') + ': ' + String(msg.message || '[Attachment]').slice(0, 80);
+    bar.style.display = 'flex';
+  }
+
+  function renderStaffGroupMessages(channel) {
+    var ch = channel || activeStaffChannel || 'general';
+    var titleEl = document.getElementById('staffChatActiveTitle');
+    var descEl = document.getElementById('staffChatActiveDesc');
+    var inpEl = document.getElementById('staffChatInput');
+    if (titleEl) titleEl.textContent = '#' + ch;
+    if (descEl) descEl.textContent = STAFF_CHANNEL_INFO[ch] || 'Department team channel';
+    if (inpEl) inpEl.placeholder = 'Message #' + ch + '...';
+
+    var listEl = document.getElementById('staffChatMessages');
+    if (!listEl) return;
+    var msgs = staffChatMessagesByChannel[ch] || [];
+    if (!msgs.length) {
+      listEl.innerHTML =
+        '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
+          '<h3 style="margin-bottom:6px;">#' + site.escapeHtml(ch) + ' Team Channel</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Start real-time team coordination in #' + site.escapeHtml(ch) + '. Attach files or tag transaction references directly.</p>' +
+        '</div>';
+      return;
+    }
+    var myId = state.staffUser ? Number(state.staffUser.id) : -1;
+    listEl.innerHTML = msgs.map(function (m) {
+      var mine = myId > 0 && Number(m.sender_id) === myId;
+      var dept = normalizeRole(m.sender_role || 'operations');
+      var timeLabel = String(m.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
+      var quoteHtml = (m.reply_sender_name || m.reply_message)
+        ? '<div class="wa-msg-quote"><strong>' + site.escapeHtml(m.reply_sender_name || 'Staff') + ':</strong> ' + site.escapeHtml(String(m.reply_message || '').slice(0, 90)) + '</div>'
+        : '';
+      var refHtml = m.reference_code
+        ? '<div class="wa-msg-ref">Ref: ' + site.escapeHtml(m.reference_code) + '</div>'
+        : '';
+      var imgUrl = m.attachment_url ? site.assetUrl(m.attachment_url) : '';
+      var imgHtml = imgUrl
+        ? '<img src="' + site.escapeHtml(imgUrl) + '" alt="Chat attachment" class="wa-msg-img" referrerpolicy="no-referrer" />'
+        : '';
+      return (
+        '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
+          '<div class="wa-msg-bubble">' +
+            '<div class="wa-msg-sender">' +
+              '<span>' + site.escapeHtml(mine ? 'You' : (m.sender_name || 'Staff')) + '</span>' +
+              '<span class="role-tag role-' + site.escapeHtml(dept) + '" style="font-size:0.64rem;padding:1px 5px;">' + site.escapeHtml(formatDeptLabel(dept)) + '</span>' +
+            '</div>' +
+            quoteHtml +
+            refHtml +
+            (m.message ? '<div>' + site.escapeHtml(m.message) + '</div>' : '') +
+            imgHtml +
+            '<div class="wa-msg-footer">' +
+              (m.id ? '<button type="button" class="wa-reply-trigger staff-chat-reply-btn" data-id="' + site.escapeHtml(m.id) + '">Reply</button>' : '') +
+              '<span class="font-mono-num">' + site.escapeHtml(timeLabel) + (m._pending ? ' · Sending' : '') + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    listEl.querySelectorAll('.staff-chat-reply-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var mid = btn.getAttribute('data-id');
+        var found = (staffChatMessagesByChannel[ch] || []).find(function (x) { return String(x.id) === String(mid); });
+        if (found) {
+          setStaffReplyTarget(found);
+          var ci = document.getElementById('staffChatInput');
+          if (ci) ci.focus();
+        }
+      });
+    });
+
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  function upsertStaffGroupMessage(channel, msg) {
+    var ch = channel || 'general';
+    if (!staffChatMessagesByChannel[ch]) staffChatMessagesByChannel[ch] = [];
+    var arr = staffChatMessagesByChannel[ch];
+    var cid = String(msg.client_msg_id || '').trim();
+    var idx = arr.findIndex(function (x) {
+      if (msg.id && x.id && String(x.id) === String(msg.id)) return true;
+      if (cid && x.client_msg_id && String(x.client_msg_id) === cid && Number(x.sender_id) === Number(msg.sender_id)) return true;
+      return false;
+    });
+    if (idx !== -1) arr[idx] = msg;
+    else arr.push(msg);
+  }
+
+  function loadStaffGroupChat(channel) {
+    var ch = channel || activeStaffChannel || 'general';
+    if (!getToken() || !state.staffUser) return Promise.resolve();
+    if (ch === 'leadership' && !isMdAdmin(state.staffUser.role)) {
+      ch = 'general';
+      activeStaffChannel = 'general';
+    }
+    return apiFetch('/api/staff/group-chat?channel=' + encodeURIComponent(ch))
+      .then(function (data) {
+        if (!data) return;
+        staffChatMessagesByChannel[ch] = Array.isArray(data.messages) ? data.messages : [];
+        if (Array.isArray(data.onlineUsers)) {
+          state.onlineStaffUsers = data.onlineUsers;
+          renderStaffOnlineList();
+        }
+        if (ch === activeStaffChannel) {
+          renderStaffGroupMessages(ch);
+        }
+      })
+      .catch(function () {});
+  }
+
+  function sendStaffTypingFrame(isTyping) {
+    if (!staffWs || staffWs.readyState !== 1) return;
+    try {
+      staffWs.send(JSON.stringify({
+        type: 'staff:chat:typing',
+        channel: activeStaffChannel,
+        isTyping: !!isTyping
+      }));
+    } catch (_e) {}
+  }
+
+  /* --- MD / Admin Client Support Live Chat Inbox --- */
+  function renderClientChatThreadsList() {
+    var listEl = document.getElementById('clientChatThreadsList');
+    if (!listEl) return;
+    var q = ((document.getElementById('clientChatSearchInput') || {}).value || '').trim().toLowerCase();
+    var filtered = (adminClientThreads || []).filter(function (t) {
+      return !q ||
+        String(t.member_name || '').toLowerCase().indexOf(q) !== -1 ||
+        String(t.member_phone || '').toLowerCase().indexOf(q) !== -1;
+    });
+    listEl.innerHTML = filtered.length
+      ? filtered.map(function (t) {
+          var active = activeClientChatMemberId && Number(activeClientChatMemberId) === Number(t.member_id);
+          var unread = Number(t.unread_count || 0);
+          var preview = t.last_message
+            ? ((t.last_sender_type === 'admin' ? 'Admin: ' : '') + t.last_message)
+            : (t.member_phone || 'No messages yet');
+          return (
+            '<button type="button" class="wa-thread-btn' + (active ? ' active' : '') + '" data-member-id="' + site.escapeHtml(t.member_id) + '">' +
+              '<div class="wa-thread-meta">' +
+                '<div class="wa-thread-title"><span>' + site.escapeHtml(t.member_name || 'Client') + '</span></div>' +
+                '<div class="wa-thread-preview">' + site.escapeHtml(preview) + '</div>' +
+              '</div>' +
+              '<span class="wa-unread-count' + (unread > 0 ? '' : ' is-zero') + '">' + unread + '</span>' +
+            '</button>'
+          );
+        }).join('')
+      : '<div style="padding:12px;font-size:0.82rem;color:var(--text-muted);">No matching clients found.</div>';
+
+    listEl.querySelectorAll('.wa-thread-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var mid = Number(btn.getAttribute('data-member-id'));
+        if (mid) openClientChatThread(mid);
+      });
+    });
+  }
+
+  function renderAdminClientMessages() {
+    var box = document.getElementById('adminClientChatMessages');
+    if (!box) return;
+    if (!activeClientChatMemberId) {
+      box.innerHTML =
+        '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
+          '<h3 style="margin-bottom:6px;">Client Live Support Inbox</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Select a client on the left to view conversation history and reply in real time. Access strictly restricted to MD / Board Admin.</p>' +
+        '</div>';
+      return;
+    }
+    if (!activeClientChatMessages.length) {
+      box.innerHTML =
+        '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
+          '<h3 style="margin-bottom:6px;">Start Direct Conversation</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Send a direct real-time message to this client.</p>' +
+        '</div>';
+      return;
+    }
+    box.innerHTML = activeClientChatMessages.map(function (m) {
+      var mine = String(m.sender_type || '').toLowerCase() === 'admin';
+      var senderLabel = mine ? (m.sender_name || 'SHIMOGY Admin') : (m.member_name || m.sender_name || 'Client');
+      var timeLabel = String(m.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
+      var receipt = mine ? (Number(m.is_read_by_member) ? ' · Read' : (m._pending ? ' · Sending' : ' · Sent')) : '';
+      return (
+        '<div class="wa-msg-row ' + (mine ? 'mine' : '') + '">' +
+          '<div class="wa-msg-bubble">' +
+            '<div class="wa-msg-sender">' +
+              '<span>' + site.escapeHtml(senderLabel) + '</span>' +
+              '<span class="role-tag ' + (mine ? 'role-md_board' : 'status-active') + '" style="font-size:0.62rem;padding:1px 5px;">' + (mine ? 'Admin' : 'Client') + '</span>' +
+            '</div>' +
+            '<div>' + site.escapeHtml(m.message || '') + '</div>' +
+            '<div class="wa-msg-footer"><span class="font-mono-num">' + site.escapeHtml(timeLabel) + site.escapeHtml(receipt) + '</span></div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function upsertAdminClientMessage(msg) {
+    if (!msg) return;
+    var cid = String(msg.client_msg_id || '').trim();
+    var idx = activeClientChatMessages.findIndex(function (x) {
+      if (msg.id && x.id && String(x.id) === String(msg.id)) return true;
+      if (cid && x.client_msg_id && String(x.client_msg_id) === cid) return true;
+      return false;
+    });
+    if (idx !== -1) activeClientChatMessages[idx] = msg;
+    else activeClientChatMessages.push(msg);
+  }
+
+  function loadClientChatThreads() {
+    if (!state.staffUser || !isMdAdmin(state.staffUser.role) || !getToken()) return Promise.resolve();
+    return apiFetch('/api/staff/client-chat')
+      .then(function (data) {
+        if (!data) return;
+        adminClientThreads = Array.isArray(data.threads) ? data.threads : [];
+        updateClientInboxBadge(Number(data.totalUnread || 0));
+        renderClientChatThreadsList();
+      })
+      .catch(function () {});
+  }
+
+  function openClientChatThread(memberId) {
+    if (!state.staffUser || !isMdAdmin(state.staffUser.role)) return Promise.resolve();
+    activeClientChatMemberId = Number(memberId);
+    renderClientChatThreadsList();
+    var inp = document.getElementById('adminClientChatInput');
+    var sendBtn = document.getElementById('adminClientChatSendBtn');
+    if (inp) {
+      inp.disabled = false;
+      inp.placeholder = 'Write a direct reply to client...';
+    }
+    if (sendBtn) sendBtn.disabled = false;
+
+    return apiFetch('/api/staff/client-chat/' + encodeURIComponent(memberId))
+      .then(function (data) {
+        if (!data) return;
+        var mem = data.member || {};
+        var titleEl = document.getElementById('adminClientChatTitle');
+        var metaEl = document.getElementById('adminClientChatMeta');
+        if (titleEl) titleEl.textContent = mem.name || 'Client Conversation';
+        if (metaEl) metaEl.textContent = 'Phone: ' + (mem.phone || '--') + ' · Balance: ' + site.formatUGX(mem.balance || 0);
+        activeClientChatMessages = Array.isArray(data.messages) ? data.messages : [];
+        renderAdminClientMessages();
+
+        var hasUnread = activeClientChatMessages.some(function (m) {
+          return String(m.sender_type) === 'member' && !Number(m.is_read_by_admin);
+        });
+        if (hasUnread) {
+          apiFetch('/api/staff/client-chat/' + encodeURIComponent(memberId) + '/read', {
+            method: 'POST',
+            body: JSON.stringify({})
+          }).then(function () {
+            var th = adminClientThreads.find(function (t) { return Number(t.member_id) === Number(memberId); });
+            if (th) {
+              updateClientInboxBadge(Math.max(0, state.clientChatUnreadCount - Number(th.unread_count || 0)));
+              th.unread_count = 0;
+              renderClientChatThreadsList();
+            }
+          }).catch(function () {});
+        }
+        if (inp) inp.focus();
+      })
+      .catch(function (err) {
+        showToast((err && err.message) || 'Could not load client thread.', true);
+      });
+  }
+
+  function sendAdminClientTypingFrame(isTyping) {
+    if (!staffWs || staffWs.readyState !== 1 || !activeClientChatMemberId) return;
+    try {
+      staffWs.send(JSON.stringify({
+        type: 'support:chat:typing',
+        memberId: activeClientChatMemberId,
+        isTyping: !!isTyping
+      }));
+    } catch (_e) {}
+  }
+
+  function disconnectStaffWebSocket() {
+    if (staffWsReconnectTimer) {
+      clearTimeout(staffWsReconnectTimer);
+      staffWsReconnectTimer = null;
+    }
+    if (staffChatFallbackPoll) {
+      clearInterval(staffChatFallbackPoll);
+      staffChatFallbackPoll = null;
+    }
+    staffWsToken = '';
+    if (staffWs) {
+      try {
+        staffWs.onclose = null;
+        staffWs.onerror = null;
+        staffWs.onmessage = null;
+        staffWs.close();
+      } catch (_e) {}
+      staffWs = null;
+    }
+  }
+
+  function startStaffFallbackPoll() {
+    if (staffChatFallbackPoll) return;
+    staffChatFallbackPoll = setInterval(function () {
+      if (document.visibilityState !== 'visible' || !getToken() || !state.staffUser) return;
+      if (isTabVisible('tab-staff-chat')) {
+        loadStaffGroupChat(activeStaffChannel);
+      } else if (isTabVisible('tab-client-chat') && isMdAdmin(state.staffUser.role)) {
+        loadClientChatThreads();
+        if (activeClientChatMemberId) openClientChatThread(activeClientChatMemberId);
+      }
+    }, 6500);
+  }
+
+  function connectStaffWebSocket() {
+    var token = getToken();
+    if (!token || token.indexOf('cloud_') === 0 || window.location.protocol === 'file:' || window.__SHIMOGY_STATIC_HOST) {
+      startStaffFallbackPoll();
+      return;
+    }
+    if (typeof window.WebSocket !== 'function') {
+      startStaffFallbackPoll();
+      return;
+    }
+    if (staffWs && staffWsToken === token && (staffWs.readyState === 0 || staffWs.readyState === 1)) {
+      return;
+    }
+    disconnectStaffWebSocket();
+    staffWsToken = token;
+    var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var wsUrl = proto + window.location.host + '/ws?token=' + encodeURIComponent(token);
+    try {
+      var sock = new window.WebSocket(wsUrl);
+      staffWs = sock;
+      sock.onopen = function () {
+        staffWsAttempts = 0;
+        staffWsEverOpened = true;
+      };
+      sock.onmessage = function (ev) {
+        var data = null;
+        try { data = JSON.parse(ev.data); } catch (_e) { return; }
+        if (!data || !data.type) return;
+
+        if (data.type === 'ws:ready' || data.type === 'staff:presence') {
+          if (data.type === 'ws:ready') {
+            staffWsAttempts = 0;
+            staffWsEverOpened = true;
+          }
+          if (Array.isArray(data.onlineUsers)) {
+            state.onlineStaffUsers = data.onlineUsers;
+            renderStaffOnlineList();
+          }
+          return;
+        }
+
+        if (data.type === 'staff:chat:message' && data.message) {
+          var ch = data.channel || data.message.channel || 'general';
+          upsertStaffGroupMessage(ch, data.message);
+          if (ch === activeStaffChannel && isTabVisible('tab-staff-chat')) {
+            renderStaffGroupMessages(ch);
+            var tipEl = document.getElementById('staffChatTypingIndicator');
+            if (tipEl) tipEl.textContent = '';
+          } else {
+            var myId = state.staffUser ? Number(state.staffUser.id) : -1;
+            if (Number(data.message.sender_id) !== myId) {
+              staffChatUnreadByChannel[ch] = Number(staffChatUnreadByChannel[ch] || 0) + 1;
+              updateStaffChatBadges();
+            }
+          }
+          return;
+        }
+
+        if (data.type === 'staff:chat:typing') {
+          if (data.channel === activeStaffChannel && isTabVisible('tab-staff-chat')) {
+            var tel = document.getElementById('staffChatTypingIndicator');
+            if (tel) {
+              if (data.isTyping) {
+                tel.textContent = (data.name || 'Staff') + ' (' + formatDeptLabel(data.dept || 'operations') + ') is typing...';
+                if (staffRemoteTypingTimer) clearTimeout(staffRemoteTypingTimer);
+                staffRemoteTypingTimer = setTimeout(function () {
+                  var el2 = document.getElementById('staffChatTypingIndicator');
+                  if (el2) el2.textContent = '';
+                }, 3500);
+              } else {
+                tel.textContent = '';
+              }
+            }
+          }
+          return;
+        }
+
+        if (data.type === 'board_room:new') {
+          refreshBoardRoom();
+          return;
+        }
+
+        if (data.type === 'support:chat:message' && data.message && state.staffUser && isMdAdmin(state.staffUser.role)) {
+          var mid = Number(data.memberId || data.message.member_id);
+          if (activeClientChatMemberId && mid === Number(activeClientChatMemberId)) {
+            upsertAdminClientMessage(data.message);
+            if (isTabVisible('tab-client-chat')) {
+              renderAdminClientMessages();
+              if (String(data.message.sender_type) === 'member') {
+                apiFetch('/api/staff/client-chat/' + encodeURIComponent(mid) + '/read', {
+                  method: 'POST',
+                  body: JSON.stringify({})
+                }).catch(function () {});
+              }
+            }
+          }
+          loadClientChatThreads();
+          return;
+        }
+
+        if (data.type === 'support:chat:typing' && data.senderType === 'member' && state.staffUser && isMdAdmin(state.staffUser.role)) {
+          if (activeClientChatMemberId && Number(data.memberId) === Number(activeClientChatMemberId) && isTabVisible('tab-client-chat')) {
+            var acTel = document.getElementById('adminClientChatTyping');
+            if (acTel) {
+              if (data.isTyping) {
+                acTel.textContent = (data.name || 'Client') + ' is typing...';
+                if (adminClientRemoteTypingTimer) clearTimeout(adminClientRemoteTypingTimer);
+                adminClientRemoteTypingTimer = setTimeout(function () {
+                  var e2 = document.getElementById('adminClientChatTyping');
+                  if (e2) e2.textContent = '';
+                }, 3500);
+              } else {
+                acTel.textContent = '';
+              }
+            }
+          }
+          return;
+        }
+
+        if (data.type === 'support:chat:read' && data.by === 'member' && state.staffUser && isMdAdmin(state.staffUser.role)) {
+          if (activeClientChatMemberId && Number(data.memberId) === Number(activeClientChatMemberId)) {
+            activeClientChatMessages.forEach(function (m) {
+              if (String(m.sender_type) === 'admin') m.is_read_by_member = 1;
+            });
+            renderAdminClientMessages();
+          }
+        }
+      };
+      sock.onclose = function () {
+        if (staffWs === sock) staffWs = null;
+        if (!getToken() || window.__SHIMOGY_STATIC_HOST) {
+          startStaffFallbackPoll();
+          return;
+        }
+        staffWsAttempts += 1;
+        if (!staffWsEverOpened && staffWsAttempts >= 2) {
+          startStaffFallbackPoll();
+          return;
+        }
+        var waitMs = Math.min(15000, 2000 * staffWsAttempts);
+        staffWsReconnectTimer = setTimeout(connectStaffWebSocket, waitMs);
+      };
+      sock.onerror = function () {};
+    } catch (_e) {
+      startStaffFallbackPoll();
+    }
+  }
+
+  function bindRealTimeChatEvents() {
+    document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var ch = btn.getAttribute('data-channel') || 'general';
+        if (ch === 'leadership' && state.staffUser && !isMdAdmin(state.staffUser.role)) {
+          showToast('Access restricted to MD / Board.', true);
+          return;
+        }
+        activeStaffChannel = ch;
+        staffChatUnreadByChannel[ch] = 0;
+        updateStaffChatBadges();
+        document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+        setStaffReplyTarget(null);
+        renderStaffGroupMessages(ch);
+        loadStaffGroupChat(ch);
+      });
+    });
+
+    var chSearch = document.getElementById('staffChatChannelSearch');
+    if (chSearch) {
+      chSearch.addEventListener('input', function () {
+        var q = chSearch.value.trim().toLowerCase();
+        document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (btn) {
+          var ch = btn.getAttribute('data-channel') || '';
+          if (ch === 'leadership' && state.staffUser && !isMdAdmin(state.staffUser.role)) return;
+          btn.style.display = !q || btn.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
+        });
+      });
+    }
+
+    var staffChatRefreshBtn = document.getElementById('staffChatRefreshBtn');
+    if (staffChatRefreshBtn) {
+      staffChatRefreshBtn.addEventListener('click', function () { loadStaffGroupChat(activeStaffChannel); });
+    }
+
+    var cancelReplyBtn = document.getElementById('staffChatCancelReplyBtn');
+    if (cancelReplyBtn) {
+      cancelReplyBtn.addEventListener('click', function () { setStaffReplyTarget(null); });
+    }
+
+    var imgInput = document.getElementById('staffChatImageInput');
+    var attachBadge = document.getElementById('staffChatAttachmentBadge');
+    var attachName = document.getElementById('staffChatAttachmentName');
+    var clearAttachBtn = document.getElementById('staffChatClearAttachBtn');
+
+    if (clearAttachBtn) {
+      clearAttachBtn.addEventListener('click', function () {
+        staffChatPendingAttachUrl = '';
+        if (attachBadge) attachBadge.style.display = 'none';
+        if (imgInput) imgInput.value = '';
+      });
+    }
+
+    if (imgInput) {
+      imgInput.addEventListener('change', function () {
+        var file = imgInput.files && imgInput.files[0];
+        if (!file) return;
+        if (attachBadge) attachBadge.style.display = 'inline-flex';
+        if (attachName) attachName.textContent = 'Uploading...';
+        var reader = new FileReader();
+        reader.onload = function () {
+          compressImageDataUrl(reader.result, 900, 0.74, function (finalDataUrl) {
+            apiFetch('/api/admin/upload', {
+              method: 'POST',
+              body: JSON.stringify({ filename: file.name, dataUrl: finalDataUrl })
+            })
+              .then(function (res) {
+                staffChatPendingAttachUrl = res.url || '';
+                if (attachName) attachName.textContent = file.name.slice(0, 24);
+              })
+              .catch(function (err) {
+                staffChatPendingAttachUrl = '';
+                if (attachBadge) attachBadge.style.display = 'none';
+                showToast('Image upload failed: ' + err.message, true);
+              })
+              .finally(function () {
+                imgInput.value = '';
+              });
+          });
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    var scInput = document.getElementById('staffChatInput');
+    if (scInput) {
+      scInput.addEventListener('input', function () {
+        if (!staffTypingSent) {
+          staffTypingSent = true;
+          sendStaffTypingFrame(true);
+        }
+        if (staffTypingIdleTimer) clearTimeout(staffTypingIdleTimer);
+        staffTypingIdleTimer = setTimeout(function () {
+          staffTypingSent = false;
+          sendStaffTypingFrame(false);
+        }, 2200);
+      });
+    }
+
+    var scForm = document.getElementById('staffChatForm');
+    if (scForm) {
+      scForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!state.staffUser) return;
+        var msgText = scInput ? scInput.value.trim() : '';
+        var refEl = document.getElementById('staffChatRefInput');
+        var refCode = refEl ? refEl.value.trim() : '';
+        var attachUrl = staffChatPendingAttachUrl;
+        if (!msgText && !attachUrl) return;
+
+        var ch = activeStaffChannel || 'general';
+        var replyTarget = staffChatReplyTarget;
+        var clientMsgId = 'sgc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+
+        if (scInput) scInput.value = '';
+        if (refEl) refEl.value = '';
+        staffChatPendingAttachUrl = '';
+        if (attachBadge) attachBadge.style.display = 'none';
+        setStaffReplyTarget(null);
+        if (staffTypingIdleTimer) clearTimeout(staffTypingIdleTimer);
+        staffTypingSent = false;
+        sendStaffTypingFrame(false);
+
+        upsertStaffGroupMessage(ch, {
+          client_msg_id: clientMsgId,
+          channel: ch,
+          sender_id: Number(state.staffUser.id),
+          sender_name: state.staffUser.name || 'You',
+          sender_role: normalizeRole(state.staffUser.role),
+          message: msgText,
+          reference_code: refCode,
+          attachment_url: attachUrl,
+          reply_sender_name: replyTarget ? replyTarget.sender_name : '',
+          reply_message: replyTarget ? replyTarget.message : '',
+          _pending: true,
+          created_at: new Date().toISOString()
+        });
+        renderStaffGroupMessages(ch);
+
+        apiFetch('/api/staff/group-chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            channel: ch,
+            message: msgText,
+            reference_code: refCode,
+            attachment_url: attachUrl,
+            reply_to_id: replyTarget ? replyTarget.id : null,
+            client_msg_id: clientMsgId
+          })
+        })
+          .then(function (res) {
+            if (res && res.message) {
+              upsertStaffGroupMessage(ch, res.message);
+              renderStaffGroupMessages(ch);
+            }
+          })
+          .catch(function (err) {
+            staffChatMessagesByChannel[ch] = (staffChatMessagesByChannel[ch] || []).filter(function (x) {
+              return x.client_msg_id !== clientMsgId;
+            });
+            renderStaffGroupMessages(ch);
+            if (scInput && !scInput.value) scInput.value = msgText;
+            showToast((err && err.message) || 'Could not send group chat message.', true);
+          });
+      });
+    }
+
+    var clientSearch = document.getElementById('clientChatSearchInput');
+    if (clientSearch) clientSearch.addEventListener('input', renderClientChatThreadsList);
+
+    var adminClientRefreshBtn = document.getElementById('adminClientChatRefreshBtn');
+    if (adminClientRefreshBtn) {
+      adminClientRefreshBtn.addEventListener('click', function () {
+        loadClientChatThreads().then(function () {
+          if (activeClientChatMemberId) openClientChatThread(activeClientChatMemberId);
+        });
+      });
+    }
+
+    var acInput = document.getElementById('adminClientChatInput');
+    if (acInput) {
+      acInput.addEventListener('input', function () {
+        if (!adminClientTypingSent) {
+          adminClientTypingSent = true;
+          sendAdminClientTypingFrame(true);
+        }
+        if (adminClientTypingIdleTimer) clearTimeout(adminClientTypingIdleTimer);
+        adminClientTypingIdleTimer = setTimeout(function () {
+          adminClientTypingSent = false;
+          sendAdminClientTypingFrame(false);
+        }, 2200);
+      });
+    }
+
+    var acForm = document.getElementById('adminClientChatForm');
+    if (acForm) {
+      acForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!activeClientChatMemberId || !state.staffUser || !isMdAdmin(state.staffUser.role)) return;
+        var text = acInput ? acInput.value.trim() : '';
+        if (!text) return;
+        var memberId = activeClientChatMemberId;
+        var clientMsgId = 'adm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        if (acInput) acInput.value = '';
+        if (adminClientTypingIdleTimer) clearTimeout(adminClientTypingIdleTimer);
+        adminClientTypingSent = false;
+        sendAdminClientTypingFrame(false);
+
+        upsertAdminClientMessage({
+          client_msg_id: clientMsgId,
+          member_id: memberId,
+          sender_type: 'admin',
+          sender_name: state.staffUser.name || 'SHIMOGY Admin',
+          message: text,
+          is_read_by_member: 0,
+          _pending: true,
+          created_at: new Date().toISOString()
+        });
+        renderAdminClientMessages();
+
+        apiFetch('/api/staff/client-chat/' + encodeURIComponent(memberId), {
+          method: 'POST',
+          body: JSON.stringify({ message: text, client_msg_id: clientMsgId })
+        })
+          .then(function (res) {
+            if (res && res.message) {
+              upsertAdminClientMessage(res.message);
+              renderAdminClientMessages();
+              loadClientChatThreads();
+            }
+          })
+          .catch(function (err) {
+            activeClientChatMessages = activeClientChatMessages.filter(function (x) {
+              return x.client_msg_id !== clientMsgId;
+            });
+            renderAdminClientMessages();
+            if (acInput && !acInput.value) acInput.value = text;
+            showToast((err && err.message) || 'Could not send reply to client.', true);
+          });
+      });
+    }
   }
 
   initAdminSubtabs();
