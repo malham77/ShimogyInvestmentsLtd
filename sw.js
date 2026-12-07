@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '3.0.0';
-var CACHE_VERSION = 'shimogy-pwa-v3';
+var APP_VERSION = '3.0.1';
+var CACHE_VERSION = 'shimogy-pwa-v4';
 var SHELL_ASSETS = [
   './',
   './index.html',

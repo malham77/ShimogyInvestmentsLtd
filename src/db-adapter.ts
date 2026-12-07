@@ -613,6 +613,12 @@ CREATE TABLE IF NOT EXISTS account_applications (
   reviewed_by_id BIGINT,
   reviewed_by_name TEXT NOT NULL DEFAULT '',
   review_reason TEXT NOT NULL DEFAULT '',
+  review_feedback TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '',
+  pg_pass_hash TEXT NOT NULL DEFAULT '',
+  auth_provider TEXT NOT NULL DEFAULT 'staff',
+  signup_source TEXT NOT NULL DEFAULT 'staff_desk',
   generated_account_number TEXT NOT NULL DEFAULT '',
   opening_balance BIGINT NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
@@ -901,6 +907,7 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
   user_id BIGINT NOT NULL,
   identifier TEXT NOT NULL DEFAULT '',
   code_hash TEXT NOT NULL,
+  reset_token_hash TEXT NOT NULL DEFAULT '',
   delivery_channel TEXT NOT NULL DEFAULT 'code',
   issued_by TEXT NOT NULL DEFAULT 'self',
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -1481,6 +1488,32 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Check if caller has a pending/returned/rejected self-signup application
+  FOR rec IN
+    SELECT application_code, status, review_feedback, review_reason, password_hash, pg_pass_hash
+    FROM public.account_applications
+    WHERE (v_is_email AND LOWER(TRIM(email)) = LOWER(v_raw))
+       OR (NOT v_is_email AND (primary_phone = v_norm_phone OR primary_phone = v_raw))
+    ORDER BY id DESC
+    LIMIT 1
+  LOOP
+    IF LOWER(COALESCE(rec.status, '')) <> 'activated'
+       AND public.shimogy_verify_pg_pass(p_password, rec.pg_pass_hash, rec.password_hash) THEN
+      RETURN jsonb_build_object(
+        'ok', false,
+        'pendingApproval', true,
+        'status', rec.status,
+        'application_code', rec.application_code,
+        'feedback', COALESCE(NULLIF(rec.review_feedback, ''), rec.review_reason, ''),
+        'error', CASE
+          WHEN UPPER(COALESCE(rec.status, '')) = 'REJECTED' THEN 'Your account signup application was declined. Check admin feedback below.'
+          WHEN UPPER(COALESCE(rec.status, '')) = 'RETURNED_FOR_CORRECTION' THEN 'Admin requested corrections on your signup application.'
+          ELSE 'Your signup application is awaiting SHIMOGY Admin approval.'
+        END
+      );
+    END IF;
+  END LOOP;
+
   RETURN jsonb_build_object('ok', false, 'error', 'Invalid phone/email or password.');
 END;
 $$;
@@ -1968,6 +2001,228 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.public_submit_client_signup(
+  p_full_name text,
+  p_phone text,
+  p_email text,
+  p_location text,
+  p_product_type text,
+  p_password text DEFAULT '',
+  p_national_id text DEFAULT '',
+  p_occupation text DEFAULT '',
+  p_auth_provider text DEFAULT 'password',
+  p_age_confirmed boolean DEFAULT true
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_name text := LEFT(TRIM(COALESCE(p_full_name, '')), 120);
+  v_raw_phone text := TRIM(COALESCE(p_phone, ''));
+  v_digits text;
+  v_phone text;
+  v_email text := LEFT(LOWER(TRIM(COALESCE(p_email, ''))), 160);
+  v_loc text := LEFT(TRIM(COALESCE(p_location, '')), 180);
+  v_prod text := LEFT(TRIM(COALESCE(p_product_type, 'Secure Savings')), 80);
+  v_prov text := CASE WHEN LOWER(COALESCE(p_auth_provider, 'password')) = 'google' THEN 'google' ELSE 'password' END;
+  v_hash text := '';
+  v_code text;
+  v_now text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_existing_id bigint;
+BEGIN
+  IF length(v_name) < 2 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Full legal name is required.');
+  END IF;
+  IF NOT COALESCE(p_age_confirmed, true) THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'You must confirm age 18+ or guardian consent.');
+  END IF;
+
+  v_digits := regexp_replace(v_raw_phone, '[^0-9]', '', 'g');
+  IF v_digits LIKE '256%' AND length(v_digits) >= 12 THEN
+    v_phone := '0' || substr(v_digits, 4);
+  ELSE
+    v_phone := v_digits;
+  END IF;
+  IF length(v_phone) < 9 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Valid contact phone number is required.');
+  END IF;
+  IF v_email = '' OR position('@' in v_email) = 0 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Valid email address is required.');
+  END IF;
+  IF v_loc = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Residential location/address is required.');
+  END IF;
+  IF v_prov = 'password' AND length(COALESCE(p_password, '')) < 6 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Password must be at least 6 characters.');
+  END IF;
+  IF COALESCE(p_password, '') <> '' THEN
+    v_hash := crypt(p_password, gen_salt('bf', 10));
+  ELSE
+    v_hash := crypt(encode(gen_random_bytes(16), 'hex'), gen_salt('bf', 10));
+  END IF;
+
+  SELECT id INTO v_existing_id
+  FROM public.members
+  WHERE phone = v_phone OR (email <> '' AND LOWER(TRIM(email)) = v_email)
+  LIMIT 1;
+  IF v_existing_id IS NOT NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 409, 'error', 'An active client account with that phone or email already exists. Please sign in.');
+  END IF;
+
+  SELECT id INTO v_existing_id
+  FROM public.account_applications
+  WHERE (primary_phone = v_phone OR (email <> '' AND LOWER(TRIM(email)) = v_email))
+    AND UPPER(COALESCE(status, '')) IN ('PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL', 'DRAFT')
+  LIMIT 1;
+  IF v_existing_id IS NOT NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 409, 'error', 'A signup application with that phone or email is already awaiting Admin approval.');
+  END IF;
+
+  v_code := 'APP-' || UPPER(encode(gen_random_bytes(4), 'hex'));
+  INSERT INTO public.account_applications (
+    application_code, full_legal_name, primary_phone, email, address_location,
+    national_id, occupation, product_type, kyc_details_checked, terms_accepted,
+    status, created_by_id, created_by_name, password_hash, pg_pass_hash,
+    auth_provider, signup_source, created_at, updated_at
+  ) VALUES (
+    v_code, v_name, v_phone, v_email, v_loc,
+    LEFT(TRIM(COALESCE(p_national_id, '')), 60), LEFT(TRIM(COALESCE(p_occupation, '')), 80), v_prod,
+    1, 1, 'PENDING_MANAGER', 0, v_name, v_hash, v_hash, v_prov, 'self_signup', v_now, v_now
+  );
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'application_code', v_code,
+    'status', 'PENDING_MANAGER',
+    'message', 'Signup submitted successfully. Awaiting SHIMOGY Admin verification.'
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.public_check_signup_status(p_identifier text)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_raw text := TRIM(COALESCE(p_identifier, ''));
+  v_digits text;
+  v_phone text;
+  rec record;
+BEGIN
+  IF v_raw = '' THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Enter your application code, phone number, or email.');
+  END IF;
+  v_digits := regexp_replace(v_raw, '[^0-9]', '', 'g');
+  IF v_digits LIKE '256%' AND length(v_digits) >= 12 THEN
+    v_phone := '0' || substr(v_digits, 4);
+  ELSE
+    v_phone := v_digits;
+  END IF;
+
+  SELECT application_code, full_legal_name, product_type, status, review_feedback, review_reason, generated_account_number, created_at, updated_at
+  INTO rec
+  FROM public.account_applications
+  WHERE UPPER(application_code) = UPPER(v_raw)
+     OR LOWER(TRIM(email)) = LOWER(v_raw)
+     OR (v_phone <> '' AND (primary_phone = v_phone OR primary_phone = v_raw))
+  ORDER BY id DESC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'found', false, 'error', 'No signup application found matching that reference.');
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'found', true,
+    'application', jsonb_build_object(
+      'application_code', rec.application_code,
+      'full_legal_name', rec.full_legal_name,
+      'product_type', rec.product_type,
+      'status', rec.status,
+      'feedback', COALESCE(NULLIF(rec.review_feedback, ''), rec.review_reason, ''),
+      'generated_account_number', rec.generated_account_number,
+      'created_at', rec.created_at,
+      'updated_at', rec.updated_at
+    )
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_request_deposit(
+  p_token text DEFAULT '',
+  p_account_number text DEFAULT '',
+  p_amount bigint DEFAULT 0,
+  p_channel text DEFAULT 'MOMO',
+  p_reference text DEFAULT '',
+  p_notes text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem public.members%ROWTYPE;
+  v_amt bigint := GREATEST(0, COALESCE(p_amount, 0));
+  v_ch text := UPPER(TRIM(COALESCE(p_channel, 'MOMO')));
+  v_code text;
+  v_acc_id bigint;
+  v_acc_num text := TRIM(COALESCE(p_account_number, ''));
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+  IF v_amt < 1000 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Minimum deposit request is UGX 1,000.');
+  END IF;
+  IF v_ch NOT IN ('MOMO', 'BANK', 'CASH') THEN
+    v_ch := 'MOMO';
+  END IF;
+
+  SELECT * INTO v_mem FROM public.members WHERE id = v_member_id LIMIT 1;
+  IF v_mem.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Client account not found.');
+  END IF;
+
+  IF v_acc_num <> '' THEN
+    SELECT id INTO v_acc_id FROM public.accounts WHERE member_id = v_mem.id AND account_number = v_acc_num LIMIT 1;
+  END IF;
+  IF v_acc_id IS NULL THEN
+    SELECT id, account_number INTO v_acc_id, v_acc_num FROM public.accounts WHERE member_id = v_mem.id ORDER BY id ASC LIMIT 1;
+  END IF;
+
+  v_code := 'DEP-' || UPPER(encode(gen_random_bytes(4), 'hex'));
+  INSERT INTO public.transaction_requests (
+    request_code, member_id, member_name, member_phone, account_id, account_number,
+    service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel,
+    intake_reference, status, created_by_id, created_by_name, created_by_role, created_at, updated_at
+  ) VALUES (
+    v_code, v_mem.id, v_mem.name, v_mem.phone, v_acc_id, COALESCE(v_acc_num, ''),
+    'secure_savings', 'deposit', v_amt, COALESCE(NULLIF(LEFT(TRIM(p_notes), 300), ''), 'Client Portal Deposit Request'),
+    v_mem.name, v_ch, LEFT(TRIM(COALESCE(p_reference, '')), 120), 'PENDING', v_mem.id, v_mem.name, 'member', v_now_ts, v_now_ts
+  );
+
+  RETURN jsonb_build_object('ok', true, 'request_code', v_code, 'status', 'PENDING', 'message', 'Deposit request submitted to Admin & Finance.');
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.shimogy_verify_pg_pass(text, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.verify_member_portal_login(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_get_profile(text) FROM PUBLIC;
@@ -1979,6 +2234,9 @@ REVOKE ALL ON FUNCTION public.member_portal_send_support_chat(text, text, text) 
 REVOKE ALL ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_delete_support_chat(text, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_mark_support_chat_read(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.public_check_signup_status(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.verify_member_portal_login(text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_get_profile(text) TO anon, authenticated;
@@ -1990,6 +2248,9 @@ GRANT EXECUTE ON FUNCTION public.member_portal_send_support_chat(text, text, tex
 GRANT EXECUTE ON FUNCTION public.member_portal_edit_support_chat(text, bigint, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_delete_support_chat(text, bigint) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_mark_support_chat_read(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.public_check_signup_status(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) TO anon, authenticated;
 
 DO $$
 BEGIN
@@ -2057,7 +2318,7 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS services_catalogue (code TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'financial', description TEXT NOT NULL DEFAULT '', reporting_category TEXT NOT NULL DEFAULT 'Core Financial', changes_balance INTEGER NOT NULL DEFAULT 1, is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS transaction_routing_rules (transaction_type TEXT PRIMARY KEY, service_code TEXT NOT NULL, requires_manager_approval INTEGER NOT NULL DEFAULT 1, requires_finance_execution INTEGER NOT NULL DEFAULT 1, allow_teller_intake_ref INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_number TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_phone TEXT NOT NULL, member_name TEXT NOT NULL, product_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', balance INTEGER NOT NULL DEFAULT 0, opened_by TEXT NOT NULL DEFAULT '', approved_by TEXT NOT NULL DEFAULT '', activated_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
-      CREATE TABLE IF NOT EXISTS account_applications (id INTEGER PRIMARY KEY AUTOINCREMENT, application_code TEXT UNIQUE NOT NULL, member_id INTEGER, duplicate_match_id INTEGER, full_legal_name TEXT NOT NULL, primary_phone TEXT NOT NULL, alternative_contact TEXT NOT NULL DEFAULT '', address_location TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', occupation TEXT NOT NULL DEFAULT '', product_type TEXT NOT NULL, kyc_id_captured INTEGER NOT NULL DEFAULT 0, kyc_details_checked INTEGER NOT NULL DEFAULT 0, kyc_doc_url TEXT NOT NULL DEFAULT '', kyc_verified_by TEXT NOT NULL DEFAULT '', kyc_verified_at TEXT NOT NULL DEFAULT '', terms_accepted INTEGER NOT NULL DEFAULT 0, comm_pref_recorded INTEGER NOT NULL DEFAULT 0, sms_opt_in INTEGER NOT NULL DEFAULT 1, whatsapp_opt_in INTEGER NOT NULL DEFAULT 0, preferred_channel TEXT NOT NULL DEFAULT 'SMS', status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', reviewed_by_id INTEGER, reviewed_by_name TEXT NOT NULL DEFAULT '', review_reason TEXT NOT NULL DEFAULT '', generated_account_number TEXT NOT NULL DEFAULT '', opening_balance INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS account_applications (id INTEGER PRIMARY KEY AUTOINCREMENT, application_code TEXT UNIQUE NOT NULL, member_id INTEGER, duplicate_match_id INTEGER, full_legal_name TEXT NOT NULL, primary_phone TEXT NOT NULL, alternative_contact TEXT NOT NULL DEFAULT '', address_location TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', occupation TEXT NOT NULL DEFAULT '', product_type TEXT NOT NULL, kyc_id_captured INTEGER NOT NULL DEFAULT 0, kyc_details_checked INTEGER NOT NULL DEFAULT 0, kyc_doc_url TEXT NOT NULL DEFAULT '', kyc_verified_by TEXT NOT NULL DEFAULT '', kyc_verified_at TEXT NOT NULL DEFAULT '', terms_accepted INTEGER NOT NULL DEFAULT 0, comm_pref_recorded INTEGER NOT NULL DEFAULT 0, sms_opt_in INTEGER NOT NULL DEFAULT 1, whatsapp_opt_in INTEGER NOT NULL DEFAULT 0, preferred_channel TEXT NOT NULL DEFAULT 'SMS', status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', reviewed_by_id INTEGER, reviewed_by_name TEXT NOT NULL DEFAULT '', review_reason TEXT NOT NULL DEFAULT '', review_feedback TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', pg_pass_hash TEXT NOT NULL DEFAULT '', auth_provider TEXT NOT NULL DEFAULT 'staff', signup_source TEXT NOT NULL DEFAULT 'staff_desk', generated_account_number TEXT NOT NULL DEFAULT '', opening_balance INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS transaction_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, request_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL, member_phone TEXT NOT NULL, account_id INTEGER, account_number TEXT NOT NULL DEFAULT '', service_code TEXT NOT NULL, transaction_type TEXT NOT NULL, amount INTEGER NOT NULL, purpose TEXT NOT NULL DEFAULT '', proposed_beneficiary TEXT NOT NULL DEFAULT '', proposed_channel TEXT NOT NULL DEFAULT 'Mobile Money', intake_reference TEXT NOT NULL DEFAULT '', supporting_docs_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'DRAFT', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', created_by_role TEXT NOT NULL DEFAULT 'operations', manager_id INTEGER, manager_name TEXT NOT NULL DEFAULT '', manager_decision_at TEXT NOT NULL DEFAULT '', decision_reason TEXT NOT NULL DEFAULT '', requires_reapproval INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS finance_executions (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER UNIQUE NOT NULL, request_code TEXT NOT NULL, finance_user_id INTEGER NOT NULL DEFAULT 0, finance_user_name TEXT NOT NULL DEFAULT '', actual_channel TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', provider_tx_id TEXT NOT NULL DEFAULT '', actual_amount INTEGER NOT NULL, actual_beneficiary TEXT NOT NULL DEFAULT '', execution_timestamp TEXT NOT NULL, evidence_key TEXT NOT NULL DEFAULT '', evidence_url TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', idempotency_key TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'EXECUTED_POSTED', failure_reason TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS ledger_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_code TEXT UNIQUE NOT NULL, request_id INTEGER, execution_id INTEGER, member_id INTEGER NOT NULL, account_id INTEGER, account_number TEXT NOT NULL DEFAULT '', ledger_bucket TEXT NOT NULL, transaction_type TEXT NOT NULL, direction TEXT NOT NULL, amount INTEGER NOT NULL, principal_part INTEGER NOT NULL DEFAULT 0, interest_part INTEGER NOT NULL DEFAULT 0, fee_part INTEGER NOT NULL DEFAULT 0, penalty_part INTEGER NOT NULL DEFAULT 0, balance_before INTEGER NOT NULL DEFAULT 0, balance_after INTEGER NOT NULL DEFAULT 0, is_reversal INTEGER NOT NULL DEFAULT 0, reversed_entry_id INTEGER, posted_by_id INTEGER NOT NULL DEFAULT 0, posted_by_name TEXT NOT NULL DEFAULT '', posted_at TEXT DEFAULT (datetime('now')));
@@ -2072,7 +2333,7 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS board_room_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_code TEXT UNIQUE NOT NULL, parent_id INTEGER, sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', target_department TEXT NOT NULL DEFAULT 'all', priority TEXT NOT NULL DEFAULT 'normal', subject TEXT NOT NULL, message TEXT NOT NULL, reference_code TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', resolved_by_name TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
-      CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_type TEXT NOT NULL, user_id INTEGER NOT NULL, identifier TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, delivery_channel TEXT NOT NULL DEFAULT 'code', issued_by TEXT NOT NULL DEFAULT 'self', attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_type TEXT NOT NULL, user_id INTEGER NOT NULL, identifier TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, reset_token_hash TEXT NOT NULL DEFAULT '', delivery_channel TEXT NOT NULL DEFAULT 'code', issued_by TEXT NOT NULL DEFAULT 'self', attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
     `);
 
     this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
@@ -2086,6 +2347,13 @@ export class DatabaseManager {
     this.ensureSqliteColumn('members', 'national_id', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'joined_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'notes', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'review_feedback', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'email', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'password_hash', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'pg_pass_hash', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'auth_provider', "TEXT NOT NULL DEFAULT 'staff'");
+    this.ensureSqliteColumn('account_applications', 'signup_source', "TEXT NOT NULL DEFAULT 'staff_desk'");
+    this.ensureSqliteColumn('password_reset_tokens', 'reset_token_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('investments', 'returns_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('loans', 'return_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('member_cycles', 'cycle_number', 'INTEGER NOT NULL DEFAULT 1');
@@ -2374,6 +2642,13 @@ export class DatabaseManager {
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff'");
+      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk'");
+      await pool.query("ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT ''");
       await pool.query('ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1');
@@ -2599,6 +2874,13 @@ export class DatabaseManager {
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk';",
+      "ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';",
       'ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1;',

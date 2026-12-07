@@ -269,9 +269,79 @@
       return url;
     },
 
-    apiFetch: function (input, init) {
+    getCookie: function (name) {
+      try {
+        var prefix = String(name || '') + '=';
+        var parts = String(document.cookie || '').split(';');
+        for (var i = 0; i < parts.length; i++) {
+          var item = parts[i].trim();
+          if (item.indexOf(prefix) === 0) {
+            return decodeURIComponent(item.slice(prefix.length));
+          }
+        }
+      } catch (_e) {}
+      return '';
+    },
+
+    ensureCsrfToken: function () {
+      var self = this;
+      var existing = this.getCookie('shimogy_csrf');
+      if (existing) return Promise.resolve(existing);
+      if (this._csrfPromise) return this._csrfPromise;
       var fn = (typeof window.shimogyFetch === 'function' ? window.shimogyFetch : window.fetch);
-      return fn.call(window, input, init);
+      this._csrfPromise = fn.call(window, '/api/csrf-token?_=' + Date.now(), {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store'
+      })
+        .then(function (r) {
+          return r && typeof r.json === 'function' ? r.json().catch(function () { return {}; }) : {};
+        })
+        .then(function (d) {
+          self._csrfPromise = null;
+          return (d && d.csrfToken) || self.getCookie('shimogy_csrf') || '';
+        })
+        .catch(function () {
+          self._csrfPromise = null;
+          return self.getCookie('shimogy_csrf') || '';
+        });
+      return this._csrfPromise;
+    },
+
+    apiFetch: function (input, init) {
+      var self = this;
+      var fn = (typeof window.shimogyFetch === 'function' ? window.shimogyFetch : window.fetch);
+      var opts = Object.assign({}, init || {});
+      var method = String(opts.method || 'GET').toUpperCase();
+      if (!opts.credentials) opts.credentials = 'same-origin';
+      var headersObj = {};
+      if (opts.headers) {
+        if (typeof opts.headers.forEach === 'function') {
+          opts.headers.forEach(function (v, k) { headersObj[k] = v; });
+        } else {
+          Object.assign(headersObj, opts.headers);
+        }
+      }
+      if (!headersObj['X-Requested-With']) {
+        headersObj['X-Requested-With'] = 'XMLHttpRequest';
+      }
+      var isMutation = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      var urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+      if (!isMutation || urlStr.indexOf('/api/') !== 0 || urlStr === '/api/csrf-token') {
+        opts.headers = headersObj;
+        return fn.call(window, input, opts);
+      }
+      var cookieTok = this.getCookie('shimogy_csrf');
+      if (cookieTok) {
+        headersObj['X-CSRF-Token'] = cookieTok;
+        opts.headers = headersObj;
+        return fn.call(window, input, opts);
+      }
+      return this.ensureCsrfToken().then(function (tok) {
+        if (tok) headersObj['X-CSRF-Token'] = tok;
+        opts.headers = headersObj;
+        return fn.call(window, input, opts);
+      });
     },
 
     fetchSiteData: function () {
@@ -752,19 +822,10 @@
             }
             var code = (res.data && res.data.enquiry_code) || ('ENQ-' + (res.data && res.data.id || '0'));
             var label = serviceType === 'business_partnership' ? 'Business Partnership' : 'Business Consultation';
-            var waText =
-              'Hello SHIMOGY Advisory Team, I submitted a ' + label + ' enquiry (Ref ' + code + ').\n' +
-              'Name: ' + applicantName + '\n' +
-              'Phone: ' + applicantPhone + '\n' +
-              (organizationName ? 'Organization: ' + organizationName + '\n' : '') +
-              (topic ? 'Focus: ' + topic + '\n' : '') +
-              'Summary: ' + summary;
-            var waUrl = self.triggerWhatsApp(whatsappNum, waText);
             if (fb) {
               fb.innerHTML =
                 '<div class="alert-box alert-success">' +
-                  '<strong>Enquiry ' + self.escapeHtml(code) + ' logged</strong> (' + self.escapeHtml(label) + ' · Balance impact: UGX 0). Our Operations Desk will reach out shortly.' +
-                  '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + self.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
+                  '<strong>Enquiry ' + self.escapeHtml(code) + ' logged directly in the SHIMOGY Admin Dashboard</strong> (' + self.escapeHtml(label) + ' &middot; Balance impact: UGX 0). Our Operations Desk has received your submission and will follow up shortly.' +
                 '</div>';
             }
             form.reset();

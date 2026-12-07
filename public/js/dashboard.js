@@ -1236,6 +1236,58 @@
       });
   }
 
+  // Client Auth Mode Tabs (Sign In / Create Account / Check Status)
+  function switchClientAuthTab(paneId) {
+    var headingEl = document.getElementById('clientAuthHeading');
+    var subEl = document.getElementById('clientAuthSubtitle');
+    document.querySelectorAll('#memberLoginSection .subtab-btn[data-auth-tab]').forEach(function (b) {
+      var active = b.getAttribute('data-auth-tab') === paneId;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('#memberLoginSection .client-auth-pane').forEach(function (p) {
+      p.style.display = p.id === paneId ? 'block' : 'none';
+    });
+    if (headingEl && subEl) {
+      if (paneId === 'authTabSignup') {
+        headingEl.textContent = 'Create SHIMOGY Client Account';
+        subEl.textContent = 'Submit your KYC details and suggested password for SHIMOGY Admin approval. Track your review feedback anytime.';
+      } else if (paneId === 'authTabStatus') {
+        headingEl.textContent = 'Check Signup Approval Status';
+        subEl.textContent = 'Enter your registered phone number, email address, or APP code to see live Admin approval status and feedback.';
+      } else {
+        headingEl.textContent = 'Client Portal Sign In';
+        subEl.textContent = 'Sign in with your approved SHIMOGY account, apply for a new client account for Admin review, or track your signup status.';
+      }
+    }
+  }
+
+  document.querySelectorAll('#memberLoginSection .subtab-btn[data-auth-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      switchClientAuthTab(btn.getAttribute('data-auth-tab'));
+    });
+  });
+
+  function renderPendingStatusCard(container, d) {
+    if (!container || !d) return;
+    var st = String(d.status || 'PENDING_MANAGER').toUpperCase();
+    var isRejected = st === 'REJECTED';
+    var boxClass = isRejected ? 'alert-error' : (st === 'ACTIVE' ? 'alert-success' : 'alert-info');
+    var html = '<div class="alert-box ' + boxClass + '">';
+    if (d.application_code) {
+      html += '<div><strong>Ref: ' + site.escapeHtml(d.application_code) + '</strong> · Status: <strong>' + site.escapeHtml(st) + '</strong></div>';
+    }
+    html += '<div style="margin-top:4px;">' + site.escapeHtml(d.message || d.error || 'Application received.') + '</div>';
+    if (d.feedback) {
+      html += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(15,23,42,0.12);"><strong>Admin Feedback:</strong> ' + site.escapeHtml(d.feedback) + '</div>';
+    }
+    if (d.member_account_number) {
+      html += '<div style="margin-top:4px;"><strong>SHIMOGY Account #:</strong> <span class="font-mono-num">' + site.escapeHtml(d.member_account_number) + '</span></div>';
+    }
+    html += '</div>';
+    container.innerHTML = html;
+  }
+
   document.getElementById('memberLoginForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var identifier = document.getElementById('memberPhoneInput').value.trim();
@@ -1255,10 +1307,14 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
-          fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Invalid login credentials.') + '</div>';
+          if (res.data && res.data.pendingApproval) {
+            renderPendingStatusCard(fb, res.data);
+          } else {
+            fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Invalid login credentials.') + '</div>';
+          }
           return;
         }
         setToken(res.data.token);
@@ -1268,6 +1324,198 @@
         fb.innerHTML = '<div class="alert-box alert-error">Network error. Please try again.</div>';
       });
   });
+
+  // Client Self-Signup Submission (Routed to Admin Approval)
+  var memberSignupForm = document.getElementById('memberSignupForm');
+  if (memberSignupForm) {
+    memberSignupForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('memberSignupFeedback');
+      if (fb) fb.innerHTML = '';
+      var fullName = (document.getElementById('suFullName') && document.getElementById('suFullName').value || '').trim();
+      var phone = (document.getElementById('suPhone') && document.getElementById('suPhone').value || '').trim();
+      var email = (document.getElementById('suEmail') && document.getElementById('suEmail').value || '').trim();
+      var location = (document.getElementById('suLocation') && document.getElementById('suLocation').value || '').trim();
+      var productType = (document.getElementById('suProductType') && document.getElementById('suProductType').value) || 'Secure Savings';
+      var nationalId = (document.getElementById('suNin') && document.getElementById('suNin').value || '').trim();
+      var occupation = (document.getElementById('suOccupation') && document.getElementById('suOccupation').value || '').trim();
+      var password = (document.getElementById('suPassword') && document.getElementById('suPassword').value) || '';
+      var confirmPassword = (document.getElementById('suConfirmPassword') && document.getElementById('suConfirmPassword').value) || '';
+      var termsOk = !!(document.getElementById('suTermsCheck') && document.getElementById('suTermsCheck').checked);
+
+      if (password.length < 6) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Suggested password must be at least 6 characters.</div>';
+        return;
+      }
+      if (password !== confirmPassword) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Passwords do not match. Please confirm your suggested password.</div>';
+        return;
+      }
+      if (!termsOk) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please confirm age 18+ and accept the SHIMOGY Terms &amp; Privacy Policy.</div>';
+        return;
+      }
+
+      var submitBtn = document.getElementById('suSubmitBtn');
+      if (submitBtn) submitBtn.disabled = true;
+
+      site.apiFetch('/api/public/client-signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_name: fullName,
+          phone: phone,
+          email: email,
+          location: location,
+          product_type: productType,
+          national_id: nationalId,
+          occupation: occupation,
+          password: password,
+          confirm_password: confirmPassword,
+          terms_accepted: true,
+          age_confirmed: true
+        })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not submit client registration.') + '</div>';
+            return;
+          }
+          var stInput = document.getElementById('stIdentInput');
+          if (stInput && res.data && res.data.application_code) stInput.value = res.data.application_code;
+          memberSignupForm.reset();
+          if (fb) {
+            fb.innerHTML =
+              '<div class="alert-box alert-success">' +
+                '<div><strong>Application Submitted: ' + site.escapeHtml((res.data && res.data.application_code) || '') + '</strong></div>' +
+                '<div style="margin-top:4px;">' + site.escapeHtml((res.data && res.data.message) || 'Your registration was sent to SHIMOGY Admin for approval. You will be able to sign in with your chosen password once approved.') + '</div>' +
+              '</div>';
+          }
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting registration.</div>';
+        })
+        .finally(function () {
+          if (submitBtn) submitBtn.disabled = false;
+        });
+    });
+  }
+
+  // Google Sign Up (Requires contact phone & location + Admin Approval)
+  var googleMemberSignupBtn = document.getElementById('googleMemberSignupBtn');
+  if (googleMemberSignupBtn) {
+    googleMemberSignupBtn.addEventListener('click', function () {
+      var fb = document.getElementById('memberSignupFeedback');
+      if (fb) fb.innerHTML = '';
+      var phone = (document.getElementById('suPhone') && document.getElementById('suPhone').value || '').trim();
+      var location = (document.getElementById('suLocation') && document.getElementById('suLocation').value || '').trim();
+      var fullName = (document.getElementById('suFullName') && document.getElementById('suFullName').value || '').trim();
+      var productType = (document.getElementById('suProductType') && document.getElementById('suProductType').value) || 'Secure Savings';
+      var nationalId = (document.getElementById('suNin') && document.getElementById('suNin').value || '').trim();
+      var occupation = (document.getElementById('suOccupation') && document.getElementById('suOccupation').value || '').trim();
+      var termsOk = !!(document.getElementById('suTermsCheck') && document.getElementById('suTermsCheck').checked);
+
+      if (!phone || phone.replace(/\D/g, '').length < 9 || location.length < 2) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter your Phone Number and Residential Location above before continuing with Google Sign Up.</div>';
+        return;
+      }
+      if (!termsOk) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please tick the Terms &amp; Age 18+ confirmation checkbox above first.</div>';
+        return;
+      }
+      if (!window.ShimogyCloud || typeof window.ShimogyCloud.signInMemberWithGoogle !== 'function') {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Google Sign-Up requires online Cloud Auth. Please submit the registration form above instead.</div>';
+        return;
+      }
+      googleMemberSignupBtn.disabled = true;
+      window.ShimogyCloud.signInMemberWithGoogle()
+        .then(function (gRes) {
+          if (!gRes || !gRes.idToken) {
+            throw new Error('Could not obtain Google verification token.');
+          }
+          return site.apiFetch('/api/member/google-signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              idToken: gRes.idToken,
+              full_name: fullName,
+              phone: phone,
+              location: location,
+              product_type: productType,
+              national_id: nationalId,
+              occupation: occupation,
+              terms_accepted: true,
+              age_confirmed: true
+            })
+          }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; });
+          });
+        })
+        .then(function (res) {
+          if (res.ok && res.data && res.data.alreadyActive && res.data.token) {
+            setToken(res.data.token);
+            if (res.data.member) renderMember(res.data.member);
+            else loadMemberProfile();
+            return;
+          }
+          if (!res.ok) {
+            if (res.data && res.data.pendingApproval) {
+              renderPendingStatusCard(fb, res.data);
+            } else {
+              if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Google Sign-Up did not complete.') + '</div>';
+            }
+            return;
+          }
+          if (fb) {
+            fb.innerHTML =
+              '<div class="alert-box alert-success">' +
+                '<div><strong>Google Signup Submitted: ' + site.escapeHtml((res.data && res.data.application_code) || '') + '</strong></div>' +
+                '<div style="margin-top:4px;">' + site.escapeHtml((res.data && res.data.message) || 'Submitted to SHIMOGY Admin for approval.') + '</div>' +
+              '</div>';
+          }
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Google Sign-Up failed.') + '</div>';
+        })
+        .finally(function () {
+          googleMemberSignupBtn.disabled = false;
+        });
+    });
+  }
+
+  // Application Status Check Form
+  var signupStatusForm = document.getElementById('signupStatusForm');
+  if (signupStatusForm) {
+    signupStatusForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var ident = (document.getElementById('stIdentInput') && document.getElementById('stIdentInput').value || '').trim();
+      var fb = document.getElementById('signupStatusFeedback');
+      if (fb) fb.innerHTML = '';
+      if (!ident) return;
+      var btn = document.getElementById('stCheckBtn');
+      if (btn) btn.disabled = true;
+
+      site.apiFetch('/api/public/signup-status?identifier=' + encodeURIComponent(ident))
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'No matching registration found.') + '</div>';
+            return;
+          }
+          var statusPayload = (res.data && res.data.application)
+            ? Object.assign({}, res.data.application, { message: res.data.message || res.data.application.message })
+            : res.data;
+          renderPendingStatusCard(fb, statusPayload);
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error checking signup status.</div>';
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
+  }
 
   var memForgotModal = document.getElementById('memberForgotPasswordModal');
   var openMemForgotBtn = document.getElementById('openMemberForgotPassBtn');
@@ -1688,9 +1936,33 @@
     });
   }
 
-  // Withdraw Savings & Service Request Modals (Strict Ledger & No WhatsApp Opt-In)
+  // Deposit Funds, Withdraw Savings & Service Request Modals (Strict Ledger & No WhatsApp Opt-In)
+  var depositModal = document.getElementById('depositModal');
   var withdrawModal = document.getElementById('withdrawModal');
   var memberServiceModal = document.getElementById('memberServiceModal');
+
+  function populateDepositAccountSelect() {
+    var sel = document.getElementById('dpAccountSelect');
+    if (!sel || !currentMember) return;
+    var accList = currentMember.accounts || [];
+    if (!accList.length) {
+      sel.innerHTML = '<option value="">Primary Client Balance (' + site.formatUGX(currentMember.balance || 0) + ')</option>';
+      return;
+    }
+    sel.innerHTML = accList.map(function (a) {
+      return '<option value="' + site.escapeHtml(a.id) + '">' +
+        site.escapeHtml((a.account_number || 'SHM-ACC') + ' · ' + (a.product_type || 'Savings') + ' (' + site.formatUGX(a.balance || 0) + ')') +
+      '</option>';
+    }).join('');
+  }
+
+  function openDepositModal() {
+    if (!depositModal) return;
+    var fb = document.getElementById('depositFeedback');
+    if (fb) fb.innerHTML = '';
+    populateDepositAccountSelect();
+    site.openModal(depositModal);
+  }
 
   function populateWithdrawSavingsSelect() {
     var sel = document.getElementById('wdSavingsSelect');
@@ -1725,6 +1997,13 @@
     site.openModal(memberServiceModal);
   }
 
+  ['openDepositModalBtn', 'openDepositModalBtn2'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', openDepositModal);
+  });
+  var closeDpBtn = document.getElementById('closeDepositModalBtn');
+  if (closeDpBtn && depositModal) closeDpBtn.addEventListener('click', function () { site.closeModal(depositModal); });
+
   ['openWithdrawModalBtn', 'openWithdrawModalBtn2'].forEach(function (id) {
     var b = document.getElementById(id);
     if (b) b.addEventListener('click', openWithdrawModal);
@@ -1738,6 +2017,56 @@
   });
   var closeMsBtn = document.getElementById('closeMemberServiceModalBtn');
   if (closeMsBtn && memberServiceModal) closeMsBtn.addEventListener('click', function () { site.closeModal(memberServiceModal); });
+
+  var depositForm = document.getElementById('depositForm');
+  if (depositForm) {
+    depositForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('depositFeedback');
+      if (fb) fb.innerHTML = '';
+      var token = getToken();
+      if (!token) return;
+      var accId = document.getElementById('dpAccountSelect').value;
+      var amt = Math.round(Number(document.getElementById('dpAmountInput').value || 0));
+      var chan = document.getElementById('dpChannelSelect').value;
+      var ref = (document.getElementById('dpRefInput').value || '').trim();
+      var notes = (document.getElementById('dpNotesInput').value || '').trim();
+      var btn = document.getElementById('dpSubmitBtn');
+      if (amt < 1000) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Deposit amount must be at least UGX 1,000.</div>';
+        return;
+      }
+      if (btn) btn.disabled = true;
+
+      site.apiFetch('/api/member/deposit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({
+          account_id: accId ? Number(accId) : null,
+          amount: amt,
+          channel: chan,
+          reference: ref,
+          notes: notes
+        })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Unable to submit deposit request.') + '</div>';
+            return;
+          }
+          depositForm.reset();
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Deposit request submitted to Admin & Finance.') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting deposit request.</div>';
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
+  }
 
   var withdrawForm = document.getElementById('withdrawForm');
   if (withdrawForm) {
@@ -1870,7 +2199,8 @@
     btn.addEventListener('click', function () {
       var action = btn.getAttribute('data-drawer-action');
       closeClientDrawer();
-      if (action === 'withdraw') openWithdrawModal();
+      if (action === 'deposit') openDepositModal();
+      else if (action === 'withdraw') openWithdrawModal();
       else if (action === 'service') openMemberServiceModal();
       else if (action === 'alerts') {
         var tBtn = document.getElementById('testClientPushBtn');

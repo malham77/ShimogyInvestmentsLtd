@@ -1,33 +1,52 @@
 # Security Summary
 
-A full security audit and hardening pass was completed across the Express server (`server.ts`), database adapter (`src/db-adapter.ts`), offline/standalone data bridge (`public/js/standalone-db.js`), browser scripts (`public/js/*.js`), Service Worker (`public/sw.js`), and Firestore security rules (`firestore.rules`).
+A comprehensive security hardening and functional upgrade pass was completed across the Express backend (`server.ts`), database adapter & Postgres RPC layer (`src/db-adapter.ts`), static security headers (`_headers`), offline/cloud bridges (`public/js/standalone-db.js`, `public/js/supabase-bridge.js`), browser scripts (`public/js/*.js` & `js/*.js`), and portals (`admin.html`, `dashboard.html`, and public product pages).
 
-The key security issues resolved include:
+The key upgrades and security controls verified include:
 
-1. **Removed Hardcoded Default Admin Password & Enforced First-Run Setup Claim**:
-   - Eliminated all hardcoded default administrator passwords (`shimogy123`) from both the server and standalone/local modes.
-   - Added `/api/admin/setup-status` and `/api/admin/setup-claim` so the first administrator sets a strong password (>= 8 characters) on initial launch, after which the setup claim endpoint locks out permanently (`403`).
-2. **Eliminated Password Hashes & Account Secrets from Public Exports**:
-   - Excluded sensitive authentication columns (password hashes, session token versions, and private client/admin records) from generated public SQL backups (`supabase/schema_and_export.sql`) and public API responses (`/api/site-data`).
-   - Replaced plaintext password storage with salted cryptographic password hashing (`scrypt` + constant-time `crypto.timingSafeEqual` on the server; salted SHA-256 verification in offline/standalone storage), and enforced session token invalidation (`token_version`) when a client or administrator changes their password.
-3. **Authentication, Role Enforcement & Ownership Isolation**:
-   - Protected every administrative route (`/api/admin/*`, including PWA push broadcast `/api/admin/pwa/broadcast`, media uploads `/api/admin/upload`, and admin registry management `/api/admin/admins`) behind `requireAdmin` middleware.
-   - Protected all client portal routes (`/api/member/me`, `/api/member/change-password`, `/api/member/cycle-exit`, `/api/member/notifications/read`, `/api/member/pwa-test`, and push subscription endpoints) behind verified member authentication (`requireMemberOrAdmin`), scoping ledger queries, cycle exit approvals, and notifications strictly to the authenticated member ID.
-   - Configured strict Firestore rules (`firestore.rules`) requiring verified Google Identity / Auth UID/email matching for client records and disallowing unauthenticated writes to member, ledger, and site content collections.
-4. **Input Validation, Rate Limiting & Safe URL/XSS Handling**:
-   - Enforced allowlists (`ALLOWED_SETTING_KEYS`) on site settings updates and strict `sanitizeUrl` checks across links, social URLs, and uploaded/external image fields—blocking `javascript:`, `vbscript:`, and SVG `data:image/svg` payloads.
-   - Validated uploaded media MIME types and enforced a 5 MB upload ceiling on `/api/admin/upload`, plus strict Content Security Policy (`Content-Security-Policy`) headers on server responses and sandboxed `default-src 'none'; sandbox` CSP headers on uploaded `/api/media/*` endpoints.
-   - Applied request rate limiting on authentication and public form endpoints and ensured HTML escaping (`escapeHtml`) across dynamic DOM templates.
+1. **Auto-Detected Functional Staff Login & Strict Department Isolation**:
+   - Removed manual department dropdown selection from Admin/Staff login (`admin.html`, `public/js/admin.js`); `/api/admin/login` and `/api/admin/google-login` automatically resolve the authenticated staff role directly from `admin_users.role` in the database.
+   - Enforced strict per-department isolation (`requireStaffRole`) and response field scoping across all staff endpoints (`/api/admin/overview`, `/api/staff/dashboard`, `/api/staff/receipts/*`, `/api/staff/reports/export`), preventing Tech & Marketing (`tech_market`) from viewing client/financial/ledger/audit records and blocking Finance (`finance`) from audit exports and admin configuration.
+   - Deleted administrator/staff accounts are permanently purged with immediate session invalidation (`token_version` / session revocation).
+
+2. **Client Self-Signup (Password + Confirm, Full Details, Google Sign-Up) & Admin Feedback**:
+   - Added full client registration (`#memberSignupForm` -> `POST /api/public/client-signup`) with Full Legal Name, Phone, Email, Residential Location, Primary Product, optional NIN/Occupation, Suggested Password + Confirm Password, Terms/18+ verification, plus Google Sign-Up (`#googleMemberSignupBtn` -> `POST /api/member/google-signup`) and live status lookup (`#signupStatusForm` -> `GET /api/public/signup-status`).
+   - All client registrations route directly to the Admin **Open Member Account** queue (`account_applications`) with Admin feedback (`review_feedback`) surfaced to pending/declined applicants; credentials are stored hashed (`scrypt` + PG SHA-256) and copied on account activation.
+
+3. **Client Deposit Funds Workflow & Removal of Public WhatsApp Redirects**:
+   - Added **Deposit Funds** controls and `#depositModal` (`POST /api/member/deposit`) in the Client Portal (`dashboard.html`, `public/js/dashboard.js`) posting as `PENDING` (`ledger_impact: 'NONE'`) until Manager Approval and Finance Execution credit `members.balance` and issue an official `SHM-R-...` receipt.
+   - Removed automatic WhatsApp redirects from enquiries, savings, cycles, investments, and loans (`site.js`, `investments.html`, `cycles.html`, `savings.html`, `loans.html`), routing all submissions directly to the Admin Dashboard.
+
+4. **Real-Time Group Chat, Direct Client-Admin Chat & Downloadable Audit Logs**:
+   - Fixed RLS/auth alignment and real-time updates for both Staff Group Chat and Client-to-Admin Direct Chat with live edit/delete support and `(Modified)` indicators.
+   - Added **Download Audit CSV** (formula-injection-neutralized) and **Download Audit JSON** controls (`GET /api/staff/reports/export?type=audit`) strictly limited to Manager and MD/Admin roles.
+
+5. **Production Security Hardening (HTTPS, CSRF, Cookies, Rate Limits, Reset Expiry, 3 MB Uploads & Debug Off)**:
+   - **Production Mode & Debug Off**: Disabled `x-powered-by`, forced `app.set('env', 'production')`, and sanitized global/JSON parse error handlers so stack traces never leak.
+   - **Force HTTPS & HSTS**: Enforced `301` HTTPS redirection on non-local hosts (`FORCE_HTTPS`), paired with `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload` (`server.ts` & `_headers`).
+   - **CSRF Protection & Origin Validation**: Issued double-submit CSRF cookie (`shimogy_csrf`) and `GET /api/csrf-token`, validated `Origin`/`Referer` and `X-CSRF-Token` across state-changing `/api/*` requests (`site.js` `apiFetch` & server middleware).
+   - **Hardened Session Cookies**: Set `shimogy_session` with `HttpOnly`, `SameSite=Lax` (local HTTP) or `SameSite=None; Secure; Partitioned` (HTTPS).
+   - **Rate Limiting, Account Lockout & Expiring Password Resets**: Added 5-attempt login lockout (`429`) alongside sliding-window rate limiters, and enforced 15-minute expiration + single-use invalidation on password reset recovery codes and `resetToken` links.
+   - **Strict 3 MB File Upload Limit**: Enforced `<= 3 MB` decoded payload limits and image magic-byte validation on both server (`/api/admin/upload`) and client upload handlers (`public/js/admin.js`, `supabase-bridge.js`, `standalone-db.js`).
 
 ---
 
 ## PoC Verification
 
-All security controls and end-to-end functional workflows are verified by live automated API and asset checks against the running application on port `3000`:
+All 15 automated end-to-end and security verification checks passed against a clean isolated production-mode server (`NODE_ENV=production FORCE_HTTPS=true`):
 
-- **Unauthenticated Access Rejection**: Requests to `/api/admin/overview`, `/api/admin/pwa/broadcast`, `/api/admin/admins`, `/api/member/me`, and `/api/member/pwa-test` without a valid bearer token return `401 Unauthorized`.
-- **Setup Claim Lockout**: Once an administrator password is configured, `POST /api/admin/setup-claim` returns `403 Forbidden` to prevent account takeover.
-- **Role & Ownership Enforcement**: A signed-in client session token cannot access `/api/admin/*` endpoints (`403`), and cycle-exit or notification mutations only operate on records belonging to the authenticated client (`member_id` ownership check).
-- **XSS / Unsafe URL Rejection**: Submitting `javascript:alert(1)` or `data:image/svg+xml,...` URLs is stripped by `sanitizeUrl` before storage and rendering across both server and client helpers.
-- **Secret-Free Schema Exports**: `supabase/schema_and_export.sql` and `/api/site-data` are verified to contain zero password hashes, tokens, or private credential strings.
-- **Compression, Caching & Asset Integrity**: All 13 HTML pages, compressed CSS/JS assets (`Content-Encoding: gzip`), Service Worker (`Cache-Control: no-cache`), Web App Manifest (`pwa-192x192.png?v=2`, `pwa-maskable-512x512.png?v=2`), and local `assets/shimogy/*` media respond with `HTTP 200` and zero residual stale path references.
+1. **Isolated Server Health**: Verified `/api/health` returns healthy status with database initialization.
+2. **CSRF Cookie Emission**: Verified `GET /api/csrf-token` emits a single consistent `shimogy_csrf` cookie header.
+3. **Force HTTPS & HSTS**: Verified external `X-Forwarded-Proto: http` returns `301 Moved Permanently` to `https://` and HTTPS responses include `Strict-Transport-Security` with `preload` and no `X-Powered-By` header.
+4. **Production Error Sanitization**: Verified malformed JSON returns `400` JSON with zero `SyntaxError` stack trace disclosure.
+5. **CSRF & Cross-Origin Rejection**: Verified state-changing requests with missing `X-CSRF-Token` or cross-site `Origin` are rejected with `403`.
+6. **Auto-Detected Staff Login & Session Cookies**: Verified all staff accounts (`admin`, `operations`, `manager`, `finance`, `tech_market`) resolve roles from DB without dropdown input, with `HttpOnly; SameSite=None; Secure; Partitioned` flags over HTTPS.
+7. **Strict Department RBAC**: Verified `tech_market` receives zero financial/member rows and `403` on `/api/staff/receipts/*` & `/api/staff/reports/export?type=audit`, while `finance` receives `403` on `/api/admin/overview` & audit exports.
+8. **Admin Lifecycle Management**: Verified creating, editing, and permanently deleting a staff account (`401` on subsequent sign-in attempts).
+9. **3 MB Upload Cap**: Verified image uploads exceeding `3 MB` return `400 Bad Request`.
+10. **Client Self-Signup & Approval Flow**: Verified password mismatch rejection (`400`), pre-approval login denial (`403 { pendingApproval: true }`), Manager feedback persistence (`GET /api/public/signup-status`), Ops activation, and client login (`200`).
+11. **Client Deposit Ledger Flow**: Verified `POST /api/member/deposit` leaves balance unchanged (`ledger_impact: NONE`), then Manager approval + Finance execution credits `members.balance` (`0 -> 50000`) and issues an official receipt.
+12. **Real-Time Group & Direct Chats**: Verified Staff Group Chat and Client Direct Chat creation, edit (`is_edited = 1`), and delete (`is_deleted = 1`) synchronization.
+13. **Downloadable Audit Logs**: Verified CSV export contains `CLIENT_SELF_SIGNUP_SUBMITTED`, neutralizes leading spreadsheet formula characters (`=`), and JSON export returns structured audit rows.
+14. **No WhatsApp Redirects & Auth Isolation**: Verified public enquiries store directly to dashboard records without WhatsApp links, and unauthenticated `/api/member/me` requests return `401`.
+15. **Reset Expiry & Login Lockout**: Verified invalid/expired reset tokens return `400` and 5+ failed login attempts trigger `429` account lockout.

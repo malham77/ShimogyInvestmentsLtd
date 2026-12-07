@@ -53,17 +53,9 @@
           <label for="adminEmailInput">Staff Email</label>
           <input type="email" id="adminEmailInput" required placeholder="Enter staff email" autocomplete="username" />
         </div>
-        <div class="form-field">
-          <label for="adminDeptSelect">Department Workspace</label>
-          <select id="adminDeptSelect" required>
-            <option value="" disabled selected>-- Select Your Department Workspace --</option>
-            <option value="operations">Operations &amp; Teller Desk</option>
-            <option value="manager">Manager Approvals Desk</option>
-            <option value="finance">Finance Execution Desk</option>
-            <option value="tech_market">Tech &amp; Marketing (CMS &amp; Alerts)</option>
-            <option value="md_board">Managing Director / Board (Full Oversight)</option>
-          </select>
-        </div>
+        <p style="font-size:0.8rem;color:var(--text-muted);margin:-4px 0 12px;line-height:1.45;">
+          Department access is detected automatically from your verified staff account and strictly isolated.
+        </p>
         <div class="form-field">
           <label for="adminPasswordInput">Password</label>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -1924,6 +1916,8 @@
                 <div class="table-toolbar-controls">
                   <input type="search" id="govAuditSearchInput" class="table-toolbar-search" placeholder="Search actor, action, or entity..." aria-label="Search audit events" />
                   <span id="govAuditCountMeta" class="table-toolbar-meta">0 events</span>
+                  <button type="button" id="downloadAuditCsvBtn" class="btn btn-outline btn-sm">Download Audit CSV</button>
+                  <button type="button" id="downloadAuditJsonBtn" class="btn btn-outline btn-sm">Download Audit JSON</button>
                 </div>
               </div>
               <div class="table-wrap">

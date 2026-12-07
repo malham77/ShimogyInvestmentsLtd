@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   getDocFromServer,
@@ -19,6 +20,7 @@ import {
   query,
   where,
   serverTimestamp,
+  type Firestore,
   type Timestamp
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -50,7 +52,19 @@ export interface FirestoreErrorInfo {
 }
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+let dbInstance: Firestore;
+try {
+  dbInstance = initializeFirestore(
+    app,
+    {
+      experimentalForceLongPolling: true
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
+} catch {
+  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+export const db = dbInstance;
 export const auth = getAuth(app);
 
 const BOOTSTRAPPED_ADMIN_EMAILS = ['mal77ham@gmail.com', 'maleham06@gmail.com'];
@@ -1864,6 +1878,7 @@ async function handleAdminApi(pathOnly: string, method: string, body: Record<str
   waitForAuthReady: () => authReadyPromise,
   isAdminSignedIn: () => isVerifiedAdminFlag && !!auth.currentUser,
   getCurrentUser: () => auth.currentUser,
+  getIdToken: async () => (auth.currentUser ? await auth.currentUser.getIdToken() : null),
   signInAdminWithGoogle,
   signInMemberWithGoogle,
   signOutCloud: async () => {

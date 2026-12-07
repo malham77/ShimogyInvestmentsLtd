@@ -536,18 +536,9 @@
               fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Request failed.') + '</div>';
               return;
             }
-            var waText =
-              'Hello SHIMOGY Operations Team, I would like to join a savings cycle (Ref #' + res.data.id + ').\n' +
-              'Name: ' + name + '\n' +
-              'Phone: ' + phone + '\n' +
-              'Cycle: ' + cycleName + '\n' +
-              'Contribution: ' + site.formatUGX(contribution) +
-              (guardian ? '\nParent/Guardian: ' + guardian : '');
-            var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Join request #' + site.escapeHtml(res.data.id) + ' submitted. Your pre-filled WhatsApp summary is ready.' +
-                '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
+                'Cycle join request <strong>#' + site.escapeHtml(res.data.id) + '</strong> has been sent straight to the SHIMOGY Admin Dashboard. Our Operations Team will review and confirm your placement shortly.' +
               '</div>';
             document.getElementById('joinCycleForm').reset();
           })
@@ -591,19 +582,9 @@
               fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Submission failed.') + '</div>';
               return;
             }
-            var waText =
-              'Hello SHIMOGY Operations Team, I am proposing a new savings cycle (Ref #' + res.data.id + ').\n' +
-              'Organizer: ' + name + '\n' +
-              'Phone: ' + phone + '\n' +
-              'Cycle Name: ' + cycleName + '\n' +
-              'Contribution: ' + site.formatUGX(contribution) + '\n' +
-              'Number of clients: ' + membersCount + '\n' +
-              'Pay out duration: ' + payoutDuration;
-            var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Proposal #' + site.escapeHtml(res.data.id) + ' received. Operations team will review and activate your cycle in less than 24hrs. ' +
-                '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Send Summary via WhatsApp</a></div>' +
+                'Cycle proposal <strong>#' + site.escapeHtml(res.data.id) + '</strong> has been sent directly to the SHIMOGY Admin Dashboard. Our Operations Team will review and activate your cycle in less than 24 hours.' +
               '</div>';
             document.getElementById('proposeCycleForm').reset();
             document.getElementById('customPayoutWrap').style.display = 'none';

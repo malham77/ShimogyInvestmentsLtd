@@ -497,18 +497,9 @@
               fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Submission failed.') + '</div>';
               return;
             }
-            var waText =
-              'Hello SHIMOGY Operations Team, I would like to open a savings account (Ref #' + res.data.id + ').\n' +
-              'Account Type: ' + accountType + '\n' +
-              'Name: ' + name + '\n' +
-              'Phone: ' + phone + '\n' +
-              'Initial Deposit: ' + site.formatUGX(deposit) +
-              (guardian ? '\nParent/Guardian: ' + guardian : '');
-            var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Savings request #' + site.escapeHtml(res.data.id) + ' received. Your pre-filled WhatsApp summary is ready.' +
-                '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
+                'Savings account request <strong>#' + site.escapeHtml(res.data.id) + '</strong> has been sent directly to the SHIMOGY Admin Dashboard for processing.' +
               '</div>';
             document.getElementById('savingsRequestForm').reset();
           })

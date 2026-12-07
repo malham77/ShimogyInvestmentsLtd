@@ -41,11 +41,109 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 const db = new DatabaseManager();
 
 const app = express();
+app.set('env', 'production');
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(compression());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+const FORCE_HTTPS = IS_PROD || String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true';
+
+function parseCookies(req: Request): Record<string, string> {
+  const raw = String(req.headers.cookie || '');
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || xfProto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `shimogy_session=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=604800',
+    https ? 'SameSite=None' : 'SameSite=Lax'
+  ];
+  if (https) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const https = isHttpsRequest(req);
+  const parts = [
+    'shimogy_session=',
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    https ? 'SameSite=None' : 'SameSite=Lax'
+  ];
+  if (https) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function ensureCsrfCookie(req: Request, res: Response): string {
+  if (typeof res.locals._shimogyCsrfToken === 'string' && res.locals._shimogyCsrfToken) {
+    return res.locals._shimogyCsrfToken;
+  }
+  const cookies = parseCookies(req);
+  let csrfToken = String(cookies.shimogy_csrf || '').trim();
+  if (!/^[a-f0-9]{32,64}$/i.test(csrfToken)) {
+    csrfToken = crypto.randomBytes(24).toString('hex');
+    const https = isHttpsRequest(req);
+    const parts = [
+      `shimogy_csrf=${encodeURIComponent(csrfToken)}`,
+      'Path=/',
+      'Max-Age=604800',
+      https ? 'SameSite=None' : 'SameSite=Lax'
+    ];
+    if (https) {
+      parts.push('Secure', 'Partitioned');
+    }
+    res.append('Set-Cookie', parts.join('; '));
+  }
+  res.locals._shimogyCsrfToken = csrfToken;
+  return csrfToken;
+}
+
+// Enforce HTTPS redirect on external HTTP traffic (exempting local loopback dev and /api/health)
+app.use((req, res, next) => {
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hostname = rawHost.replace(/:\d+$/, '').toLowerCase();
+  const isLocalHost = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const https = isHttpsRequest(req);
+  if (!https && !isLocalHost && req.path !== '/api/health' && (FORCE_HTTPS || xfProto === 'http')) {
+    const safeHost = rawHost.replace(/[^a-zA-Z0-9.:_\-[\]]/g, '');
+    if (safeHost) {
+      res.redirect(301, `https://${safeHost}${req.originalUrl || '/'}`);
+      return;
+    }
+  }
+  next();
+});
 
 // Security Headers (compatible with iframe preview, Google Auth popups, Supabase REST, external images & Leaflet)
 app.use((req, res, next) => {
@@ -53,9 +151,14 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  const proto = String(req.headers['x-forwarded-proto'] || '');
-  if (req.secure || proto === 'https') {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hostname = rawHost.replace(/:\d+$/, '').toLowerCase();
+  const isLocalHost = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  if (isHttpsRequest(req) || (FORCE_HTTPS && !isLocalHost)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  }
+  if (req.method === 'GET' && !/\.(?:jpg|jpeg|png|webp|gif|svg|ico|css|js|map)$/i.test(req.path)) {
+    ensureCsrfCookie(req, res);
   }
   res.setHeader(
     'Content-Security-Policy',
@@ -85,7 +188,57 @@ app.use((req, res, next) => {
   next();
 });
 
-// In-memory sliding-window rate limiter for auth and submission endpoints
+// CSRF Protection on state-changing API routes (same-origin + double-submit token for cookie-bearing requests)
+app.use('/api', (req, res, next) => {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    next();
+    return;
+  }
+  if (req.path === '/pwa/subscribe' || req.path === '/pwa/unsubscribe') {
+    next();
+    return;
+  }
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const originHeader = String(req.headers.origin || '').trim();
+  const refererHeader = String(req.headers.referer || '').trim();
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      if (reqHost && originHost !== reqHost) {
+        res.status(403).json({ error: 'CSRF validation failed: cross-origin request rejected.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'CSRF validation failed: invalid origin header.' });
+      return;
+    }
+  } else if (refererHeader) {
+    try {
+      const refHost = new URL(refererHeader).host.toLowerCase();
+      if (reqHost && refHost !== reqHost) {
+        res.status(403).json({ error: 'CSRF validation failed: cross-site referer rejected.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'CSRF validation failed: invalid referer header.' });
+      return;
+    }
+  }
+
+  const cookies = parseCookies(req);
+  if (cookies.shimogy_session || cookies.shimogy_csrf) {
+    const cookieToken = String(cookies.shimogy_csrf || '').trim();
+    const headerToken = String(req.headers['x-csrf-token'] || '').trim();
+    if (!cookieToken || !headerToken || !timingSafeStringEqual(headerToken, cookieToken)) {
+      res.status(403).json({ error: 'CSRF token missing or invalid. Please refresh the page and try again.' });
+      return;
+    }
+  }
+  next();
+});
+
+// In-memory sliding-window rate limiter + per-account failed login lockout
 const rateBuckets = new Map<string, number[]>();
 function createRateLimiter(bucketName: string, maxHits: number, windowMs: number) {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -108,8 +261,42 @@ function createRateLimiter(bucketName: string, maxHits: number, windowMs: number
   };
 }
 
-const loginLimiter = createRateLimiter('login', 20, 5 * 60 * 1000);
+const failedLoginAttempts = new Map<string, { count: number; lockUntil: number }>();
+function checkLoginLockout(key: string): number {
+  const cleanKey = String(key || '').trim().toLowerCase();
+  if (!cleanKey) return 0;
+  const entry = failedLoginAttempts.get(cleanKey);
+  if (!entry) return 0;
+  if (Date.now() < entry.lockUntil) {
+    return Math.max(1, Math.ceil((entry.lockUntil - Date.now()) / 1000));
+  }
+  if (entry.lockUntil > 0 && Date.now() >= entry.lockUntil) {
+    failedLoginAttempts.delete(cleanKey);
+  }
+  return 0;
+}
+function recordFailedLogin(key: string) {
+  const cleanKey = String(key || '').trim().toLowerCase();
+  if (!cleanKey) return;
+  const entry = failedLoginAttempts.get(cleanKey) || { count: 0, lockUntil: 0 };
+  entry.count += 1;
+  if (entry.count >= 5) {
+    entry.lockUntil = Date.now() + 5 * 60 * 1000;
+  }
+  failedLoginAttempts.set(cleanKey, entry);
+  if (failedLoginAttempts.size > 4000) {
+    const oldest = failedLoginAttempts.keys().next().value;
+    if (oldest) failedLoginAttempts.delete(oldest);
+  }
+}
+function clearFailedLogin(key: string) {
+  const cleanKey = String(key || '').trim().toLowerCase();
+  if (cleanKey) failedLoginAttempts.delete(cleanKey);
+}
+
+const loginLimiter = createRateLimiter('login', 15, 5 * 60 * 1000);
 const submitLimiter = createRateLimiter('submit', 25, 10 * 60 * 1000);
+const signupLimiter = createRateLimiter('signup', 10, 15 * 60 * 1000);
 const passwordLimiter = createRateLimiter('password', 12, 10 * 60 * 1000);
 
 function toNonNegativeNumber(val: unknown, fallback = 0): number | null {
@@ -157,7 +344,7 @@ const ALLOWED_SETTING_KEYS = new Set([
 const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function hasValidImageMagicBytes(buf: Buffer, mimeType: string): boolean {
-  if (!buf || buf.length < 4 || buf.length > 5 * 1024 * 1024) return false;
+  if (!buf || buf.length < 4 || buf.length > 3 * 1024 * 1024) return false;
   if (mimeType === 'image/png') {
     return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
   }
@@ -492,8 +679,9 @@ async function resolveSessionFromToken(token: string) {
 
 async function getSessionFromHeader(req: Request) {
   const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  return resolveSessionFromToken(token);
+  const bearerToken = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const cookieToken = parseCookies(req).shimogy_session || '';
+  return resolveSessionFromToken(bearerToken || cookieToken);
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -1195,6 +1383,11 @@ async function sweepLoanReminders(targetMemberId?: number) {
 // PUBLIC & PWA API ROUTES
 // ============================================================
 
+app.get('/api/csrf-token', (req, res) => {
+  const csrfToken = ensureCsrfCookie(req, res);
+  res.json({ csrfToken });
+});
+
 app.get('/api/health', (_req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.json({
@@ -1421,6 +1614,300 @@ app.post(
 // CLIENT AUTH & PORTAL API
 // ============================================================
 
+// Public Client Self-Signup (Password + Confirm OR Google Signup) -> Routes to Admin Approval Queue
+app.post(
+  '/api/public/client-signup',
+  signupLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const fullName = String(b.full_name || b.full_legal_name || b.name || '').trim().slice(0, 140);
+    const primaryPhone = normalizePhone(String(b.phone || b.primary_phone || ''));
+    const email = String(b.email || '').trim().toLowerCase().slice(0, 160);
+    const location = String(b.location || b.address_location || '').trim().slice(0, 180);
+    const productType = String(b.product_type || 'Secure Savings').trim().slice(0, 80);
+    const nationalId = String(b.national_id || '').trim().slice(0, 48);
+    const occupation = String(b.occupation || '').trim().slice(0, 80);
+    const password = String(b.password || '');
+    const confirmPassword = String(b.confirm_password || '');
+    const ageConfirmed = Boolean(b.age_confirmed);
+
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full legal name.' });
+      return;
+    }
+    if (!primaryPhone || primaryPhone.replace(/\D/g, '').length < 9) {
+      res.status(400).json({ error: 'Please enter a valid contact phone number.' });
+      return;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (location.length < 2) {
+      res.status(400).json({ error: 'Please enter your residential location / address.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
+      return;
+    }
+    if (!ageConfirmed) {
+      res.status(400).json({ error: 'You must confirm age 18+ or guardian supervision consent.' });
+      return;
+    }
+
+    const existingMember = await db.get<{ id: number }>(
+      "SELECT id FROM members WHERE phone = ? OR (? <> '' AND lower(trim(email)) = lower(?)) LIMIT 1",
+      [primaryPhone, email, email]
+    );
+    if (existingMember) {
+      res.status(409).json({ error: 'An active client account already exists with that phone number or email. Please sign in.' });
+      return;
+    }
+
+    const existingApp = await db.get<{ id: number; application_code: string; status: string }>(
+      "SELECT id, application_code, status FROM account_applications WHERE (primary_phone = ? OR (? <> '' AND lower(trim(email)) = lower(?))) AND UPPER(status) IN ('PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL', 'DRAFT') LIMIT 1",
+      [primaryPhone, email, email]
+    );
+    if (existingApp) {
+      res.status(409).json({
+        error: `A signup application (${existingApp.application_code}) for this phone/email is already awaiting Admin review.`,
+        application_code: existingApp.application_code,
+        status: existingApp.status
+      });
+      return;
+    }
+
+    const validProduct = ACCOUNT_PRODUCT_PREFIX[productType] ? productType : 'Secure Savings';
+    const appCode = `APP-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+    const scryptHash = hashPassword(password);
+    const pgHash = hashPgPassword(password);
+
+    const info = await db.run(
+      `INSERT INTO account_applications
+       (application_code, full_legal_name, primary_phone, email, address_location, national_id, occupation, product_type,
+        kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, sms_opt_in, preferred_channel,
+        status, created_by_id, created_by_name, password_hash, pg_pass_hash, auth_provider, signup_source, opening_balance, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 'SMS', 'PENDING_MANAGER', 0, ?, ?, ?, 'password', 'self_signup', 0, ?, ?)`,
+      [
+        appCode,
+        fullName,
+        primaryPhone,
+        email,
+        location,
+        nationalId,
+        occupation,
+        validProduct,
+        fullName,
+        scryptHash,
+        pgHash,
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: 0, name: fullName, role: 'public' },
+      'CLIENT_SELF_SIGNUP_SUBMITTED',
+      'account_applications',
+      appCode,
+      '',
+      { id: info.lastInsertRowid, product_type: validProduct, auth_provider: 'password' }
+    );
+
+    res.status(201).json({
+      success: true,
+      id: info.lastInsertRowid,
+      application_code: appCode,
+      status: 'PENDING_MANAGER',
+      message: 'Signup submitted successfully. Your details are now with SHIMOGY Admin for verification and approval.'
+    });
+  })
+);
+
+app.post(
+  '/api/member/google-signup',
+  signupLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const idToken = String(b.idToken || '').trim();
+    if (!idToken) {
+      res.status(400).json({ error: 'Google verification token is required.' });
+      return;
+    }
+    const gUser = await verifyFirebaseGoogleIdToken(idToken);
+    if (!gUser) {
+      res.status(401).json({ error: 'Unable to verify your Google account. Please try again.' });
+      return;
+    }
+
+    const existingMember = await db.get<Record<string, any>>(
+      'SELECT * FROM members WHERE lower(trim(email)) = lower(?) LIMIT 1',
+      [gUser.email]
+    );
+    if (existingMember) {
+      const token = await createSession('member', Number(existingMember.id), existingMember.phone);
+      setSessionCookie(req, res, token);
+      const profile = await getFullMemberProfile(Number(existingMember.id));
+      res.json({
+        alreadyActive: true,
+        token,
+        member: profile || sanitizeMember(existingMember),
+        message: 'Your Google account is already approved. Signed in to Client Portal.'
+      });
+      return;
+    }
+
+    const existingApp = await db.get<Record<string, any>>(
+      "SELECT * FROM account_applications WHERE lower(trim(email)) = lower(?) AND UPPER(status) <> 'ACTIVE' ORDER BY id DESC LIMIT 1",
+      [gUser.email]
+    );
+    if (existingApp) {
+      res.status(403).json({
+        pendingApproval: true,
+        application_code: existingApp.application_code,
+        status: existingApp.status,
+        feedback: existingApp.review_feedback || existingApp.review_reason || '',
+        error:
+          String(existingApp.status || '').toUpperCase() === 'REJECTED'
+            ? 'Your Google signup application was declined by Admin.'
+            : 'Your Google signup application is awaiting SHIMOGY Admin approval.'
+      });
+      return;
+    }
+
+    const fullName = String(b.full_name || gUser.name || 'SHIMOGY Client').trim().slice(0, 140);
+    const primaryPhone = normalizePhone(String(b.phone || ''));
+    const location = String(b.location || '').trim().slice(0, 180);
+    const productType = String(b.product_type || 'Secure Savings').trim().slice(0, 80);
+    const nationalId = String(b.national_id || '').trim().slice(0, 48);
+    const occupation = String(b.occupation || '').trim().slice(0, 80);
+
+    if (!primaryPhone || primaryPhone.replace(/\D/g, '').length < 9 || location.length < 2) {
+      res.status(400).json({
+        needsDetails: true,
+        email: gUser.email,
+        full_name: fullName,
+        error: 'Please fill in your Contact Phone Number and Location before continuing with Google Sign Up.'
+      });
+      return;
+    }
+    if (!b.age_confirmed) {
+      res.status(400).json({ error: 'Please confirm age 18+ or guardian consent before submitting.' });
+      return;
+    }
+
+    const phoneDup = await db.get<{ id: number }>('SELECT id FROM members WHERE phone = ? LIMIT 1', [primaryPhone]);
+    if (phoneDup) {
+      res.status(409).json({ error: 'An active client account already uses this phone number. Sign in with your phone number & password.' });
+      return;
+    }
+
+    const validProduct = ACCOUNT_PRODUCT_PREFIX[productType] ? productType : 'Secure Savings';
+    const appCode = `APP-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+    const randomPass = crypto.randomBytes(24).toString('hex');
+
+    const info = await db.run(
+      `INSERT INTO account_applications
+       (application_code, full_legal_name, primary_phone, email, address_location, national_id, occupation, product_type,
+        kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, sms_opt_in, preferred_channel,
+        status, created_by_id, created_by_name, password_hash, pg_pass_hash, auth_provider, signup_source, opening_balance, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 'SMS', 'PENDING_MANAGER', 0, ?, ?, ?, 'google', 'self_signup', 0, ?, ?)`,
+      [
+        appCode,
+        fullName,
+        primaryPhone,
+        gUser.email,
+        location,
+        nationalId,
+        occupation,
+        validProduct,
+        fullName,
+        hashPassword(randomPass),
+        hashPgPassword(randomPass),
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: 0, name: fullName, role: 'public' },
+      'CLIENT_GOOGLE_SIGNUP_SUBMITTED',
+      'account_applications',
+      appCode,
+      '',
+      { id: info.lastInsertRowid, email: gUser.email, product_type: validProduct }
+    );
+
+    res.status(201).json({
+      success: true,
+      id: info.lastInsertRowid,
+      application_code: appCode,
+      email: gUser.email,
+      status: 'PENDING_MANAGER',
+      message: `Google signup (${gUser.email}) submitted for Admin approval.`
+    });
+  })
+);
+
+app.get(
+  '/api/public/signup-status',
+  loginLimiter,
+  asyncHandler(async (req, res) => {
+    const rawId = String(req.query.identifier || '').trim();
+    if (!rawId) {
+      res.status(400).json({ error: 'Enter your Application Code, Phone Number, or Email.' });
+      return;
+    }
+    const normPhone = normalizePhone(rawId);
+    const appRow = await db.get<Record<string, any>>(
+      `SELECT application_code, full_legal_name, product_type, status, review_feedback, review_reason, generated_account_number, created_at, updated_at
+       FROM account_applications
+       WHERE upper(application_code) = upper(?)
+          OR lower(trim(email)) = lower(?)
+          OR (? <> '' AND (primary_phone = ? OR primary_phone = ?))
+       ORDER BY id DESC LIMIT 1`,
+      [rawId, rawId, normPhone, normPhone, rawId]
+    );
+    if (!appRow) {
+      res.status(404).json({ found: false, error: 'No signup application found matching that reference.' });
+      return;
+    }
+    const feedbackText = appRow.review_feedback || appRow.review_reason || '';
+    const appPayload = {
+      application_code: appRow.application_code,
+      full_legal_name: appRow.full_legal_name,
+      product_type: appRow.product_type,
+      status: appRow.status,
+      feedback: feedbackText,
+      generated_account_number: appRow.generated_account_number || '',
+      created_at: appRow.created_at,
+      updated_at: appRow.updated_at
+    };
+    const statusUpper = String(appRow.status || 'PENDING_MANAGER').toUpperCase();
+    const statusMsg =
+      statusUpper === 'ACTIVE'
+        ? 'Your client account is active! Sign in using your registered phone/email and password.'
+        : statusUpper === 'REJECTED'
+          ? 'This signup application was declined. Review the Admin feedback below.'
+          : statusUpper === 'RETURNED_FOR_CORRECTION'
+            ? 'Please review the Admin feedback below before resubmitting.'
+            : 'Application is awaiting SHIMOGY Admin verification & activation.';
+    res.json({
+      found: true,
+      ...appPayload,
+      message: statusMsg,
+      application: appPayload
+    });
+  })
+);
+
 app.post(
   '/api/member/login',
   loginLimiter,
@@ -1433,11 +1920,19 @@ app.post(
       return;
     }
 
+    const lockKey = `member:${rawId.toLowerCase()}`;
+    const lockSec = checkLoginLockout(lockKey);
+    if (lockSec > 0) {
+      res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${lockSec} seconds.` });
+      return;
+    }
+
     const isEmailInput = rawId.includes('@');
+    const normPhone = normalizePhone(rawId);
     const candidates = isEmailInput
       ? await db.all<Record<string, any>>('SELECT * FROM members WHERE lower(trim(email)) = lower(?) ORDER BY id ASC', [rawId])
       : await db.all<Record<string, any>>('SELECT * FROM members WHERE phone = ? OR phone = ? ORDER BY id ASC', [
-          normalizePhone(rawId),
+          normPhone,
           rawId
         ]);
 
@@ -1450,12 +1945,45 @@ app.post(
     }
 
     if (matchedMember) {
+      clearFailedLogin(lockKey);
       if (!matchedMember.pg_pass_hash) {
         const pgHash = hashPgPassword(rawPass);
         await db.run('UPDATE members SET pg_pass_hash = ? WHERE id = ?', [pgHash, matchedMember.id]);
       }
       const token = await createSession('member', Number(matchedMember.id), matchedMember.phone);
+      setSessionCookie(req, res, token);
       res.json({ token, member: sanitizeMember(matchedMember) });
+      return;
+    }
+
+    // Check if client has a pending / returned / rejected self-signup application
+    const pendingApp = isEmailInput
+      ? await db.get<Record<string, any>>(
+          "SELECT * FROM account_applications WHERE lower(trim(email)) = lower(?) AND UPPER(status) <> 'ACTIVE' ORDER BY id DESC LIMIT 1",
+          [rawId]
+        )
+      : await db.get<Record<string, any>>(
+          "SELECT * FROM account_applications WHERE (primary_phone = ? OR primary_phone = ?) AND UPPER(status) <> 'ACTIVE' ORDER BY id DESC LIMIT 1",
+          [normPhone, rawId]
+        );
+    if (pendingApp && (await verifyMemberPassword(rawPass, pendingApp))) {
+      clearFailedLogin(lockKey);
+      const stUpper = String(pendingApp.status || '').toUpperCase();
+      const fbMsg = String(pendingApp.review_feedback || pendingApp.review_reason || '').trim();
+      res.status(403).json({
+        pendingApproval: true,
+        status: pendingApp.status,
+        application_code: pendingApp.application_code,
+        feedback: fbMsg,
+        error:
+          stUpper === 'REJECTED'
+            ? 'Your account application was declined by Admin.'
+            : stUpper === 'RETURNED_FOR_CORRECTION'
+            ? 'Admin requested corrections on your signup application.'
+            : stUpper === 'APPROVED_PENDING_SETUP'
+            ? 'Your signup is approved and awaiting final account activation by Operations.'
+            : 'Your signup application is awaiting SHIMOGY Admin approval.'
+      });
       return;
     }
 
@@ -1471,15 +1999,18 @@ app.post(
           ]));
         if (!linkedMember) {
           res.status(404).json({
-            error: `Signed into Supabase Auth (${sbAuth.user.email}), but no client ledger profile is linked to this email yet. Ask Operations to add ${sbAuth.user.email} to your profile in Clients Directory.`
+            error: `Signed into auth (${sbAuth.user.email}), but no client ledger profile is linked to this email yet.`
           });
           return;
         }
+        clearFailedLogin(lockKey);
         if (!linkedMember.pg_pass_hash) {
           await db.run('UPDATE members SET pg_pass_hash = ? WHERE id = ?', [hashPgPassword(rawPass), linkedMember.id]);
         }
+        const token = `sb_mem_${sbAuth.access_token}`;
+        setSessionCookie(req, res, token);
         res.json({
-          token: `sb_mem_${sbAuth.access_token}`,
+          token,
           refresh_token: sbAuth.refresh_token,
           supabaseAuth: true,
           member: sanitizeMember(linkedMember)
@@ -1488,6 +2019,7 @@ app.post(
       }
     }
 
+    recordFailedLogin(lockKey);
     res.status(401).json({ error: 'Invalid phone/email or password.' });
   })
 );
@@ -1511,12 +2043,33 @@ app.post(
       [gUser.email]
     );
     if (!member) {
+      const pendingApp = await db.get<Record<string, any>>(
+        "SELECT * FROM account_applications WHERE lower(trim(email)) = lower(?) AND UPPER(status) <> 'ACTIVE' ORDER BY id DESC LIMIT 1",
+        [gUser.email]
+      );
+      if (pendingApp) {
+        res.status(403).json({
+          pendingApproval: true,
+          status: pendingApp.status,
+          application_code: pendingApp.application_code,
+          feedback: String(pendingApp.review_feedback || pendingApp.review_reason || ''),
+          error:
+            String(pendingApp.status || '').toUpperCase() === 'REJECTED'
+              ? 'Your Google signup application was declined by Admin.'
+              : 'Your Google signup application is awaiting SHIMOGY Admin approval.'
+        });
+        return;
+      }
       res.status(404).json({
-        error: `No SHIMOGY client account is linked to ${gUser.email}. Please sign in with your registered Phone Number & Password or ask Operations to add your Gmail to your profile.`
+        needsSignup: true,
+        email: gUser.email,
+        full_name: gUser.name,
+        error: `No SHIMOGY client account is linked to ${gUser.email}. Use "Sign Up" above to submit an account opening request with this Google email.`
       });
       return;
     }
     const token = await createSession('member', Number(member.id), member.phone);
+    setSessionCookie(req, res, token);
     const profile = await getFullMemberProfile(Number(member.id));
     res.json({ token, member: profile || sanitizeMember(member) });
   })
@@ -2007,6 +2560,114 @@ app.post(
   })
 );
 
+// Client Portal Deposit Request (Zero balance/ledger change until Manager Approval + Finance Execution)
+app.post(
+  '/api/member/deposit',
+  submitLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const amountNum = toNonNegativeNumber(b.amount);
+    if (!amountNum || amountNum < 1000) {
+      res.status(400).json({ error: 'Deposit amount must be at least UGX 1,000.' });
+      return;
+    }
+
+    let chosenAccountId = parsePositiveId(b.account_id);
+    let chosenAccountNum = String(b.account_number || '').trim();
+    if (chosenAccountId) {
+      const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE id = ? AND member_id = ?', [
+        chosenAccountId,
+        member.id
+      ]);
+      if (acc) chosenAccountNum = acc.account_number;
+      else chosenAccountId = null;
+    } else if (chosenAccountNum) {
+      const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE account_number = ? AND member_id = ?', [
+        chosenAccountNum,
+        member.id
+      ]);
+      if (acc) chosenAccountId = Number(acc.id);
+    }
+    if (!chosenAccountId) {
+      const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
+        member.id
+      ]);
+      if (acc) {
+        chosenAccountId = Number(acc.id);
+        chosenAccountNum = acc.account_number;
+      }
+    }
+
+    const rawChan = String(b.channel || 'MOMO').trim().toUpperCase();
+    const proposedChannel = rawChan === 'CASH' ? 'CASH' : rawChan === 'BANK' ? 'BANK' : 'MOMO';
+    const intakeRef = String(b.reference || b.intake_reference || '').trim().slice(0, 120);
+    const notes = String(b.notes || b.purpose || 'Client Portal deposit request').trim().slice(0, 400);
+    const reqCode = `SG-DEP-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+
+    const info = await db.run(
+      `INSERT INTO transaction_requests
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'secure_savings', 'deposit', ?, ?, ?, ?, ?, '[]', 'PENDING', 0, ?, 'client', ?, ?)`,
+      [
+        reqCode,
+        member.id,
+        String(member.name || 'Client'),
+        String(member.phone || ''),
+        chosenAccountId || null,
+        chosenAccountNum,
+        amountNum,
+        notes,
+        String(member.name || 'Client'),
+        proposedChannel,
+        intakeRef,
+        `${member.name || 'Client'} (Portal)`,
+        now,
+        now
+      ]
+    );
+
+    await db.run(
+      `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+       VALUES (?, ?, 'deposit_request', ?, ?, ?, 0)`,
+      [
+        member.id,
+        member.phone,
+        reqCode,
+        'Deposit Request Submitted',
+        `Your deposit notification (${reqCode}) for UGX ${amountNum.toLocaleString('en-US')} via ${proposedChannel} is awaiting Manager verification & Finance posting.`
+      ]
+    );
+
+    await logAuditEvent(
+      { id: Number(member.id), name: String(member.name), role: 'member' },
+      'CLIENT_DEPOSIT_REQUESTED',
+      'transaction_requests',
+      reqCode,
+      '',
+      { amount: amountNum, channel: proposedChannel, reference: intakeRef, ledger_impact: 'NONE' }
+    );
+
+    const created = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({
+      request: created,
+      ledger_impact: 'NONE',
+      message: 'Deposit request recorded. Your balance will update as soon as Finance verifies and posts the payment.'
+    });
+  })
+);
+
 // Client Portal In-App Service Request (Zero WhatsApp requirement)
 app.post(
   '/api/member/service-requests',
@@ -2072,6 +2733,7 @@ app.post(
         await db.run('DELETE FROM auth_sessions WHERE token = ?', [session.token]);
       }
     }
+    clearSessionCookie(req, res);
     res.json({ success: true });
   })
 );
@@ -2123,7 +2785,9 @@ app.post(
     const nowIso = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const resetCode = String(crypto.randomInt(100000, 999999));
+    const resetLinkToken = crypto.randomBytes(24).toString('hex');
     const codeHash = hashResetCode(resetCode);
+    const linkTokenHash = hashResetCode(resetLinkToken);
     let recoveryEmailSent = false;
 
     if (accountType === 'admin') {
@@ -2138,9 +2802,9 @@ app.post(
           [nowIso, Number(admin.id)]
         );
         await db.run(
-          `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
-           VALUES ('admin', ?, ?, ?, 'email_and_code', 'self', 0, ?, '')`,
-          [Number(admin.id), cleanEmail, codeHash, expiresAt]
+          `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, reset_token_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+           VALUES ('admin', ?, ?, ?, ?, 'email_and_code', 'self', 0, ?, '')`,
+          [Number(admin.id), cleanEmail, codeHash, linkTokenHash, expiresAt]
         );
         recoveryEmailSent = await triggerSupabaseRecoveryEmail(cleanEmail);
         await logAuditEvent(
@@ -2153,7 +2817,8 @@ app.post(
       res.json({
         success: true,
         emailDispatched: recoveryEmailSent,
-        message: 'If that administrator email is active, a 6-digit recovery code and email reset notice have been issued (valid for 15 minutes). Contact your Managing Director if you need direct desk assistance.'
+        expiresInMinutes: 15,
+        message: 'If that staff/administrator email is active, an expiring 6-digit recovery code and email reset notice have been issued (valid for 15 minutes). Contact your Managing Director if you need direct desk assistance.'
       });
       return;
     }
@@ -2172,9 +2837,9 @@ app.post(
         [nowIso, Number(member.id)]
       );
       await db.run(
-        `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
-         VALUES ('member', ?, ?, ?, 'sms_or_desk', 'self', 0, ?, '')`,
-        [Number(member.id), String(member.phone || cleanEmail), codeHash, expiresAt]
+        `INSERT INTO password_reset_tokens (account_type, user_id, identifier, code_hash, reset_token_hash, delivery_channel, issued_by, attempts, expires_at, used_at)
+         VALUES ('member', ?, ?, ?, ?, 'sms_or_desk', 'self', 0, ?, '')`,
+        [Number(member.id), String(member.phone || cleanEmail), codeHash, linkTokenHash, expiresAt]
       );
       if (member.email) {
         recoveryEmailSent = await triggerSupabaseRecoveryEmail(String(member.email));
@@ -2203,7 +2868,8 @@ app.post(
     res.json({
       success: true,
       emailDispatched: recoveryEmailSent,
-      message: 'If a client account matches that phone number or email, a 6-digit password reset code has been dispatched (valid for 15 minutes). If you do not receive an SMS/email, ask SHIMOGY Admin (+256 752 259 416) to issue your one-time recovery code.'
+      expiresInMinutes: 15,
+      message: 'If a client account matches that phone number or email, an expiring 6-digit password reset code has been dispatched (valid for 15 minutes). If you do not receive an SMS/email, ask SHIMOGY Admin (+256 752 259 416) to issue your one-time recovery code.'
     });
   })
 );
@@ -2216,10 +2882,11 @@ app.post(
     const accountType = String(b.accountType || b.account_type || 'member').trim().toLowerCase() === 'admin' ? 'admin' : 'member';
     const rawIdentifier = String(b.identifier || '').trim();
     const resetCode = String(b.resetCode || b.code || '').trim();
+    const resetToken = String(b.resetToken || b.token || '').trim();
     const newPassword = String(b.newPassword || b.new_password || b.password || '');
 
-    if (!rawIdentifier || !/^\d{6}$/.test(resetCode)) {
-      res.status(400).json({ error: 'Enter your registered identifier and the 6-digit recovery code.' });
+    if (!rawIdentifier || (!/^\d{6}$/.test(resetCode) && resetToken.length < 32)) {
+      res.status(400).json({ error: 'Enter your registered identifier and a valid 6-digit recovery code or reset link token.' });
       return;
     }
 
@@ -2246,12 +2913,14 @@ app.post(
         [Number(admin.id), nowIso]
       );
       if (!tokenRow || Number(tokenRow.attempts || 0) >= 5) {
-        res.status(400).json({ error: 'Recovery code expired or locked. Request a new recovery code.' });
+        res.status(400).json({ error: 'Recovery code/link expired or locked. Request a new recovery code.' });
         return;
       }
-      if (!verifyResetCode(resetCode, String(tokenRow.code_hash || ''))) {
+      const codeMatches = /^\d{6}$/.test(resetCode) && verifyResetCode(resetCode, String(tokenRow.code_hash || ''));
+      const linkMatches = resetToken.length >= 32 && verifyResetCode(resetToken, String(tokenRow.reset_token_hash || ''));
+      if (!codeMatches && !linkMatches) {
         await db.run('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [tokenRow.id]);
-        res.status(400).json({ error: 'Incorrect 6-digit recovery code.' });
+        res.status(400).json({ error: 'Incorrect recovery code or expired reset link.' });
         return;
       }
       await db.transaction(async (tx) => {
@@ -2286,12 +2955,14 @@ app.post(
       [Number(member.id), nowIso]
     );
     if (!tokenRow || Number(tokenRow.attempts || 0) >= 5) {
-      res.status(400).json({ error: 'Recovery code expired or locked. Request a new code or contact SHIMOGY Admin.' });
+      res.status(400).json({ error: 'Recovery code/link expired or locked. Request a new code or contact SHIMOGY Admin.' });
       return;
     }
-    if (!verifyResetCode(resetCode, String(tokenRow.code_hash || ''))) {
+    const codeMatches = /^\d{6}$/.test(resetCode) && verifyResetCode(resetCode, String(tokenRow.code_hash || ''));
+    const linkMatches = resetToken.length >= 32 && verifyResetCode(resetToken, String(tokenRow.reset_token_hash || ''));
+    if (!codeMatches && !linkMatches) {
       await db.run('UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = ?', [tokenRow.id]);
-      res.status(400).json({ error: 'Incorrect 6-digit recovery code.' });
+      res.status(400).json({ error: 'Incorrect recovery code or expired reset link.' });
       return;
     }
     const changedAt = nowTimestampISO();
@@ -2304,7 +2975,7 @@ app.post(
       await tx.run("DELETE FROM auth_sessions WHERE role = 'member' AND user_id = ?", [member.id]);
       await tx.run(
         `INSERT INTO client_password_changes (member_id, member_name, member_phone, member_email, changed_by, change_source, change_note, changed_at)
-         VALUES (?, ?, ?, ?, 'Client', 'self_reset_code', 'Client reset password using verified 6-digit recovery code.', ?)`,
+         VALUES (?, ?, ?, ?, 'Client', 'self_reset_code', 'Client reset password using verified expiring recovery credential.', ?)`,
         [member.id, member.name, member.phone, member.email || '', changedAt]
       );
     });
@@ -2353,6 +3024,7 @@ app.post(
     }
     await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPass), admin.id]);
     const token = await createSession('admin', Number(admin.id), admin.email);
+    setSessionCookie(req, res, token);
     res.json({ success: true, token, admin: { id: admin.id, email: admin.email, name: admin.name } });
   })
 );
@@ -2361,18 +3033,21 @@ app.post(
   '/api/admin/login',
   loginLimiter,
   asyncHandler(async (req, res) => {
-    const { email, password, department, selected_department } = req.body || {};
+    const { email, password } = req.body || {};
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
     const cleanEmail = String(email).trim().toLowerCase();
     const rawPass = String(password);
-    const requestedDept = String(selected_department || department || '').trim().toLowerCase();
-    if (!requestedDept || requestedDept === 'all' || !STAFF_ROLES.has(requestedDept)) {
-      res.status(400).json({ error: 'Please select your specific Staff Department before signing in.' });
+
+    const lockKey = `staff:${cleanEmail}`;
+    const lockSec = checkLoginLockout(lockKey);
+    if (lockSec > 0) {
+      res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${lockSec} seconds.` });
       return;
     }
+
     const admin = await db.get<Record<string, any>>(
       'SELECT * FROM admin_users WHERE lower(email) = lower(?)',
       [cleanEmail]
@@ -2389,16 +3064,12 @@ app.post(
     }
 
     if (admin && (verifyPassword(rawPass, admin.password_hash) || envOverrideMatch)) {
+      clearFailedLogin(lockKey);
       const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
         ? String(admin.role || 'admin').toLowerCase()
         : 'admin';
-      if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
-        res.status(403).json({
-          error: `Access denied: Your staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
-        });
-        return;
-      }
       const token = await createSession(staffRole, Number(admin.id), admin.email);
+      setSessionCookie(req, res, token);
       await logAuditEvent(
         { id: Number(admin.id), name: String(admin.name), role: staffRole },
         'STAFF_LOGIN',
@@ -2421,7 +3092,7 @@ app.post(
       return;
     }
 
-    // Fallback / Primary verification against Supabase Auth Users
+    // Fallback verification against Supabase Auth Users
     const sbAuth = await verifySupabaseAuthPassword(cleanEmail, String(password));
     if (sbAuth) {
       const authorizedAdmin = await ensureAdminRowForEmail(
@@ -2431,19 +3102,16 @@ app.post(
       );
       if (!authorizedAdmin || Number(authorizedAdmin.is_active ?? 1) === 0) {
         res.status(403).json({
-          error: `This Supabase Auth account (${sbAuth.user.email}) is not authorized or is inactive.`
+          error: `This account (${sbAuth.user.email}) is not authorized or is inactive.`
         });
         return;
       }
+      clearFailedLogin(lockKey);
       const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
         ? String(authorizedAdmin.role || 'admin').toLowerCase()
         : 'admin';
-      if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
-        res.status(403).json({
-          error: `Access denied: Your staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
-        });
-        return;
-      }
+      const token = `sb_adm_${sbAuth.access_token}`;
+      setSessionCookie(req, res, token);
       await logAuditEvent(
         { id: Number(authorizedAdmin.id), name: String(authorizedAdmin.name), role: staffRole },
         'STAFF_LOGIN_SUPABASE',
@@ -2451,7 +3119,7 @@ app.post(
         authorizedAdmin.id
       );
       res.json({
-        token: `sb_adm_${sbAuth.access_token}`,
+        token,
         refresh_token: sbAuth.refresh_token,
         supabaseAuth: true,
         admin: {
@@ -2466,6 +3134,7 @@ app.post(
       return;
     }
 
+    recordFailedLogin(lockKey);
     res.status(401).json({ error: 'Invalid staff email or password.' });
   })
 );
@@ -2474,14 +3143,9 @@ app.post(
   '/api/admin/google-login',
   loginLimiter,
   asyncHandler(async (req, res) => {
-    const { idToken, department, selected_department } = req.body || {};
+    const { idToken } = req.body || {};
     if (!idToken) {
       res.status(400).json({ error: 'Google verification token is required.' });
-      return;
-    }
-    const requestedDept = String(selected_department || department || '').trim().toLowerCase();
-    if (!requestedDept || requestedDept === 'all' || !STAFF_ROLES.has(requestedDept)) {
-      res.status(400).json({ error: 'Please select your specific Staff Department before signing in with Google.' });
       return;
     }
     const gUser = await verifyFirebaseGoogleIdToken(String(idToken));
@@ -2518,13 +3182,8 @@ app.post(
     const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
       ? String(admin.role || 'admin').toLowerCase()
       : 'admin';
-    if (normalizeDepartmentKey(requestedDept) !== normalizeDepartmentKey(staffRole)) {
-      res.status(403).json({
-        error: `Access denied: Your Google staff account belongs strictly to ${normalizeDepartmentKey(staffRole).toUpperCase()}.`
-      });
-      return;
-    }
     const token = await createSession(staffRole, Number(admin.id), admin.email);
+    setSessionCookie(req, res, token);
     res.json({
       token,
       admin: {
@@ -3117,8 +3776,8 @@ app.post(
       .replace(/[^a-zA-Z0-9._-]/g, '_')
       .slice(0, 60);
     const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-    if (buf.length > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Uploaded image exceeds the 5MB maximum size limit.' });
+    if (buf.length > 3 * 1024 * 1024) {
+      res.status(400).json({ error: 'Uploaded image exceeds the 3MB maximum size limit.' });
       return;
     }
     if (!hasValidImageMagicBytes(buf, mimeType)) {
@@ -4843,6 +5502,8 @@ app.post(
 
 const ACCOUNT_PRODUCT_PREFIX: Record<string, string> = {
   'Secure Savings': 'SAV',
+  'Current Account': 'SAV',
+  'Fixed Deposit': 'SAV',
   Savings: 'SAV',
   'Smart Loans': 'LON',
   Loans: 'LON',
@@ -5987,13 +6648,14 @@ app.post(
 
     await db.run(
       `UPDATE account_applications
-       SET status = ?, reviewed_by_id = ?, reviewed_by_name = ?, review_reason = ?, generated_account_number = ?, updated_at = ?
+       SET status = ?, reviewed_by_id = ?, reviewed_by_name = ?, review_reason = ?, review_feedback = ?, generated_account_number = ?, updated_at = ?
        WHERE id = ?`,
       [
         nextStatus,
         Number(session.user_id),
         String(session.staff_name || session.identifier),
         reason || overrideReason || 'Approved by Manager',
+        String(b.review_feedback || reason || overrideReason || '').trim().slice(0, 500),
         generatedAccNo,
         now,
         id
@@ -6031,11 +6693,13 @@ app.post(
       res.status(409).json({ error: 'Application must be Manager-approved (APPROVED_PENDING_SETUP) before activation.' });
       return;
     }
+    const isSelfSignup = String(appRow.signup_source || '') === 'self_signup';
     if (
-      !appRow.kyc_id_captured ||
-      !appRow.kyc_details_checked ||
-      !appRow.terms_accepted ||
-      !appRow.comm_pref_recorded ||
+      (!isSelfSignup &&
+        (!appRow.kyc_id_captured ||
+          !appRow.kyc_details_checked ||
+          !appRow.terms_accepted ||
+          !appRow.comm_pref_recorded)) ||
       !appRow.generated_account_number
     ) {
       res.status(400).json({ error: 'Setup checks incomplete: KYC, consent, and generated account number are required.' });
@@ -6048,21 +6712,29 @@ app.post(
 
     await db.transaction(async (tx) => {
       if (!memberId) {
-        const existingMember = await tx.get<{ id: number }>('SELECT id FROM members WHERE phone = ?', [
-          appRow.primary_phone
-        ]);
+        const existingMember = await tx.get<Record<string, any>>(
+          "SELECT * FROM members WHERE phone = ? OR (? <> '' AND lower(trim(email)) = lower(?)) LIMIT 1",
+          [appRow.primary_phone, String(appRow.email || ''), String(appRow.email || '')]
+        );
         if (existingMember) {
           memberId = Number(existingMember.id);
+          if (!existingMember.email && appRow.email) {
+            await tx.run('UPDATE members SET email = ? WHERE id = ?', [String(appRow.email).toLowerCase(), memberId]);
+          }
         } else {
           const tempPass = crypto.randomBytes(24).toString('hex');
+          const chosenScrypt = String(appRow.password_hash || '') || hashPassword(tempPass);
+          const chosenPg = String(appRow.pg_pass_hash || '') || hashPgPassword(tempPass);
           const mInfo = await tx.run(
-            `INSERT INTO members (name, phone, email, national_id, password_hash, status, joined_date, notes)
-             VALUES (?, ?, '', ?, ?, 'active', ?, ?)`,
+            `INSERT INTO members (name, phone, email, national_id, password_hash, pg_pass_hash, status, joined_date, notes)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
             [
               appRow.full_legal_name,
               appRow.primary_phone,
+              String(appRow.email || '').trim().toLowerCase(),
               appRow.national_id || '',
-              hashPassword(tempPass),
+              chosenScrypt,
+              chosenPg,
               todayISO(),
               `Onboarded via ${appRow.application_code} (Address: ${appRow.address_location || 'Kampala'})`
             ]
@@ -6734,21 +7406,42 @@ app.post(
         await tx.run('UPDATE accounts SET balance = ? WHERE id = ?', [balAfter, accountRow.id]);
       }
 
-      // Sync legacy product tables so existing Client Portal / Overview stays accurate
+      // Sync legacy product & member balance tables so Client Portal / Overview stays accurate
       if (bucket === 'savings') {
-        await tx.run(
-          `INSERT INTO savings (member_id, member_phone, member_name, account_type, balance, open_date, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [
-            reqRow.member_id,
-            reqRow.member_phone,
-            String(reqRow.member_name || 'Member'),
-            accountRow ? String(accountRow.product_type || 'Secure Savings') : 'Mandatory Saving',
-            direction === 'CREDIT' ? actualAmount : 0,
-            todayISO(),
-            'Available'
-          ]
-        );
+        const memRow = await tx.get<{ balance: number }>('SELECT balance FROM members WHERE id = ?', [reqRow.member_id]);
+        if (memRow) {
+          const curMemBal = Math.round(Number(memRow.balance || 0));
+          const nextMemBal = direction === 'CREDIT' ? curMemBal + actualAmount : Math.max(0, curMemBal - actualAmount);
+          await tx.run('UPDATE members SET balance = ? WHERE id = ?', [nextMemBal, reqRow.member_id]);
+        }
+        if (direction === 'CREDIT') {
+          await tx.run(
+            `INSERT INTO savings (member_id, member_phone, member_name, account_type, balance, open_date, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              reqRow.member_id,
+              reqRow.member_phone,
+              String(reqRow.member_name || 'Member'),
+              accountRow ? String(accountRow.product_type || 'Secure Savings') : 'Mandatory Saving',
+              actualAmount,
+              todayISO(),
+              'Available'
+            ]
+          );
+        } else {
+          let remDebit = actualAmount;
+          const availRows = await tx.all<{ id: number; balance: number }>(
+            "SELECT id, balance FROM savings WHERE member_id = ? AND LOWER(COALESCE(status, 'available')) = 'available' AND balance > 0 ORDER BY id ASC",
+            [reqRow.member_id]
+          );
+          for (const sr of availRows) {
+            if (remDebit <= 0) break;
+            const srBal = Math.round(Number(sr.balance || 0));
+            const deduct = Math.min(srBal, remDebit);
+            await tx.run('UPDATE savings SET balance = ? WHERE id = ?', [srBal - deduct, sr.id]);
+            remDebit -= deduct;
+          }
+        }
       } else if (bucket === 'loans' && String(reqRow.transaction_type).includes('disbursement')) {
         await tx.run(
           `INSERT INTO loans (member_id, member_phone, member_name, amount, purpose, duration, interest_rate, status, request_date, return_date)
@@ -6887,7 +7580,7 @@ app.post(
 // 7. Receipts & Admin Controlled Reversals
 app.get(
   '/api/staff/receipts/:receiptNumber',
-  requireStaffRole(),
+  requireStaffRole('operations', 'manager', 'finance', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const rNo = String(req.params.receiptNumber || '').trim();
     const receipt = await db.get('SELECT * FROM receipts WHERE receipt_number = ?', [rNo]);
@@ -8405,6 +9098,25 @@ async function startServer() {
     }
     app.use(express.static(publicDir, staticOpts));
   }
+
+  // Production-safe JSON/HTTP error handler (never leaks stack traces or SQL internals)
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    if (err?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON request payload.' });
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request payload exceeds the maximum allowed size.' });
+      return;
+    }
+    console.error('Unhandled request error:', err?.message || err);
+    if (req.path.startsWith('/api/')) {
+      res.status(500).json({ error: 'Unable to process request right now. Please try again.' });
+      return;
+    }
+    res.status(500).type('text/plain').send('Server error.');
+  });
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });

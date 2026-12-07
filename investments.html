@@ -509,18 +509,9 @@
               fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Could not submit request.') + '</div>';
               return;
             }
-            var waText =
-              'Hello SHIMOGY Operations Team, I would like to request an investment slot (Ref #' + res.data.id + ').\n' +
-              'Name: ' + name + '\n' +
-              'Phone: ' + phone + '\n' +
-              'Plan: ' + planName + '\n' +
-              'Amount: ' + site.formatUGX(planPrice) +
-              (guardian ? '\nParent/Guardian: ' + guardian : '');
-            var waUrl = site.triggerWhatsApp(whatsappNum, waText);
             fb.innerHTML =
               '<div class="alert-box alert-success">' +
-                'Request #' + site.escapeHtml(res.data.id) + ' recorded. Our Operations Team will follow up with you via WhatsApp and phone.' +
-                '<div style="margin-top:10px;"><a class="btn btn-whatsapp btn-sm" href="' + site.escapeHtml(waUrl) + '" target="_blank" rel="noopener noreferrer">Continue on WhatsApp</a></div>' +
+                'Investment slot request <strong>#' + site.escapeHtml(res.data.id) + '</strong> has been directed straight to the SHIMOGY Admin Dashboard for Operations Desk review and approval.' +
               '</div>';
             document.getElementById('investRequestForm').reset();
           })

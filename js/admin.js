@@ -229,6 +229,13 @@
     fileEl.addEventListener('change', function () {
       var file = fileEl.files && fileEl.files[0];
       if (!file) return;
+      if (file.size > 3 * 1024 * 1024) {
+        var previewErrEl = previewImgId ? document.getElementById(previewImgId) : null;
+        if (previewErrEl) setPreviewCaption(previewErrEl, 'File too large: Maximum upload size is 3 MB per image.', 'error');
+        showToast('File rejected: Maximum upload size is 3 MB per image.', true);
+        fileEl.value = '';
+        return;
+      }
       var previewEl = previewImgId ? document.getElementById(previewImgId) : null;
       if (previewEl) setPreviewCaption(previewEl, 'Uploading image to database...', '');
       var reader = new FileReader();
@@ -1842,22 +1849,14 @@
   document.getElementById('adminLoginForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var email = document.getElementById('adminEmailInput').value.trim();
-    var deptEl = document.getElementById('adminDeptSelect');
-    var selectedDept = deptEl ? deptEl.value : '';
     var password = document.getElementById('adminPasswordInput').value;
     var fb = document.getElementById('adminLoginFeedback');
     fb.innerHTML = '';
 
-    if (!selectedDept || selectedDept === 'all') {
-      fb.innerHTML = '<div class="alert-box alert-error">Please select your assigned Staff Department Workspace before signing in.</div>';
-      if (deptEl) deptEl.focus();
-      return;
-    }
-
     site.apiFetch('/api/admin/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email, password: password, selected_department: selectedDept })
+      body: JSON.stringify({ email: email, password: password })
     })
       .then(function (r) {
         return r.text().then(function (txt) {
@@ -1874,7 +1873,10 @@
         setToken(res.data.token);
         var setupBox = document.getElementById('adminFirstRunSetupBox');
         if (setupBox) setupBox.style.display = 'none';
-        loadOverview(true);
+        var detDept = (res.data && res.data.admin && formatDeptLabel(res.data.admin.role)) || '';
+        loadOverview(true).then(function () {
+          if (detDept) showToast('Signed in · Department automatically detected: ' + detDept, false);
+        });
       })
       .catch(function (err) {
         fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error. Please try again.') + '</div>';
@@ -2054,12 +2056,10 @@
 
   function exchangeAdminGoogleToken(idToken, fallbackCloudToken) {
     if (window.location.protocol !== 'file:' && idToken) {
-      var deptEl = document.getElementById('adminDeptSelect');
-      var selectedDept = (deptEl && deptEl.value) || (state.staffUser && normalizeRole(state.staffUser.role)) || '';
       return site.apiFetch('/api/admin/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: idToken, selected_department: selectedDept })
+        body: JSON.stringify({ idToken: idToken })
       })
         .then(function (r) {
           return r.text().then(function (txt) {
@@ -2078,14 +2078,6 @@
   function handleGoogleAdminSignIn() {
     var fb = document.getElementById('adminLoginFeedback');
     if (fb) fb.innerHTML = '';
-    var loginVisible = document.getElementById('adminLoginView') && document.getElementById('adminLoginView').style.display !== 'none';
-    var deptEl = document.getElementById('adminDeptSelect');
-    var selectedDept = deptEl ? deptEl.value : '';
-    if (loginVisible && (!selectedDept || selectedDept === 'all')) {
-      if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please select your assigned Staff Department Workspace before signing in with Google.</div>';
-      if (deptEl) deptEl.focus();
-      return;
-    }
     if (!window.ShimogyCloud || typeof window.ShimogyCloud.signInAdminWithGoogle !== 'function') {
       if (fb) fb.innerHTML = '<div class="alert-box alert-error">Google Cloud Sign-In is unavailable offline.</div>';
       else showToast('Google Cloud Sign-In is unavailable offline.', true);
@@ -2103,7 +2095,7 @@
           }
           syncCloudButtonVisibility();
           loadOverview(true);
-          showToast('Signed in with Google. All edits save live to the central database across all devices.', false);
+          showToast('Signed in with Google. Department detected from your staff profile.', false);
         });
       })
       .catch(function (err) {
@@ -3233,23 +3225,31 @@
       if ((a.status === 'DRAFT' || a.status === 'RETURNED_FOR_CORRECTION') && (role === 'operations' || isMdAdmin(role))) {
         btns.push('<button type="button" class="btn btn-outline btn-sm oa-edit-btn" data-id="' + site.escapeHtml(a.id) + '">Edit</button>');
       }
-      if ((a.status === 'PENDING_MANAGER_APPROVAL' || a.status === 'PENDING_MANAGER') && (role === 'manager' || isMdAdmin(role))) {
+      var isPendingReview = (a.status === 'PENDING_MANAGER_APPROVAL' || a.status === 'PENDING_MANAGER') && (role === 'manager' || isMdAdmin(role));
+      if (isPendingReview) {
         btns.push('<button type="button" class="btn btn-accent btn-sm oa-review-btn" data-decision="approve" data-id="' + site.escapeHtml(a.id) + '">Approve</button>');
         btns.push('<button type="button" class="btn btn-outline btn-sm oa-review-btn" data-decision="return" data-id="' + site.escapeHtml(a.id) + '">Return</button>');
         btns.push('<button type="button" class="btn btn-danger btn-sm oa-review-btn" data-decision="reject" data-id="' + site.escapeHtml(a.id) + '">Reject</button>');
       }
       if (a.status === 'APPROVED_PENDING_SETUP' && (role === 'operations' || role === 'manager' || isMdAdmin(role))) {
-        btns.push('<button type="button" class="btn btn-primary btn-sm oa-activate-btn" data-id="' + site.escapeHtml(a.id) + '">Activate (UGX 0)</button>');
+        btns.push('<button type="button" class="btn btn-primary btn-sm oa-activate-btn" data-id="' + site.escapeHtml(a.id) + '">Activate Account</button>');
       }
+      var selfSignupTag = a.signup_source === 'self_signup'
+        ? '<div style="margin-top:4px;"><span class="role-tag status-info">Self-Signup' + (a.auth_provider === 'google' ? ' &middot; Google' : '') + '</span></div>'
+        : '';
+      var inlineFeedbackInput = isPendingReview
+        ? '<input type="text" class="oa-feedback-input" data-id="' + site.escapeHtml(a.id) + '" placeholder="Feedback / reason for client..." style="width:100%;min-width:150px;margin-bottom:6px;padding:6px 8px;font-size:0.78rem;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--surface-input);color:var(--text-main);" />'
+        : '';
+      var fbText = a.review_feedback || a.review_reason || a.rejection_reason || '';
       return (
         '<tr>' +
-          '<td class="font-mono-num"><strong>' + site.escapeHtml(a.application_code || ('APP-' + a.id)) + '</strong></td>' +
-          '<td>' + site.escapeHtml(a.full_legal_name) + '</td>' +
-          '<td>' + site.escapeHtml(a.primary_phone) + '<div style="font-size:0.78rem;color:var(--text-muted);">NIN: ' + site.escapeHtml(a.national_id || '--') + '</div></td>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(a.application_code || ('APP-' + a.id)) + '</strong>' + selfSignupTag + '</td>' +
+          '<td>' + site.escapeHtml(a.full_legal_name) + (a.address_location ? '<div style="font-size:0.76rem;color:var(--text-muted);">' + site.escapeHtml(a.address_location) + '</div>' : '') + '</td>' +
+          '<td>' + site.escapeHtml(a.primary_phone) + (a.email ? '<div style="font-size:0.76rem;color:var(--text-muted);">' + site.escapeHtml(a.email) + '</div>' : '') + '<div style="font-size:0.76rem;color:var(--text-muted);">NIN: ' + site.escapeHtml(a.national_id || '--') + '</div></td>' +
           '<td>' + site.escapeHtml(a.product_type) + '</td>' +
           '<td class="font-mono-num">' + site.escapeHtml(a.generated_account_number || '--') + '</td>' +
-          '<td>' + statusTagHtml(a.status) + (a.rejection_reason ? '<div style="font-size:0.76rem;color:var(--warning-text);margin-top:4px;">' + site.escapeHtml(a.rejection_reason) + '</div>' : '') + '</td>' +
-          '<td><div class="table-actions">' + (btns.join('') || '--') + '</div></td>' +
+          '<td>' + statusTagHtml(a.status) + (fbText ? '<div style="font-size:0.76rem;color:var(--text-muted);margin-top:4px;">' + site.escapeHtml(fbText) + '</div>' : '') + '</td>' +
+          '<td>' + inlineFeedbackInput + '<div class="table-actions">' + (btns.join('') || '--') + '</div></td>' +
         '</tr>'
       );
     }).join('') || '<tr><td colspan="7">No account applications recorded.</td></tr>';
@@ -3283,13 +3283,14 @@
       btn.addEventListener('click', function () {
         var appId = btn.getAttribute('data-id');
         var decision = btn.getAttribute('data-decision');
-        var reason = '';
-        if (decision === 'return' || decision === 'reject') {
-          reason = 'Reviewed in Operations Console (' + decision.toUpperCase() + ')';
+        var fbIn = tbody.querySelector('.oa-feedback-input[data-id="' + appId + '"]');
+        var noteText = fbIn ? fbIn.value.trim() : '';
+        if ((decision === 'return' || decision === 'reject') && noteText.length < 4) {
+          noteText = 'Returned/Rejected by Manager (' + decision.toUpperCase() + ') — please verify submitted details.';
         }
         apiFetch('/api/staff/account-applications/' + encodeURIComponent(appId) + '/review', {
           method: 'POST',
-          body: JSON.stringify({ decision: decision, reason: reason })
+          body: JSON.stringify({ decision: decision, reason: noteText, review_feedback: noteText })
         })
           .then(function (res) {
             var gen = res && res.application && res.application.generated_account_number;
@@ -4471,13 +4472,10 @@
         .catch(function (err) { showToast(err.message, true); });
     });
 
-    var dlExpBtn = document.getElementById('downloadReportExportBtn');
-    if (dlExpBtn) dlExpBtn.addEventListener('click', function () {
-      var type = document.getElementById('expTypeSelect').value;
-      var format = document.getElementById('expFormatSelect').value;
+    function triggerReportDownload(type, format, triggerBtn) {
       var token = getToken();
       if (!token) { showToast('Please sign in again to export reports.', true); return; }
-      dlExpBtn.disabled = true;
+      if (triggerBtn) triggerBtn.disabled = true;
       site.apiFetch('/api/staff/reports/export?type=' + encodeURIComponent(type) + '&format=' + encodeURIComponent(format), {
         headers: { Authorization: 'Bearer ' + token }
       })
@@ -4485,6 +4483,12 @@
           if (!r.ok) {
             return r.json().catch(function () { return {}; }).then(function (d) {
               throw new Error(d.error || 'Export denied (' + r.status + ').');
+            });
+          }
+          var ct = String((r.headers && r.headers.get && r.headers.get('content-type')) || '').toLowerCase();
+          if (format === 'csv' && ct.indexOf('application/json') !== -1) {
+            return r.json().then(function (d) {
+              return new Blob([String((d && d.csv) || '')], { type: 'text/csv;charset=utf-8' });
             });
           }
           return r.blob();
@@ -4501,7 +4505,22 @@
           showToast('Report ' + type + '.' + format + ' downloaded.', false);
         })
         .catch(function (err) { showToast(err.message, true); })
-        .finally(function () { dlExpBtn.disabled = false; });
+        .finally(function () { if (triggerBtn) triggerBtn.disabled = false; });
+    }
+
+    var dlExpBtn = document.getElementById('downloadReportExportBtn');
+    if (dlExpBtn) dlExpBtn.addEventListener('click', function () {
+      var type = document.getElementById('expTypeSelect').value;
+      var format = document.getElementById('expFormatSelect').value;
+      triggerReportDownload(type, format, dlExpBtn);
+    });
+    var dlAudCsvBtn = document.getElementById('downloadAuditCsvBtn');
+    if (dlAudCsvBtn) dlAudCsvBtn.addEventListener('click', function () {
+      triggerReportDownload('audit', 'csv', dlAudCsvBtn);
+    });
+    var dlAudJsonBtn = document.getElementById('downloadAuditJsonBtn');
+    if (dlAudJsonBtn) dlAudJsonBtn.addEventListener('click', function () {
+      triggerReportDownload('audit', 'json', dlAudJsonBtn);
     });
 
     var brForm = document.getElementById('boardRoomForm');
@@ -5402,6 +5421,11 @@
       imgInput.addEventListener('change', function () {
         var file = imgInput.files && imgInput.files[0];
         if (!file) return;
+        if (file.size > 3 * 1024 * 1024) {
+          showToast('Image too large: Maximum upload size is 3 MB per file.', true);
+          imgInput.value = '';
+          return;
+        }
         if (attachBadge) attachBadge.style.display = 'inline-flex';
         if (attachName) attachName.textContent = 'Uploading...';
         var reader = new FileReader();

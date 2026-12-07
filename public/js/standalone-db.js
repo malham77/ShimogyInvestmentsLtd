@@ -987,6 +987,88 @@
       });
     }
 
+    if (pathOnly === '/api/public/client-signup' && method === 'POST') {
+      var sgName = String(body.full_legal_name || body.name || '').trim().slice(0, 140);
+      var sgPhone = normalizePhone(body.primary_phone || body.phone || '');
+      var sgEmail = String(body.email || '').trim().toLowerCase().slice(0, 160);
+      var sgLoc = String(body.address_location || body.location || '').trim().slice(0, 180);
+      var sgPass = String(body.password || '');
+      var sgConf = String(body.confirm_password !== undefined ? body.confirm_password : (body.confirmPassword || sgPass));
+      var sgProv = String(body.auth_provider || 'password').toLowerCase() === 'google' ? 'google' : 'password';
+      if (sgName.length < 2 || !sgPhone || !sgLoc || !sgEmail || sgEmail.indexOf('@') === -1) {
+        return jsonResp(400, { error: 'Full legal name, phone number, email address, and residential location are required.' });
+      }
+      if (!body.terms_accepted && !body.age_confirmed) {
+        return jsonResp(400, { error: 'Please accept terms and age verification before creating an account.' });
+      }
+      if (sgProv !== 'google' || sgPass) {
+        if (sgPass.length < 6) return jsonResp(400, { error: 'Password must be at least 6 characters long.' });
+        if (sgPass !== sgConf) return jsonResp(400, { error: 'Password and confirm password do not match.' });
+      }
+      if (db.members.some(function (m) { return normalizePhone(m.phone) === sgPhone || (sgEmail && String(m.email || '').toLowerCase() === sgEmail); })) {
+        return jsonResp(409, { error: 'An active client account already exists with this phone or email. Please sign in instead.' });
+      }
+      var dupPending = (db.accountApplications || []).find(function (a) {
+        return (normalizePhone(a.primary_phone) === sgPhone || (sgEmail && String(a.email || '').toLowerCase() === sgEmail)) && a.status !== 'REJECTED' && a.status !== 'ACTIVE';
+      });
+      if (dupPending) {
+        return jsonResp(409, { error: 'You already have a pending signup application (' + dupPending.application_code + '). Current status: ' + dupPending.status });
+      }
+      var sgCode = 'ACC-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4);
+      db.accountApplications = db.accountApplications || [];
+      db.accountApplications.unshift({
+        id: nextId(db),
+        application_code: sgCode,
+        full_legal_name: sgName,
+        primary_phone: sgPhone,
+        email: sgEmail,
+        address_location: sgLoc,
+        national_id: String(body.national_id || '').trim().slice(0, 60),
+        occupation: String(body.occupation || '').trim().slice(0, 100),
+        product_type: String(body.product_type || 'Secure Savings').trim(),
+        passHash: hashLocalPassword(sgPass || randomHex(8)),
+        auth_provider: sgProv,
+        signup_source: 'self_signup',
+        review_feedback: 'Submitted by client — awaiting Admin review.',
+        status: 'PENDING_MANAGER',
+        created_by_id: 0,
+        created_by_name: sgName + ' (Self-Signup)',
+        opening_balance: 0,
+        created_at: nowISO(),
+        updated_at: nowISO()
+      });
+      saveDb(db);
+      return jsonResp(201, {
+        success: true,
+        application_code: sgCode,
+        status: 'PENDING_MANAGER',
+        message: 'Signup (' + sgCode + ') sent to the SHIMOGY Admin Dashboard for approval.'
+      });
+    }
+
+    if (pathOnly === '/api/public/signup-status' && method === 'GET') {
+      var stId = '';
+      try {
+        var qs2 = url.indexOf('?') !== -1 ? url.slice(url.indexOf('?') + 1) : '';
+        stId = String(new URLSearchParams(qs2).get('identifier') || '').trim();
+      } catch (_e) {}
+      if (!stId) return jsonResp(400, { error: 'Enter your phone number or email to check signup status.' });
+      var stPh = normalizePhone(stId);
+      var stApp = (db.accountApplications || []).find(function (a) {
+        return normalizePhone(a.primary_phone) === stPh || String(a.email || '').toLowerCase() === stId.toLowerCase();
+      });
+      if (!stApp) return jsonResp(404, { error: 'No matching client signup application was found.' });
+      return jsonResp(200, {
+        application_code: stApp.application_code,
+        full_legal_name: stApp.full_legal_name,
+        product_type: stApp.product_type,
+        status: stApp.status,
+        feedback: stApp.review_feedback || stApp.review_reason || 'Pending Admin review.',
+        generated_account_number: stApp.generated_account_number || '',
+        updated_at: stApp.updated_at || stApp.created_at
+      });
+    }
+
     if (pathOnly === '/api/member/login' && method === 'POST') {
       var rawIdent = String(body.email || body.phone || body.identifier || '').trim();
       var rawPass = String(body.password || '');
@@ -998,6 +1080,21 @@
         return matchesId && verifyLocalPassword(rawPass, m.passHash || '');
       });
       if (!mem) {
+        var pendApp = (db.accountApplications || []).find(function (a) {
+          var matchesA = rawIdent.indexOf('@') !== -1
+            ? String(a.email || '').trim().toLowerCase() === rawIdent.toLowerCase()
+            : (normalizePhone(a.primary_phone) === norm || a.primary_phone === rawIdent);
+          return matchesA && a.status !== 'ACTIVE';
+        });
+        if (pendApp) {
+          return jsonResp(403, {
+            error: 'Your signup application (' + pendApp.application_code + ') status is ' + pendApp.status + '. ' + (pendApp.review_feedback || 'Please wait for Admin approval.'),
+            pendingApproval: true,
+            status: pendApp.status,
+            application_code: pendApp.application_code,
+            feedback: pendApp.review_feedback || ''
+          });
+        }
         return jsonResp(401, { error: 'Invalid phone/email or password.' });
       }
       var mTok = makeToken('mem');
@@ -1276,6 +1373,57 @@
       });
       saveDb(db);
       return jsonResp(201, { request: wReqObj, ledger_impact: 'NONE', message: 'Withdrawal request submitted. Your balance remains unchanged until Finance Execution is confirmed.' });
+    }
+
+    if (pathOnly === '/api/member/deposit' && method === 'POST') {
+      var dSess = getSession(db, headers);
+      if (!dSess || dSess.role !== 'member') return jsonResp(401, { error: 'Authentication required.' });
+      var dMem = db.members.find(function (m) { return m.id === dSess.user_id; });
+      if (!dMem) return jsonResp(404, { error: 'Client account not found.' });
+      var dAmt = Math.round(Number(body.amount || 0));
+      if (!Number.isFinite(dAmt) || dAmt <= 0) return jsonResp(400, { error: 'Deposit amount must be a positive UGX integer.' });
+      var dChanRaw = String(body.channel || 'MOMO').trim().toUpperCase();
+      var dChan = dChanRaw === 'CASH' ? 'CASH' : (dChanRaw === 'BANK' ? 'BANK' : 'MOMO');
+      var dRef = String(body.deposit_reference || body.reference || '').trim().slice(0, 120);
+      var dNotes = String(body.notes || body.purpose || 'Client Portal deposit request').trim().slice(0, 400);
+      var dId = nextId(db);
+      var dCode = 'SG-DEP-' + String(Date.now()).slice(-5) + String(dId);
+      var dReqObj = {
+        id: dId,
+        request_code: dCode,
+        member_id: dMem.id,
+        member_name: dMem.name,
+        member_phone: dMem.phone,
+        account_id: body.account_id || null,
+        account_number: '',
+        service_code: 'secure_savings',
+        transaction_type: 'deposit',
+        amount: dAmt,
+        purpose: dNotes,
+        proposed_beneficiary: dMem.name,
+        proposed_channel: dChan,
+        intake_reference: dRef,
+        status: 'PENDING',
+        created_by_id: 0,
+        created_by_name: dMem.name + ' (Portal)',
+        created_by_role: 'client',
+        created_at: nowISO(),
+        updated_at: nowISO()
+      };
+      db.transactionRequests.unshift(dReqObj);
+      db.clientNotifications.unshift({
+        id: nextId(db),
+        member_id: dMem.id,
+        member_phone: dMem.phone,
+        notif_type: 'deposit_request',
+        cycle_name: dCode,
+        title: 'Deposit Request Submitted',
+        message: 'Your deposit request (' + dCode + ') for UGX ' + dAmt.toLocaleString('en-US') + ' via ' + dChan + ' is awaiting Admin verification & Finance posting.',
+        is_read: 0,
+        created_at: nowISO()
+      });
+      saveDb(db);
+      return jsonResp(201, { request: dReqObj, ledger_impact: 'NONE', message: 'Deposit request submitted. Balance updates once Admin & Finance confirm receipt.' });
     }
 
     if (pathOnly === '/api/member/service-requests' && method === 'POST') {
@@ -1579,18 +1727,12 @@
         return jsonResp(403, { error: 'This staff account has been suspended.' });
       }
       var sRole = adm.role || 'admin';
-      var reqDept = String(body.selected_department || body.department || '').trim().toLowerCase();
-      if (!reqDept || reqDept === 'all') {
-        return jsonResp(400, { error: 'Please select your specific Staff Department before signing in.' });
-      }
-      if (normalizeDeptKey(reqDept) !== normalizeDeptKey(sRole)) {
-        return jsonResp(403, { error: 'Access denied: Your account belongs strictly to ' + normalizeDeptKey(sRole).toUpperCase() + '.' });
-      }
       var aTok = makeToken('adm');
       db.sessions[aTok] = { token: aTok, role: sRole, user_id: adm.id, identifier: adm.email, staff_name: adm.name };
       saveDb(db);
       return jsonResp(200, {
         token: aTok,
+        department: normalizeDeptKey(sRole),
         admin: { id: adm.id, email: adm.email, name: adm.name, role: sRole, approval_limit: adm.approval_limit || 0, staff_code: adm.staff_code || '' }
       });
     }
@@ -2037,6 +2179,40 @@
           return jsonResp(200, { success: true });
         }
       }
+      if (pathOnly === '/api/staff/reports/export' && method === 'GET') {
+        var expType = 'audit';
+        var expFmt = 'csv';
+        try {
+          var expQs = url.indexOf('?') !== -1 ? url.slice(url.indexOf('?') + 1) : '';
+          var expP = new URLSearchParams(expQs);
+          expType = String(expP.get('type') || 'audit').toLowerCase();
+          expFmt = String(expP.get('format') || 'csv').toLowerCase();
+        } catch (_e) {}
+        var expDept = normalizeDeptKey(sRoleNow);
+        if (expType === 'audit' && expDept !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Access denied: Audit Trail downloads are restricted to Manager or MD & Board.' });
+        }
+        var rowsMap = {
+          audit: db.auditEvents || [],
+          tx: db.transactionRequests || [],
+          accounts: db.accounts || [],
+          enquiries: db.advisoryEnquiries || [],
+          receipts: db.receipts || []
+        };
+        var expRows = rowsMap[expType] || [];
+        if (expFmt === 'json') {
+          return jsonResp(200, { exported_at: nowISO(), type: expType, count: expRows.length, rows: expRows });
+        }
+        var keys = expRows.length ? Object.keys(expRows[0]) : ['empty'];
+        var lines = [keys.join(',')].concat(expRows.map(function (r) {
+          return keys.map(function (k) {
+            var s = String(r[k] === undefined || r[k] === null ? '' : r[k]);
+            if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+            return '"' + s.replace(/"/g, '""') + '"';
+          }).join(',');
+        }));
+        return jsonResp(200, { filename: 'shimogy-' + expType + '-' + todayISO() + '.csv', csv: lines.join('\n'), count: expRows.length });
+      }
       return jsonResp(200, { success: true });
     }
 
@@ -2278,8 +2454,10 @@
         return jsonResp(400, { error: 'Valid image file is required.' });
       }
       var safeUpload = sanitizeUrl(body.dataUrl, '', true);
-      if (!safeUpload || safeUpload.indexOf('data:image/') !== 0 || body.dataUrl.length > 7 * 1024 * 1024) {
-        return jsonResp(400, { error: 'Only PNG, JPEG, WEBP, or GIF images up to 5 MB are supported.' });
+      var mB64 = safeUpload.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+      var bBytes = mB64 ? Math.ceil((mB64[2].replace(/\s+/g, '').length * 3) / 4) : 0;
+      if (!safeUpload || !mB64 || bBytes > 3 * 1024 * 1024) {
+        return jsonResp(400, { error: 'Only PNG, JPEG, WEBP, or GIF images up to 3 MB are supported.' });
       }
       return jsonResp(200, { id: Date.now(), url: safeUpload });
     }
