@@ -1,7 +1,10 @@
 {
-  "name": "react-example",
+  "name": "shimogy-investment-group",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.0.1",
+  "description": "SHIMOGY Investment Group Ltd — Client Portal, Financial Operations Console, Savings Cycles & Investments Platform (Kawempe Tula, Kampala, Uganda)",
+  "author": "SHIMOGY Investment Group Ltd <shimogygroup@gmail.com>",
+  "homepage": "https://shimogygroup.com",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

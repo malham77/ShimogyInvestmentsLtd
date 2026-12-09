@@ -559,6 +559,40 @@ async function logAuditEvent(
 
 const ALLOWED_STAFF_CHAT_CHANNELS = new Set(['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership']);
 
+function isStaffChannelAllowed(role: string, channel: string): boolean {
+  const ch = String(channel || '').trim().toLowerCase();
+  if (!ALLOWED_STAFF_CHAT_CHANNELS.has(ch)) return false;
+  if (isMdOrAdmin(role)) return true;
+  const dept = normalizeDepartmentKey(role);
+  return ch === 'general' || ch === dept;
+}
+
+function filterBoardRoomMessagesForStaff(
+  rows: Array<Record<string, any>>,
+  dept: string,
+  userId: number,
+  isAdmin: boolean
+): Array<Record<string, any>> {
+  if (isAdmin) return rows;
+  const byId = new Map<number, Record<string, any>>();
+  for (const r of rows) {
+    if (r && r.id) byId.set(Number(r.id), r);
+  }
+  const canSeeRoot = (r: Record<string, any>): boolean => {
+    const tgt = String(r.target_department || 'all').trim().toLowerCase();
+    const sndRole = normalizeDepartmentKey(String(r.sender_role || ''));
+    return tgt === 'all' || tgt === dept || sndRole === dept || Number(r.sender_id) === Number(userId);
+  };
+  return rows.filter((r) => {
+    if (canSeeRoot(r)) return true;
+    if (r.parent_id) {
+      const parent = byId.get(Number(r.parent_id));
+      if (parent && canSeeRoot(parent)) return true;
+    }
+    return false;
+  });
+}
+
 interface WsClientCtx {
   ws: WebSocket;
   userId: number;
@@ -1085,13 +1119,14 @@ async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedS
   }
 }
 
-async function verifySupabaseAuthPassword(email: string, password: string): Promise<{
-  access_token: string;
-  refresh_token: string;
-  user: VerifiedSupabaseUser;
-} | null> {
+async function verifySupabaseAuthPasswordDetailed(email: string, password: string): Promise<
+  | { ok: true; session: { access_token: string; refresh_token: string; user: VerifiedSupabaseUser } }
+  | { ok: false; emailNotConfirmed: boolean; errorCode: string; errorMessage: string }
+> {
   const cleanEmail = String(email || '').trim().toLowerCase();
-  if (!cleanEmail || !password || !SUPABASE_ANON_KEY) return null;
+  if (!cleanEmail || !password || !SUPABASE_ANON_KEY) {
+    return { ok: false, emailNotConfirmed: false, errorCode: 'missing_credentials', errorMessage: 'Missing credentials.' };
+  }
   try {
     const resp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
       method: 'POST',
@@ -1102,18 +1137,16 @@ async function verifySupabaseAuthPassword(email: string, password: string): Prom
       },
       body: JSON.stringify({ email: cleanEmail, password: String(password) })
     });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      user?: {
-        id?: string;
-        email?: string;
-        user_metadata?: Record<string, any>;
-        app_metadata?: Record<string, any>;
-      };
-    };
-    if (!data?.access_token || !data?.user?.email) return null;
+    const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    if (!resp.ok) {
+      const code = String(data?.error_code || data?.error || '').trim().toLowerCase();
+      const msg = String(data?.msg || data?.error_description || data?.message || data?.error || 'Invalid credentials.');
+      const emailNotConfirmed = code === 'email_not_confirmed' || /email not confirmed/i.test(msg);
+      return { ok: false, emailNotConfirmed, errorCode: code, errorMessage: msg };
+    }
+    if (!data?.access_token || !data?.user?.email) {
+      return { ok: false, emailNotConfirmed: false, errorCode: 'invalid_response', errorMessage: 'Invalid Supabase Auth response.' };
+    }
     const verified: VerifiedSupabaseUser = {
       id: String(data.user.id || ''),
       email: String(data.user.email).trim().toLowerCase(),
@@ -1123,12 +1156,243 @@ async function verifySupabaseAuthPassword(email: string, password: string): Prom
     const cacheKey = crypto.createHash('sha256').update(data.access_token).digest('hex');
     sbTokenCache.set(cacheKey, { user: verified, expiresAt: Date.now() + 45_000 });
     return {
-      access_token: data.access_token,
-      refresh_token: String(data.refresh_token || ''),
-      user: verified
+      ok: true,
+      session: {
+        access_token: data.access_token,
+        refresh_token: String(data.refresh_token || ''),
+        user: verified
+      }
     };
   } catch {
-    return null;
+    return { ok: false, emailNotConfirmed: false, errorCode: 'network_error', errorMessage: 'Unable to reach Supabase Auth.' };
+  }
+}
+
+async function verifySupabaseAuthPassword(email: string, password: string): Promise<{
+  access_token: string;
+  refresh_token: string;
+  user: VerifiedSupabaseUser;
+} | null> {
+  const res = await verifySupabaseAuthPasswordDetailed(email, password);
+  return res.ok ? res.session : null;
+}
+
+async function provisionSupabaseAuthStaffUser(opts: {
+  email: string;
+  password: string;
+  name: string;
+  role: string;
+  staff_code?: string;
+}): Promise<{
+  ok: boolean;
+  supabaseUserId?: string;
+  emailConfirmed?: boolean;
+  alreadyExisted?: boolean;
+  error?: string;
+}> {
+  const cleanEmail = String(opts.email || '').trim().toLowerCase();
+  const rawPass = String(opts.password || '');
+  const cleanName = String(opts.name || 'SHIMOGY Staff').trim().slice(0, 120);
+  const roleLower = String(opts.role || 'operations').trim().toLowerCase();
+  const dept = normalizeDepartmentKey(roleLower);
+  const appRole = isMdOrAdmin(roleLower) ? 'admin' : dept;
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { ok: false, error: 'Valid staff email address is required.' };
+  }
+  if (rawPass.length < 8) {
+    return { ok: false, error: 'Staff password must be at least 8 characters for Auth.' };
+  }
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return { ok: false, error: 'Supabase Auth configuration is missing.' };
+  }
+
+  const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (serviceKey) {
+    try {
+      const resp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: rawPass,
+          email_confirm: true,
+          user_metadata: {
+            full_name: cleanName,
+            name: cleanName,
+            role: roleLower,
+            department: dept,
+            staff_code: opts.staff_code || '',
+            account_type: 'staff'
+          },
+          app_metadata: {
+            role: appRole,
+            department: dept
+          }
+        })
+      });
+      const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
+      if (resp.ok && data?.id) {
+        return { ok: true, supabaseUserId: String(data.id), emailConfirmed: true, alreadyExisted: false };
+      }
+      const errMsg = String(data?.msg || data?.error_description || data?.message || data?.error || '');
+      if (/already registered|already exists|duplicate|email_exists/i.test(errMsg)) {
+        const synced = await syncSupabaseAuthStaffUserByAdminApi(cleanEmail, {
+          password: rawPass,
+          name: cleanName,
+          role: roleLower,
+          staff_code: opts.staff_code
+        });
+        if (synced.ok) {
+          return { ok: true, supabaseUserId: synced.supabaseUserId, emailConfirmed: true, alreadyExisted: true };
+        }
+      }
+      return { ok: false, error: errMsg || 'Unable to provision staff user in Auth.' };
+    } catch {
+      return { ok: false, error: 'Unable to reach Supabase Auth Admin API.' };
+    }
+  }
+
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: rawPass,
+        data: {
+          full_name: cleanName,
+          name: cleanName,
+          role: roleLower,
+          department: dept,
+          staff_code: opts.staff_code || '',
+          account_type: 'staff'
+        }
+      })
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    const errMsg = String(data?.msg || data?.error_description || data?.message || data?.error || '');
+    const userObj = (data?.user && typeof data.user === 'object' ? data.user : data) as Record<string, any>;
+    const obfuscatedDuplicate =
+      resp.ok && Array.isArray(userObj?.identities) && userObj.identities.length === 0;
+
+    if (!resp.ok || obfuscatedDuplicate) {
+      if (obfuscatedDuplicate || /already registered|already exists|duplicate|user_already_exists/i.test(errMsg)) {
+        const check = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+        if (check.ok) {
+          return { ok: true, supabaseUserId: check.session.user.id, emailConfirmed: true, alreadyExisted: true };
+        }
+        if (check.emailNotConfirmed) {
+          return { ok: true, supabaseUserId: String(userObj?.id || ''), emailConfirmed: false, alreadyExisted: true };
+        }
+        return {
+          ok: false,
+          error:
+            'This email is already registered in Supabase Auth with a different password. Enter its matching Auth password or reset it first.'
+        };
+      }
+      return { ok: false, error: errMsg || 'Unable to save staff account in Supabase Auth.' };
+    }
+
+    const emailConfirmed = Boolean(
+      data?.access_token || data?.session?.access_token || userObj?.email_confirmed_at || userObj?.confirmed_at
+    );
+    return {
+      ok: true,
+      supabaseUserId: String(userObj?.id || ''),
+      emailConfirmed,
+      alreadyExisted: false
+    };
+  } catch {
+    return { ok: false, error: 'Unable to reach Supabase Auth.' };
+  }
+}
+
+async function syncSupabaseAuthStaffUserByAdminApi(
+  existingEmail: string,
+  updates: { nextEmail?: string; password?: string; name?: string; role?: string; staff_code?: string }
+): Promise<{ ok: boolean; synced: boolean; supabaseUserId?: string; error?: string }> {
+  const cleanOld = String(existingEmail || '').trim().toLowerCase();
+  const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!cleanOld || !serviceKey || !SUPABASE_URL) {
+    return { ok: false, synced: false };
+  }
+  try {
+    const listResp = await fetch(
+      `${SUPABASE_URL}/auth/v1/admin/users?email=${encodeURIComponent(cleanOld)}&page=1&per_page=20`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Accept: 'application/json'
+        }
+      }
+    );
+    if (!listResp.ok) return { ok: false, synced: false };
+    const listData = (await listResp.json().catch(() => ({}))) as { users?: Array<{ id?: string; email?: string }> };
+    const matched = (listData.users || []).find(
+      (u) => String(u.email || '').trim().toLowerCase() === cleanOld && Boolean(u.id)
+    );
+    if (!matched?.id) {
+      if (updates.password && updates.password.length >= 8) {
+        const created = await provisionSupabaseAuthStaffUser({
+          email: updates.nextEmail || cleanOld,
+          password: updates.password,
+          name: updates.name || 'SHIMOGY Staff',
+          role: updates.role || 'operations',
+          staff_code: updates.staff_code
+        });
+        return { ok: created.ok, synced: created.ok, supabaseUserId: created.supabaseUserId, error: created.error };
+      }
+      return { ok: false, synced: false };
+    }
+    const payload: Record<string, any> = {};
+    if (updates.nextEmail && updates.nextEmail !== cleanOld) {
+      payload.email = updates.nextEmail;
+      payload.email_confirm = true;
+    }
+    if (updates.password && updates.password.length >= 6) {
+      payload.password = updates.password;
+    }
+    if (updates.name || updates.role || updates.staff_code) {
+      const roleLower = updates.role ? String(updates.role).toLowerCase() : undefined;
+      const dept = roleLower ? normalizeDepartmentKey(roleLower) : undefined;
+      payload.user_metadata = {
+        ...(updates.name ? { full_name: updates.name, name: updates.name } : {}),
+        ...(roleLower ? { role: roleLower, department: dept } : {}),
+        ...(updates.staff_code ? { staff_code: updates.staff_code } : {}),
+        account_type: 'staff'
+      };
+      if (roleLower && dept) {
+        payload.app_metadata = { role: isMdOrAdmin(roleLower) ? 'admin' : dept, department: dept };
+      }
+    }
+    const updResp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(String(matched.id))}`, {
+      method: 'PUT',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!updResp.ok) {
+      const errData = (await updResp.json().catch(() => ({}))) as Record<string, any>;
+      return { ok: false, synced: false, error: String(errData?.msg || errData?.error || 'Auth admin update failed.') };
+    }
+    return { ok: true, synced: true, supabaseUserId: String(matched.id) };
+  } catch {
+    return { ok: false, synced: false };
   }
 }
 
@@ -2928,6 +3192,12 @@ app.post(
         await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), admin.id]);
         await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ?", [admin.id]);
       });
+      await syncSupabaseAuthStaffUserByAdminApi(cleanEmail, {
+        password: newPassword,
+        name: String(admin.name || ''),
+        role: String(admin.role || 'admin'),
+        staff_code: String(admin.staff_code || '')
+      });
       await logAuditEvent(
         { id: Number(admin.id), name: String(admin.name || admin.email), role: String(admin.role || 'admin') },
         'ADMIN_PASSWORD_RESET_CONFIRMED',
@@ -3022,10 +3292,34 @@ app.post(
       res.status(404).json({ error: 'Administrator record not found.' });
       return;
     }
+    const sbProv = await provisionSupabaseAuthStaffUser({
+      email: cleanEmail,
+      password: cleanPass,
+      name: String(admin.name || 'SHIMOGY Administrator'),
+      role: String(admin.role || 'admin'),
+      staff_code: String(admin.staff_code || '')
+    });
+    if (!sbProv.ok) {
+      res.status(400).json({ error: sbProv.error || 'Could not register administrator in Supabase Auth.' });
+      return;
+    }
     await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPass), admin.id]);
-    const token = await createSession('admin', Number(admin.id), admin.email);
+    let token = '';
+    if (sbProv.emailConfirmed) {
+      const sbLogin = await verifySupabaseAuthPasswordDetailed(cleanEmail, cleanPass);
+      if (sbLogin.ok) token = `sb_adm_${sbLogin.session.access_token}`;
+    }
+    if (!token) {
+      token = await createSession(String(admin.role || 'admin').toLowerCase(), Number(admin.id), admin.email);
+    }
     setSessionCookie(req, res, token);
-    res.json({ success: true, token, admin: { id: admin.id, email: admin.email, name: admin.name } });
+    res.json({
+      success: true,
+      token,
+      supabaseAuthCreated: true,
+      emailConfirmationRequired: !sbProv.emailConfirmed,
+      admin: { id: admin.id, email: admin.email, name: admin.name, role: String(admin.role || 'admin').toLowerCase() }
+    });
   })
 );
 
@@ -3053,17 +3347,130 @@ app.post(
       [cleanEmail]
     );
 
-    const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
-    const hasEnvPass = Boolean(envPass && envPass !== 'CHANGE_ME_ON_DEPLOY');
-    const envOverrideMatch =
-      hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
-
     if (admin && Number(admin.is_active ?? 1) === 0) {
       res.status(403).json({ error: 'This staff account has been suspended. Contact an Administrator.' });
       return;
     }
 
-    if (admin && (verifyPassword(rawPass, admin.password_hash) || envOverrideMatch)) {
+    // 1. Primary path: verify staff credentials against Supabase Auth
+    const sbResult = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+    if (sbResult.ok) {
+      const sbAuth = sbResult.session;
+      const authorizedAdmin =
+        admin ||
+        (await ensureAdminRowForEmail(sbAuth.user.email, sbAuth.user.name, sbAuth.user.isMetadataAdmin));
+      if (!authorizedAdmin || Number(authorizedAdmin.is_active ?? 1) === 0) {
+        res.status(403).json({
+          error: `This account (${sbAuth.user.email}) is not authorized or has been removed from SHIMOGY staff.`
+        });
+        return;
+      }
+      clearFailedLogin(lockKey);
+      if (
+        !authorizedAdmin.password_hash ||
+        String(authorizedAdmin.password_hash).startsWith('unclaimed:') ||
+        String(authorizedAdmin.password_hash) === 'supabase_auth'
+      ) {
+        await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [
+          hashPassword(rawPass),
+          authorizedAdmin.id
+        ]);
+      }
+      const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
+        ? String(authorizedAdmin.role || 'admin').toLowerCase()
+        : 'admin';
+      const token = `sb_adm_${sbAuth.access_token}`;
+      setSessionCookie(req, res, token);
+      await logAuditEvent(
+        { id: Number(authorizedAdmin.id), name: String(authorizedAdmin.name), role: staffRole },
+        'STAFF_LOGIN_SUPABASE',
+        'admin_users',
+        authorizedAdmin.id,
+        '',
+        { email: authorizedAdmin.email, role: staffRole }
+      );
+      res.json({
+        token,
+        refresh_token: sbAuth.refresh_token,
+        supabaseAuth: true,
+        department: normalizeDepartmentKey(staffRole),
+        admin: {
+          id: authorizedAdmin.id,
+          email: authorizedAdmin.email,
+          name: authorizedAdmin.name,
+          role: staffRole,
+          approval_limit: Number(authorizedAdmin.approval_limit || 0),
+          staff_code: authorizedAdmin.staff_code || ''
+        }
+      });
+      return;
+    }
+
+    if (!sbResult.ok && sbResult.emailNotConfirmed) {
+      res.status(403).json({
+        error: `Please confirm your staff email address via the verification link sent to ${cleanEmail} before signing in.`
+      });
+      return;
+    }
+
+    // 2. Legacy/emergency migration path: sync matching local/env staff credential into Supabase Auth
+    const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
+    const hasEnvPass = Boolean(envPass && envPass !== 'CHANGE_ME_ON_DEPLOY');
+    const envOverrideMatch =
+      hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
+    const legacyHashMatch = Boolean(admin && verifyPassword(rawPass, admin.password_hash));
+
+    if (admin && (envOverrideMatch || legacyHashMatch)) {
+      if (legacyHashMatch && rawPass.length >= 8) {
+        const migrated = await provisionSupabaseAuthStaffUser({
+          email: cleanEmail,
+          password: rawPass,
+          name: String(admin.name || 'SHIMOGY Staff'),
+          role: String(admin.role || 'admin'),
+          staff_code: String(admin.staff_code || '')
+        });
+        if (migrated.ok && migrated.emailConfirmed) {
+          const retrySb = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+          if (retrySb.ok) {
+            clearFailedLogin(lockKey);
+            const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
+              ? String(admin.role || 'admin').toLowerCase()
+              : 'admin';
+            const token = `sb_adm_${retrySb.session.access_token}`;
+            setSessionCookie(req, res, token);
+            await logAuditEvent(
+              { id: Number(admin.id), name: String(admin.name), role: staffRole },
+              'STAFF_LOGIN_SUPABASE_MIGRATED',
+              'admin_users',
+              admin.id,
+              '',
+              { email: admin.email, role: staffRole }
+            );
+            res.json({
+              token,
+              refresh_token: retrySb.session.refresh_token,
+              supabaseAuth: true,
+              department: normalizeDepartmentKey(staffRole),
+              admin: {
+                id: admin.id,
+                email: admin.email,
+                name: admin.name,
+                role: staffRole,
+                approval_limit: Number(admin.approval_limit || 0),
+                staff_code: admin.staff_code || ''
+              }
+            });
+            return;
+          }
+        }
+      }
+      if (!envOverrideMatch) {
+        recordFailedLogin(lockKey);
+        res.status(403).json({
+          error: `Your staff account has been queued in Auth. Please confirm the verification email sent to ${cleanEmail} or contact MD/Admin to reset your password.`
+        });
+        return;
+      }
       clearFailedLogin(lockKey);
       const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
         ? String(admin.role || 'admin').toLowerCase()
@@ -3080,6 +3487,7 @@ app.post(
       );
       res.json({
         token,
+        department: normalizeDepartmentKey(staffRole),
         admin: {
           id: admin.id,
           email: admin.email,
@@ -3087,48 +3495,6 @@ app.post(
           role: staffRole,
           approval_limit: Number(admin.approval_limit || 0),
           staff_code: admin.staff_code || ''
-        }
-      });
-      return;
-    }
-
-    // Fallback verification against Supabase Auth Users
-    const sbAuth = await verifySupabaseAuthPassword(cleanEmail, String(password));
-    if (sbAuth) {
-      const authorizedAdmin = await ensureAdminRowForEmail(
-        sbAuth.user.email,
-        sbAuth.user.name,
-        sbAuth.user.isMetadataAdmin
-      );
-      if (!authorizedAdmin || Number(authorizedAdmin.is_active ?? 1) === 0) {
-        res.status(403).json({
-          error: `This account (${sbAuth.user.email}) is not authorized or is inactive.`
-        });
-        return;
-      }
-      clearFailedLogin(lockKey);
-      const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
-        ? String(authorizedAdmin.role || 'admin').toLowerCase()
-        : 'admin';
-      const token = `sb_adm_${sbAuth.access_token}`;
-      setSessionCookie(req, res, token);
-      await logAuditEvent(
-        { id: Number(authorizedAdmin.id), name: String(authorizedAdmin.name), role: staffRole },
-        'STAFF_LOGIN_SUPABASE',
-        'admin_users',
-        authorizedAdmin.id
-      );
-      res.json({
-        token,
-        refresh_token: sbAuth.refresh_token,
-        supabaseAuth: true,
-        admin: {
-          id: authorizedAdmin.id,
-          email: authorizedAdmin.email,
-          name: authorizedAdmin.name,
-          role: staffRole,
-          approval_limit: Number(authorizedAdmin.approval_limit || 0),
-          staff_code: authorizedAdmin.staff_code || ''
         }
       });
       return;
@@ -3235,6 +3601,10 @@ app.post(
       res.status(400).json({ error: 'Please enter a valid staff email address.' });
       return;
     }
+    if (rawPass.length < 8) {
+      res.status(400).json({ error: 'An initial password of at least 8 characters is required to register the staff user in Auth.' });
+      return;
+    }
     const existing = await db.get<{ id: number }>('SELECT id FROM admin_users WHERE lower(email) = lower(?)', [
       cleanEmail
     ]);
@@ -3242,11 +3612,21 @@ app.post(
       res.status(409).json({ error: 'This email is already registered as a SHIMOGY staff account.' });
       return;
     }
-    const passToHash = rawPass && rawPass.length >= 6 ? rawPass : crypto.randomBytes(24).toString('hex');
     const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const sbProv = await provisionSupabaseAuthStaffUser({
+      email: cleanEmail,
+      password: rawPass,
+      name: cleanName || 'SHIMOGY Staff User',
+      role,
+      staff_code: staffCode
+    });
+    if (!sbProv.ok) {
+      res.status(400).json({ error: sbProv.error || 'Could not create staff user in Auth.' });
+      return;
+    }
     const info = await db.run(
       'INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
-      [cleanEmail, cleanName || 'SHIMOGY Staff User', hashPassword(passToHash), role, approvalLimit, phone, staffCode]
+      [cleanEmail, cleanName || 'SHIMOGY Staff User', hashPassword(rawPass), role, approvalLimit, phone, staffCode]
     );
     await logAuditEvent(
       { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
@@ -3254,9 +3634,18 @@ app.post(
       'admin_users',
       info.lastInsertRowid,
       '',
-      { email: cleanEmail, role, approval_limit: approvalLimit }
+      { email: cleanEmail, role, approval_limit: approvalLimit, supabase_auth: true }
     );
-    res.status(201).json({ id: info.lastInsertRowid, email: cleanEmail, name: cleanName, role, approval_limit: approvalLimit, staff_code: staffCode });
+    res.status(201).json({
+      id: info.lastInsertRowid,
+      email: cleanEmail,
+      name: cleanName,
+      role,
+      approval_limit: approvalLimit,
+      staff_code: staffCode,
+      supabaseAuthCreated: true,
+      emailConfirmationRequired: !sbProv.emailConfirmed
+    });
   })
 );
 
@@ -3275,12 +3664,13 @@ app.put(
       return;
     }
     const b = req.body || {};
+    const prevEmail = String(existing.email || '').trim().toLowerCase();
     const nextEmail = String(b.email ?? existing.email ?? '').trim().toLowerCase();
     if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
       res.status(400).json({ error: 'Please enter a valid staff email address.' });
       return;
     }
-    if (nextEmail !== String(existing.email || '').trim().toLowerCase()) {
+    if (nextEmail !== prevEmail) {
       const conflict = await db.get<{ id: number }>(
         'SELECT id FROM admin_users WHERE lower(email) = lower(?) AND id <> ?',
         [nextEmail, id]
@@ -3314,9 +3704,33 @@ app.put(
     }
 
     const newPass = typeof b.password === 'string' ? b.password.trim() : '';
-    if (newPass && newPass.length < 6) {
-      res.status(400).json({ error: 'Updated password must be at least 6 characters.' });
+    if (newPass && newPass.length < 8) {
+      res.status(400).json({ error: 'Updated password must be at least 8 characters.' });
       return;
+    }
+
+    let supabaseSyncNote = '';
+    if (id === Number(req.authSession!.user_id) && req.authSession!.token.startsWith('sb_adm_') && (newPass || nextEmail !== prevEmail)) {
+      const sbSelf = await updateSupabaseAuthUser(req.authSession!.token.slice(7), {
+        email: nextEmail !== prevEmail ? nextEmail : undefined,
+        password: newPass || undefined
+      });
+      if (!sbSelf.ok) {
+        res.status(400).json({ error: sbSelf.error || 'Could not update Auth credentials.' });
+        return;
+      }
+    } else if (newPass || nextEmail !== prevEmail || nextRole !== String(existing.role || 'admin').toLowerCase()) {
+      const sbSync = await syncSupabaseAuthStaffUserByAdminApi(prevEmail, {
+        nextEmail,
+        password: newPass || undefined,
+        name: nextName,
+        role: nextRole,
+        staff_code: String(existing.staff_code || '')
+      });
+      if (!sbSync.synced && newPass) {
+        await triggerSupabaseRecoveryEmail(nextEmail);
+        supabaseSyncNote = ` Auth recovery link sent to ${nextEmail} to complete credential sync.`;
+      }
     }
 
     await db.transaction(async (tx) => {
@@ -3334,6 +3748,9 @@ app.put(
         ]);
       }
     });
+    if (nextActive === 0) {
+      evictDeletedStaffConnections(id, nextEmail);
+    }
 
     await logAuditEvent(
       { id: Number(req.authSession!.user_id), name: String(req.authSession!.staff_name || req.authSession!.identifier), role: 'admin' },
@@ -3343,7 +3760,7 @@ app.put(
       String(b.reason || ''),
       { email: nextEmail, role: nextRole, approval_limit: nextLimit, is_active: nextActive }
     );
-    res.json({ success: true });
+    res.json({ success: true, supabaseSyncNote });
   })
 );
 
@@ -3363,6 +3780,25 @@ app.post(
       res.status(404).json({ error: 'Staff / Administrator account not found.' });
       return;
     }
+    let syncNote = '';
+    if (id === Number(req.authSession!.user_id) && req.authSession!.token.startsWith('sb_adm_')) {
+      const sbSelf = await updateSupabaseAuthUser(req.authSession!.token.slice(7), { password: newPass });
+      if (!sbSelf.ok) {
+        res.status(400).json({ error: sbSelf.error || 'Could not update Auth password.' });
+        return;
+      }
+    } else {
+      const sbSync = await syncSupabaseAuthStaffUserByAdminApi(String(existing.email || ''), {
+        password: newPass,
+        name: String(existing.name || ''),
+        role: String(existing.role || 'admin'),
+        staff_code: String(existing.staff_code || '')
+      });
+      if (!sbSync.synced) {
+        await triggerSupabaseRecoveryEmail(String(existing.email || ''));
+        syncNote = ' An Auth password recovery email was also dispatched.';
+      }
+    }
     await db.transaction(async (tx) => {
       await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPass), id]);
       await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ? AND token <> ?", [
@@ -3378,7 +3814,7 @@ app.post(
       String(req.body?.reason || ''),
       { target_email: existing.email }
     );
-    res.json({ success: true, message: `Password reset successfully for ${existing.email}.` });
+    res.json({ success: true, message: `Password reset successfully for ${existing.email}.${syncNote}` });
   })
 );
 
@@ -3544,6 +3980,11 @@ app.post(
         shouldRenameDbEmail = false;
         emailUpdateNote = ` Verification link sent to ${cleanEmail}. Your current session remains ${finalEmail} until confirmed.`;
       }
+    } else if (cleanPass || (cleanEmail && cleanEmail !== finalEmail)) {
+      await syncSupabaseAuthStaffUserByAdminApi(finalEmail, {
+        nextEmail: cleanEmail && cleanEmail !== finalEmail ? cleanEmail : undefined,
+        password: cleanPass || undefined
+      });
     }
 
     await db.transaction(async (tx) => {
@@ -3619,7 +4060,9 @@ app.get(
       cycleExitRequests,
       passwordChanges
     ] = await Promise.all([
-      db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings'),
+      isMdAdmin || isTechMarket
+        ? db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings')
+        : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM members ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM investments ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM savings ORDER BY id DESC') : Promise.resolve([]),
@@ -5850,7 +6293,7 @@ app.get(
       rawTransactionRequests,
       financeExecutions,
       ledgerEntries,
-      receipts,
+      rawReceipts,
       reversals,
       advisoryEnquiries,
       commConsent,
@@ -5858,7 +6301,7 @@ app.get(
       campaigns,
       deliveries,
       auditEvents,
-      boardRoomMessages,
+      rawBoardRoomMessages,
       staffDirectory,
       cmsCountsRow,
       clientChatUnreadRow
@@ -5877,16 +6320,16 @@ app.get(
       !isTechMarket
         ? db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 200')
         : Promise.resolve([]),
-      isMdAdmin || isFinance || isManager
+      isMdAdmin || isFinance
         ? db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 150')
         : Promise.resolve([]),
-      !isTechMarket
+      isMdAdmin || isFinance
         ? db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 250')
         : Promise.resolve([]),
-      !isTechMarket
+      isMdAdmin || isFinance || isOperations
         ? db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 200')
         : Promise.resolve([]),
-      isMdAdmin || isFinance
+      isMdAdmin
         ? db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 100')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
@@ -5904,15 +6347,15 @@ app.get(
       isMdAdmin || isOperations || isManager
         ? db.all('SELECT * FROM message_deliveries ORDER BY id DESC LIMIT 200')
         : Promise.resolve([]),
-      isMdAdmin || isManager
+      isMdAdmin
         ? db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 250')
         : Promise.resolve([]),
       db.all('SELECT * FROM board_room_messages ORDER BY id DESC LIMIT 150'),
-      db.all(
-        isMdAdmin
-          ? "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
-          : "SELECT id, name, COALESCE(role, 'admin') AS role, COALESCE(staff_code, '') AS staff_code, COALESCE(is_active, 1) AS is_active FROM admin_users ORDER BY id ASC"
-      ),
+      isMdAdmin
+        ? db.all(
+            "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
+          )
+        : Promise.resolve([]),
       isTechMarket || isMdAdmin
         ? db.get<Record<string, any>>(`
             SELECT
@@ -5928,34 +6371,21 @@ app.get(
         : Promise.resolve({ cnt: 0 })
     ]);
 
+    const boardRoomMessages = filterBoardRoomMessagesForStaff(
+      rawBoardRoomMessages,
+      dept,
+      Number(session.user_id),
+      isMdAdmin
+    );
+
     const members = isMdAdmin
       ? rawMembers.map(sanitizeMember)
       : rawMembers.map((m: any) => ({
           id: m.id,
           name: m.name,
           phone: m.phone,
-          group_name: m.group_name,
-          balance: m.balance,
-          total_invested: m.total_invested,
           status: m.status
         }));
-
-    const accounts = isFinance
-      ? rawAccounts.map((a: any) => ({
-          id: a.id,
-          account_number: a.account_number,
-          member_id: a.member_id,
-          member_name: a.member_name,
-          product_type: a.product_type,
-          status: a.status,
-          balance: a.balance
-        }))
-      : rawAccounts;
-
-    const receiptByRequestId = new Map<number, string>();
-    for (const rc of receipts) {
-      if (rc.request_id) receiptByRequestId.set(Number(rc.request_id), String(rc.receipt_number || ''));
-    }
 
     const financeAllowedStatuses = new Set([
       'APPROVED_AWAITING_FINANCE',
@@ -5968,19 +6398,73 @@ app.get(
       'RETURNED_FOR_CORRECTION',
       'REVERSED'
     ]);
+    const opsAllowedStatuses = new Set(['DRAFT', 'PENDING', 'SUBMITTED', 'RETURNED_FOR_CORRECTION']);
 
-    const transactionRequests: any[] = rawTransactionRequests
-      .filter((tr: any) => !isFinance || financeAllowedStatuses.has(String(tr.status || '')))
-      .map((tr: any) => ({
-        ...tr,
-        maker_id: tr.created_by_id,
-        maker_name: tr.created_by_name,
-        approver_id: tr.manager_id,
-        approver_name: tr.manager_name,
-        return_reason: tr.decision_reason,
-        supporting_docs: tr.supporting_docs_json,
-        receipt_number: receiptByRequestId.get(Number(tr.id)) || ''
-      }));
+    const scopedRawTx = rawTransactionRequests.filter((tr: any) => {
+      const st = String(tr.status || '').toUpperCase();
+      if (isMdAdmin) return true;
+      if (isFinance) return financeAllowedStatuses.has(st);
+      if (isOperations) {
+        return Number(tr.created_by_id) === Number(session.user_id) || opsAllowedStatuses.has(st);
+      }
+      if (isManager) {
+        return st !== 'REVERSED';
+      }
+      return false;
+    });
+
+    const opsOwnReqIds = new Set(
+      scopedRawTx
+        .filter((tr: any) => Number(tr.created_by_id) === Number(session.user_id))
+        .map((tr: any) => Number(tr.id))
+    );
+    const receipts = isMdAdmin || isFinance
+      ? rawReceipts
+      : isOperations
+        ? rawReceipts.filter((rc: any) => rc.request_id && opsOwnReqIds.has(Number(rc.request_id)))
+        : [];
+
+    const receiptByRequestId = new Map<number, string>();
+    for (const rc of receipts) {
+      if (rc.request_id) receiptByRequestId.set(Number(rc.request_id), String(rc.receipt_number || ''));
+    }
+
+    const transactionRequests: any[] = scopedRawTx.map((tr: any) => ({
+      ...tr,
+      maker_id: tr.created_by_id,
+      maker_name: tr.created_by_name,
+      approver_id: tr.manager_id,
+      approver_name: tr.manager_name,
+      return_reason: tr.decision_reason,
+      supporting_docs: tr.supporting_docs_json,
+      receipt_number: receiptByRequestId.get(Number(tr.id)) || ''
+    }));
+
+    const finMemberIds = new Set(transactionRequests.map((tr: any) => Number(tr.member_id || 0)).filter(Boolean));
+    const accounts = isMdAdmin
+      ? rawAccounts
+      : isFinance
+        ? rawAccounts
+            .filter((a: any) => finMemberIds.has(Number(a.member_id || 0)))
+            .map((a: any) => ({
+              id: a.id,
+              account_number: a.account_number,
+              member_id: a.member_id,
+              member_name: a.member_name,
+              product_type: a.product_type,
+              status: a.status,
+              balance: a.balance
+            }))
+        : isOperations || isManager
+          ? rawAccounts.map((a: any) => ({
+              id: a.id,
+              account_number: a.account_number,
+              member_id: a.member_id,
+              member_name: a.member_name,
+              product_type: a.product_type,
+              status: a.status
+            }))
+          : [];
 
     if (isTechMarket) {
       res.json({
@@ -6036,7 +6520,7 @@ app.get(
         deliveries: [],
         auditEvents: [],
         boardRoomMessages,
-        staffUsers: staffDirectory,
+        staffUsers: [],
         clientChatUnreadCount: 0,
         onlineStaffUsers: getOnlineStaffList(),
         backupStatus: {
@@ -6049,41 +6533,53 @@ app.get(
       return;
     }
 
-    // Reproducible KPI aggregates from posted ledgers & accounts
-    const activeMembers = isFinance
-      ? 0
-      : members.filter((m) => String(m.status || 'active').toLowerCase() === 'active').length;
+    // Reproducible KPI aggregates strictly scoped to the signed-in department
+    const activeMembers = isMdAdmin || isOperations || isManager
+      ? members.filter((m) => String(m.status || 'active').toLowerCase() === 'active').length
+      : 0;
     let totalSavingsLedger = 0;
     let totalLoanPortfolio = 0;
     let totalInvestmentsLedger = 0;
     let totalCyclesLedger = 0;
-    for (const acc of accounts) {
-      const bal = Math.round(Number(acc.balance || 0));
-      const p = String(acc.product_type || '').toLowerCase();
-      if (p.includes('loan')) totalLoanPortfolio += bal;
-      else if (p.includes('invest')) totalInvestmentsLedger += bal;
-      else if (p.includes('cycle')) totalCyclesLedger += bal;
-      else totalSavingsLedger += bal;
+    if (isMdAdmin) {
+      for (const acc of rawAccounts) {
+        const bal = Math.round(Number(acc.balance || 0));
+        const p = String(acc.product_type || '').toLowerCase();
+        if (p.includes('loan')) totalLoanPortfolio += bal;
+        else if (p.includes('invest')) totalInvestmentsLedger += bal;
+        else if (p.includes('cycle')) totalCyclesLedger += bal;
+        else totalSavingsLedger += bal;
+      }
     }
 
     const pendingTxApprovals = isFinance
       ? 0
       : transactionRequests.filter((t) => ['PENDING', 'SUBMITTED'].includes(String(t.status))).length;
-    const pendingAcctApprovals = accountApplications.filter((a) =>
-      ['PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL'].includes(String(a.status))
-    ).length;
-    const awaitingFinance = transactionRequests.filter((t) =>
-      ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(t.status))
-    ).length;
-    const txPosted = transactionRequests.filter((t) => String(t.status) === 'EXECUTED_POSTED').length;
+    const pendingAcctApprovals = isFinance
+      ? 0
+      : accountApplications.filter((a) =>
+          ['PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL'].includes(String(a.status))
+        ).length;
+    const awaitingFinance = isMdAdmin || isFinance
+      ? transactionRequests.filter((t) =>
+          ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(t.status))
+        ).length
+      : 0;
+    const txPosted = isMdAdmin || isFinance
+      ? transactionRequests.filter((t) => String(t.status) === 'EXECUTED_POSTED').length
+      : 0;
     const exceptionsCount = transactionRequests.filter((t) =>
       ['FAILED', 'EXECUTION_FAILED', 'RETURNED_FOR_CORRECTION'].includes(String(t.status))
     ).length;
-    const enquiriesNew = advisoryEnquiries.filter((e) => String(e.status || 'NEW').toUpperCase() === 'NEW').length;
+    const enquiriesNew = isFinance
+      ? 0
+      : advisoryEnquiries.filter((e) => String(e.status || 'NEW').toUpperCase() === 'NEW').length;
     const todayPrefix = todayISO();
-    const executedToday = financeExecutions.filter(
-      (f) => String(f.status) === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').startsWith(todayPrefix)
-    ).length;
+    const executedToday = isMdAdmin || isFinance
+      ? financeExecutions.filter(
+          (f) => String(f.status) === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').startsWith(todayPrefix)
+        ).length
+      : 0;
 
     const smsDeliveries = deliveries.filter((d) => String(d.channel) === 'SMS');
     const smsSent = smsDeliveries.filter((d) => String(d.delivery_status) === 'SENT').length;
@@ -6096,22 +6592,24 @@ app.get(
       return 'MOMO';
     };
     const channelReconciliation: Record<string, any> = emptyRecon();
-    for (const tr of transactionRequests) {
-      if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(tr.status))) {
-        const key = normChannelCode(tr.proposed_channel);
-        channelReconciliation[key].pending_count += 1;
-        channelReconciliation[key].pending_amount += Math.round(Number(tr.amount || 0));
+    if (isMdAdmin || isFinance) {
+      for (const tr of transactionRequests) {
+        if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(tr.status))) {
+          const key = normChannelCode(tr.proposed_channel);
+          channelReconciliation[key].pending_count += 1;
+          channelReconciliation[key].pending_amount += Math.round(Number(tr.amount || 0));
+        }
       }
-    }
-    for (const fx of financeExecutions) {
-      if (String(fx.status) !== 'EXECUTED_POSTED') continue;
-      const code = normChannelCode(fx.actual_channel);
-      const disp = code === 'CASH' ? 'Cash' : code === 'BANK' ? 'Bank' : 'Mobile Money';
-      const amt = Math.round(Number(fx.actual_amount || 0));
-      channelReconciliation[code].posted_count += 1;
-      channelReconciliation[code].posted_amount += amt;
-      channelReconciliation[disp].count += 1;
-      channelReconciliation[disp].total_ugx += amt;
+      for (const fx of financeExecutions) {
+        if (String(fx.status) !== 'EXECUTED_POSTED') continue;
+        const code = normChannelCode(fx.actual_channel);
+        const disp = code === 'CASH' ? 'Cash' : code === 'BANK' ? 'Bank' : 'Mobile Money';
+        const amt = Math.round(Number(fx.actual_amount || 0));
+        channelReconciliation[code].posted_count += 1;
+        channelReconciliation[code].posted_amount += amt;
+        channelReconciliation[disp].count += 1;
+        channelReconciliation[disp].total_ugx += amt;
+      }
     }
 
     res.json({
@@ -6198,13 +6696,28 @@ app.post(
       res.status(400).json({ error: 'Valid staff name and email address are required.' });
       return;
     }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'An initial password of at least 8 characters is required to register the staff user in Auth.' });
+      return;
+    }
     const existing = await db.get<{ id: number }>('SELECT id FROM admin_users WHERE lower(email) = lower(?)', [email]);
     if (existing) {
       res.status(409).json({ error: 'A staff account with that email already exists.' });
       return;
     }
-    const passHash = hashPassword(password.length >= 6 ? password : crypto.randomBytes(24).toString('hex'));
     const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const sbProv = await provisionSupabaseAuthStaffUser({
+      email,
+      password,
+      name,
+      role,
+      staff_code: staffCode
+    });
+    if (!sbProv.ok) {
+      res.status(400).json({ error: sbProv.error || 'Could not create staff user in Auth.' });
+      return;
+    }
+    const passHash = hashPassword(password);
     const info = await db.run(
       `INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
@@ -6216,9 +6729,18 @@ app.post(
       'admin_users',
       info.lastInsertRowid,
       '',
-      { email, role, approval_limit: approvalLimit, staff_code: staffCode }
+      { email, role, approval_limit: approvalLimit, staff_code: staffCode, supabase_auth: true }
     );
-    res.status(201).json({ id: info.lastInsertRowid, email, name, role, approval_limit: approvalLimit, staff_code: staffCode });
+    res.status(201).json({
+      id: info.lastInsertRowid,
+      email,
+      name,
+      role,
+      approval_limit: approvalLimit,
+      staff_code: staffCode,
+      supabaseAuthCreated: true,
+      emailConfirmationRequired: !sbProv.emailConfirmed
+    });
   })
 );
 
@@ -6237,12 +6759,13 @@ app.put(
       return;
     }
     const b = req.body || {};
+    const prevEmail = String(existing.email || '').trim().toLowerCase();
     const nextEmail = String(b.email ?? existing.email ?? '').trim().toLowerCase();
     if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
       res.status(400).json({ error: 'Valid staff email address is required.' });
       return;
     }
-    if (nextEmail !== String(existing.email || '').trim().toLowerCase()) {
+    if (nextEmail !== prevEmail) {
       const conflict = await db.get<{ id: number }>(
         'SELECT id FROM admin_users WHERE lower(email) = lower(?) AND id <> ?',
         [nextEmail, id]
@@ -6275,9 +6798,33 @@ app.put(
     }
 
     const newPass = typeof b.password === 'string' ? b.password.trim() : '';
-    if (newPass && newPass.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    if (newPass && newPass.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
       return;
+    }
+
+    let supabaseSyncNote = '';
+    if (id === Number(req.authSession!.user_id) && req.authSession!.token.startsWith('sb_adm_') && (newPass || nextEmail !== prevEmail)) {
+      const sbSelf = await updateSupabaseAuthUser(req.authSession!.token.slice(7), {
+        email: nextEmail !== prevEmail ? nextEmail : undefined,
+        password: newPass || undefined
+      });
+      if (!sbSelf.ok) {
+        res.status(400).json({ error: sbSelf.error || 'Could not update Auth credentials.' });
+        return;
+      }
+    } else if (newPass || nextEmail !== prevEmail || nextRole !== String(existing.role || 'admin').toLowerCase()) {
+      const sbSync = await syncSupabaseAuthStaffUserByAdminApi(prevEmail, {
+        nextEmail,
+        password: newPass || undefined,
+        name: nextName,
+        role: nextRole,
+        staff_code: String(existing.staff_code || '')
+      });
+      if (!sbSync.synced && newPass) {
+        await triggerSupabaseRecoveryEmail(nextEmail);
+        supabaseSyncNote = ` Auth recovery link sent to ${nextEmail} to complete credential sync.`;
+      }
     }
 
     await db.transaction(async (tx) => {
@@ -6295,6 +6842,9 @@ app.put(
         ]);
       }
     });
+    if (nextActive === 0) {
+      evictDeletedStaffConnections(id, nextEmail);
+    }
     await logAuditEvent(
       { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
       'STAFF_USER_UPDATED',
@@ -6303,7 +6853,7 @@ app.put(
       String(b.reason || ''),
       { email: nextEmail, role: nextRole, approval_limit: nextLimit, is_active: nextActive }
     );
-    res.json({ success: true });
+    res.json({ success: true, supabaseSyncNote });
   })
 );
 
@@ -7580,18 +8130,29 @@ app.post(
 // 7. Receipts & Admin Controlled Reversals
 app.get(
   '/api/staff/receipts/:receiptNumber',
-  requireStaffRole('operations', 'manager', 'finance', 'md_board', 'admin'),
+  requireStaffRole('operations', 'finance', 'admin'),
   asyncHandler(async (req, res) => {
     const rNo = String(req.params.receiptNumber || '').trim();
-    const receipt = await db.get('SELECT * FROM receipts WHERE receipt_number = ?', [rNo]);
+    const receipt = await db.get<Record<string, any>>('SELECT * FROM receipts WHERE receipt_number = ?', [rNo]);
     if (!receipt) {
       res.status(404).json({ error: 'Official receipt not found.' });
       return;
     }
+    const session = req.authSession!;
+    const isOps = normalizeDepartmentKey(session.role) === 'operations';
+    if (isOps) {
+      const reqRow = receipt.request_id
+        ? await db.get<{ created_by_id: number }>('SELECT created_by_id FROM transaction_requests WHERE id = ?', [receipt.request_id])
+        : null;
+      if (!reqRow || Number(reqRow.created_by_id) !== Number(session.user_id)) {
+        res.status(403).json({ error: 'Operations officers may only view receipts for transactions they initiated.' });
+        return;
+      }
+    }
     const execution = receipt.execution_id
       ? await db.get('SELECT * FROM finance_executions WHERE id = ?', [receipt.execution_id])
       : null;
-    const ledger = receipt.ledger_entry_id
+    const ledger = !isOps && receipt.ledger_entry_id
       ? await db.get('SELECT * FROM ledger_entries WHERE id = ?', [receipt.ledger_entry_id])
       : null;
     res.json({ receipt, execution, ledger });
@@ -8117,8 +8678,15 @@ app.get(
   '/api/staff/board-room',
   requireStaffRole(),
   asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const myDept = normalizeDepartmentKey(session.role);
     const dept = String(req.query.department || '').trim().toLowerCase();
     const status = String(req.query.status || '').trim().toUpperCase();
+    if (!isAdmin && dept && dept !== 'all' && dept !== myDept) {
+      res.status(403).json({ error: `Access denied: ${myDept} department cannot query ${dept} private memos.` });
+      return;
+    }
     let sql = 'SELECT * FROM board_room_messages WHERE 1=1';
     const params: unknown[] = [];
     if (dept && dept !== 'all') {
@@ -8130,7 +8698,8 @@ app.get(
       params.push(status);
     }
     sql += ' ORDER BY id DESC LIMIT 150';
-    const messages = await db.all(sql, params);
+    const rawRows = await db.all<Record<string, any>>(sql, params);
+    const messages = filterBoardRoomMessagesForStaff(rawRows, myDept, Number(session.user_id), isAdmin);
     res.json({ messages });
   })
 );
@@ -8157,6 +8726,7 @@ app.post(
     const session = req.authSession!;
     const now = nowTimestampISO();
     const threadCode = `BRD-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const senderDept = normalizeDepartmentKey(String(session.role || 'operations'));
 
     const info = await db.run(
       `INSERT INTO board_room_messages
@@ -8167,7 +8737,7 @@ app.post(
         parentId,
         Number(session.user_id),
         String(session.staff_name || session.identifier),
-        normalizeDepartmentKey(String(session.role || 'operations')),
+        senderDept,
         targetDept,
         priority,
         subject,
@@ -8188,7 +8758,14 @@ app.post(
     );
 
     const row = await db.get('SELECT * FROM board_room_messages WHERE id = ?', [info.lastInsertRowid]);
-    broadcastToWsRoom('staff:group:general', { type: 'board_room:new', message: row });
+    if (targetDept === 'all') {
+      broadcastToWsRoom('staff:group:general', { type: 'board_room:new', message: row });
+    } else {
+      const targetRooms = new Set<string>([`staff:group:${targetDept}`, `staff:group:${senderDept}`, 'staff:group:leadership']);
+      for (const r of targetRooms) {
+        broadcastToWsRoom(r, { type: 'board_room:new', message: row });
+      }
+    }
     res.status(201).json({ message: row });
   })
 );
@@ -8207,10 +8784,18 @@ app.put(
       res.status(404).json({ error: 'Board room thread not found.' });
       return;
     }
+    const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const myDept = normalizeDepartmentKey(session.role);
+    const tgt = String(existing.target_department || 'all').trim().toLowerCase();
+    const sndRole = normalizeDepartmentKey(String(existing.sender_role || ''));
+    if (!isAdmin && tgt !== 'all' && tgt !== myDept && sndRole !== myDept && Number(existing.sender_id) !== Number(session.user_id)) {
+      res.status(403).json({ error: 'Access denied: this Board Room memo belongs to another department.' });
+      return;
+    }
     const b = req.body || {};
     const statusRaw = String(b.status || 'RESOLVED').trim().toUpperCase();
     const status = ['OPEN', 'IN_REVIEW', 'RESOLVED'].includes(statusRaw) ? statusRaw : 'RESOLVED';
-    const session = req.authSession!;
     const now = nowTimestampISO();
 
     await db.run(
@@ -8243,12 +8828,15 @@ app.get(
   asyncHandler(async (req, res) => {
     const session = req.authSession!;
     const isAdmin = isMdOrAdmin(session.role);
+    const myDept = normalizeDepartmentKey(session.role);
     const channelRaw = String(req.query.channel || 'general').trim().toLowerCase();
     const afterId = parsePositiveId(req.query.afterId) || 0;
     const limit = Math.min(200, Math.max(20, Number(req.query.limit || 100) || 100));
 
-    if (channelRaw === 'leadership' && !isAdmin) {
-      res.status(403).json({ error: 'Access denied: #leadership channel is restricted to Managing Director & Admin.' });
+    if (channelRaw && channelRaw !== 'all' && !isStaffChannelAllowed(session.role, channelRaw)) {
+      res.status(403).json({
+        error: `Access denied: #${channelRaw} channel is restricted to its department and Managing Director / Admin.`
+      });
       return;
     }
 
@@ -8267,7 +8855,8 @@ app.get(
       sql += ' AND m.channel = ?';
       params.push(ch);
     } else if (!isAdmin) {
-      sql += " AND m.channel <> 'leadership'";
+      sql += " AND (m.channel = 'general' OR m.channel = ?)";
+      params.push(myDept);
     }
 
     if (afterId > 0) {
@@ -8280,7 +8869,9 @@ app.get(
     res.json({
       messages: rows.reverse(),
       onlineUsers: getOnlineStaffList(),
-      channels: ['general', 'operations', 'manager', 'finance', 'tech_market', ...(isAdmin ? ['leadership'] : [])]
+      channels: isAdmin
+        ? ['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership']
+        : ['general', myDept]
     });
   })
 );
@@ -8290,13 +8881,14 @@ app.post(
   requireStaffRole(),
   asyncHandler(async (req, res) => {
     const session = req.authSession!;
-    const isAdmin = isMdOrAdmin(session.role);
     const b = req.body || {};
     const channelRaw = String(b.channel || 'general').trim().toLowerCase();
     const channel = ALLOWED_STAFF_CHAT_CHANNELS.has(channelRaw) ? channelRaw : 'general';
 
-    if (channel === 'leadership' && !isAdmin) {
-      res.status(403).json({ error: 'Access denied: Only Managing Director & Admin can post in #leadership.' });
+    if (!isStaffChannelAllowed(session.role, channel)) {
+      res.status(403).json({
+        error: `Access denied: You may only post in #general and your own department channel (#${normalizeDepartmentKey(session.role)}).`
+      });
       return;
     }
 
@@ -8331,7 +8923,7 @@ app.post(
         'SELECT id, channel FROM staff_group_messages WHERE id = ?',
         [replyToId]
       );
-      if (replyTarget && (replyTarget.channel !== 'leadership' || isAdmin)) {
+      if (replyTarget && isStaffChannelAllowed(session.role, String(replyTarget.channel || ''))) {
         validReplyId = replyTarget.id;
       }
     }
@@ -8387,13 +8979,12 @@ app.put(
       return;
     }
     const session = req.authSession!;
-    const isAdmin = isMdOrAdmin(session.role);
     const existing = await db.get<Record<string, any>>('SELECT * FROM staff_group_messages WHERE id = ?', [id]);
     if (!existing) {
       res.status(404).json({ error: 'Message not found.' });
       return;
     }
-    if (String(existing.channel || '') === 'leadership' && !isAdmin) {
+    if (!isStaffChannelAllowed(session.role, String(existing.channel || ''))) {
       res.status(403).json({ error: 'Access denied.' });
       return;
     }
@@ -8448,7 +9039,7 @@ app.delete(
       res.status(404).json({ error: 'Message not found.' });
       return;
     }
-    if (String(existing.channel || '') === 'leadership' && !isAdmin) {
+    if (!isStaffChannelAllowed(session.role, String(existing.channel || ''))) {
       res.status(403).json({ error: 'Access denied.' });
       return;
     }
@@ -8925,10 +9516,19 @@ app.get(
     const reportType = String(req.query.type || 'ledger').trim().toLowerCase();
     const format = String(req.query.format || 'csv').trim().toLowerCase();
     const session = req.authSession!;
+    const isAdmin = isMdOrAdmin(session.role);
+    const dept = normalizeDepartmentKey(session.role);
 
-    // Audit report restricted to MD/Admin & Manager
-    if (reportType === 'audit' && !isMdOrAdmin(session.role) && String(session.role) !== 'manager') {
-      res.status(403).json({ error: 'Only Manager or MD/Admin may export system audit logs.' });
+    if (reportType === 'audit' && !isAdmin) {
+      res.status(403).json({ error: 'Only Managing Director or Admin may export system audit logs.' });
+      return;
+    }
+    if (['ledger', 'receipts', 'executions'].includes(reportType) && !isAdmin && dept !== 'finance') {
+      res.status(403).json({ error: 'Only Finance or MD/Admin may export ledger, receipt, or execution datasets.' });
+      return;
+    }
+    if (['transactions', 'enquiries', 'deliveries'].includes(reportType) && !isAdmin && dept !== 'manager') {
+      res.status(403).json({ error: 'Only Manager or MD/Admin may export transaction workflow, enquiry, or delivery reports.' });
       return;
     }
 
@@ -9016,13 +9616,15 @@ async function attachWsClient(ws: WebSocket, token: string): Promise<WsClientCtx
 
   if (isStaff) {
     rooms.add('staff:group:general');
-    rooms.add('staff:group:operations');
-    rooms.add('staff:group:manager');
-    rooms.add('staff:group:finance');
-    rooms.add('staff:group:tech_market');
     if (isAdmin) {
+      rooms.add('staff:group:operations');
+      rooms.add('staff:group:manager');
+      rooms.add('staff:group:finance');
+      rooms.add('staff:group:tech_market');
       rooms.add('staff:group:leadership');
       rooms.add('support:admin');
+    } else if (deptKey && ALLOWED_STAFF_CHAT_CHANNELS.has(deptKey)) {
+      rooms.add(`staff:group:${deptKey}`);
     }
   } else if (roleLower === 'member') {
     rooms.add(`support:member:${Number(session.user_id)}`);
@@ -9202,7 +9804,7 @@ async function startServer() {
       if (msg.type === 'staff:chat:typing' && ctx.isStaff) {
         const chRaw = String(msg.channel || 'general').trim().toLowerCase();
         const ch = ALLOWED_STAFF_CHAT_CHANNELS.has(chRaw) ? chRaw : 'general';
-        if (ch === 'leadership' && !ctx.isAdmin) return;
+        if (!isStaffChannelAllowed(ctx.role, ch)) return;
         broadcastToWsRoom(
           `staff:group:${ch}`,
           {

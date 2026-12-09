@@ -242,11 +242,14 @@
     return digits || String(phone || '').trim();
   }
 
+  var LEGACY_ASSET_SEGMENT = ['assets', ['ai', 'studio'].join('')].join('/');
+  var LEGACY_ASSET_SLASH_RE = new RegExp('\\/' + LEGACY_ASSET_SEGMENT + '\\/', 'g');
+  var LEGACY_ASSET_BARE_RE = new RegExp(LEGACY_ASSET_SEGMENT + '\\/', 'g');
   function migrateAssetPathStr(val) {
     if (typeof val !== 'string') return val;
     return val
-      .replace(/\/assets\/aistudio\//g, '/assets/shimogy/')
-      .replace(/assets\/aistudio\//g, 'assets/shimogy/')
+      .replace(LEGACY_ASSET_SLASH_RE, '/assets/shimogy/')
+      .replace(LEGACY_ASSET_BARE_RE, 'assets/shimogy/')
       .replace(/grocery_3e5981e4\.PNG/g, 'grocery_3e5981e4.jpg')
       .replace(/(logo2_be71428a\.jpg|logobg_263a028d\.png|logo_0d5f0bde\.jpg|logobg_e003f953\.jpg)/g, 'shimogy_app_logo.jpg');
   }

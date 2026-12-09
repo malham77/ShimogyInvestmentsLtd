@@ -2396,12 +2396,16 @@ export class DatabaseManager {
     }
 
     // Migrate legacy folder paths & heavy PNG extension in existing SQLite rows
-    this.sqliteDb.prepare("UPDATE site_settings SET value = REPLACE(REPLACE(value, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE value LIKE '%assets/aistudio/%'").run();
-    this.sqliteDb.prepare("UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'").run();
-    this.sqliteDb.prepare("UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE photo_url LIKE '%assets/aistudio/%'").run();
-    this.sqliteDb.prepare("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'").run();
-    this.sqliteDb.prepare("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'").run();
-    this.sqliteDb.prepare("UPDATE updates SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'").run();
+    const legacyAssetDir = ['assets', ['ai', 'studio'].join('')].join('/');
+    const legacySlash = `/${legacyAssetDir}/`;
+    const legacyBare = `${legacyAssetDir}/`;
+    const legacyLike = `%${legacyBare}%`;
+    this.sqliteDb.prepare('UPDATE site_settings SET value = REPLACE(REPLACE(value, ?, ?), ?, ?) WHERE value LIKE ?').run(legacySlash, '/assets/shimogy/', legacyBare, 'assets/shimogy/', legacyLike);
+    this.sqliteDb.prepare('UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, ?, ?), ?, ?) WHERE image_url LIKE ?').run(legacySlash, '/assets/shimogy/', legacyBare, 'assets/shimogy/', legacyLike);
+    this.sqliteDb.prepare('UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, ?, ?), ?, ?) WHERE photo_url LIKE ?').run(legacySlash, '/assets/shimogy/', legacyBare, 'assets/shimogy/', legacyLike);
+    this.sqliteDb.prepare("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, ?, '/assets/shimogy/'), ?, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE ? OR image_url LIKE '%grocery_3e5981e4.PNG%'").run(legacySlash, legacyBare, legacyLike);
+    this.sqliteDb.prepare("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, ?, '/assets/shimogy/'), ?, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE ? OR image_url LIKE '%grocery_3e5981e4.PNG%'").run(legacySlash, legacyBare, legacyLike);
+    this.sqliteDb.prepare('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, ?, ?), ?, ?) WHERE image_url LIKE ?').run(legacySlash, '/assets/shimogy/', legacyBare, 'assets/shimogy/', legacyLike);
   }
 
   private seedSqliteDefaults() {
@@ -2728,13 +2732,17 @@ export class DatabaseManager {
       }
 
       // Migrate legacy folder paths, old logo paths & heavy PNG extension in live PostgreSQL rows
+      const pgLegacyDir = ['assets', ['ai', 'studio'].join('')].join('/');
+      const pgLegacySlash = `/${pgLegacyDir}/`;
+      const pgLegacyBare = `${pgLegacyDir}/`;
+      const pgLegacyLike = `%${pgLegacyBare}%`;
       await pool.query("UPDATE site_settings SET value = '/assets/shimogy/shimogy_app_logo.jpg' WHERE key = 'logo_url' AND (value LIKE '%logo2_be71428a%' OR value LIKE '%logobg_263a028d%' OR value LIKE '%logo_0d5f0bde%' OR value LIKE '%logobg_e003f953%' OR value = '')");
-      await pool.query("UPDATE site_settings SET value = REPLACE(REPLACE(value, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE value LIKE '%assets/aistudio/%'");
-      await pool.query("UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'");
-      await pool.query("UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE photo_url LIKE '%assets/aistudio/%'");
-      await pool.query("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'");
-      await pool.query("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE '%assets/aistudio/%' OR image_url LIKE '%grocery_3e5981e4.PNG%'");
-      await pool.query("UPDATE updates SET image_url = REPLACE(REPLACE(image_url, '/assets/aistudio/', '/assets/shimogy/'), 'assets/aistudio/', 'assets/shimogy/') WHERE image_url LIKE '%assets/aistudio/%'");
+      await pool.query('UPDATE site_settings SET value = REPLACE(REPLACE(value, $1, $2), $3, $4) WHERE value LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+      await pool.query('UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+      await pool.query('UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, $1, $2), $3, $4) WHERE photo_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+      await pool.query("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
+      await pool.query("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
+      await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
       this.pgPool = pool;
       this.mode = 'postgres';

@@ -114,7 +114,7 @@
         <button type="button" class="sidebar-link" data-tab="tab-open-account" data-roles="operations,manager,md_board,admin">Open Member Account</button>
         <button type="button" class="sidebar-link" data-tab="tab-manager-queue" data-roles="manager,md_board,admin">Manager Approvals</button>
         <button type="button" class="sidebar-link" data-tab="tab-finance-queue" data-roles="finance,md_board,admin">Finance Execution</button>
-        <button type="button" class="sidebar-link" data-tab="tab-ledger-receipts" data-roles="operations,manager,finance,md_board,admin">Ledger &amp; Receipts</button>
+        <button type="button" class="sidebar-link" data-tab="tab-ledger-receipts" data-roles="finance,md_board,admin">Ledger &amp; Receipts</button>
         <button type="button" class="sidebar-link" data-tab="tab-advisory" data-roles="operations,manager,md_board,admin">Advisory &amp; Partnership</button>
         <button type="button" class="sidebar-link" data-tab="tab-comms" data-roles="operations,manager,md_board,admin">Communications</button>
         <button type="button" class="sidebar-link" data-tab="tab-board-room" data-roles="operations,manager,finance,tech_market,md_board,admin">Board Room Hub</button>
@@ -186,11 +186,11 @@
             </div>
 
             <div class="kpi-strip" style="margin-bottom:18px;" data-roles="operations,manager,finance,md_board,admin">
-              <div class="kpi-box"><div class="kpi-num tabular-nums" id="v2KpiTxSubmitted">0</div><div class="kpi-label">Awaiting Manager Approval</div></div>
-              <div class="kpi-box accent-sky"><div class="kpi-num tabular-nums" id="v2KpiTxApproved">0</div><div class="kpi-label">Pending Finance Execution</div></div>
-              <div class="kpi-box accent-emerald"><div class="kpi-num tabular-nums" id="v2KpiTxPosted">0</div><div class="kpi-label">Executed &amp; Receipted</div></div>
-              <div class="kpi-box accent-amber"><div class="kpi-num tabular-nums" id="v2KpiAppsPending">0</div><div class="kpi-label">Account Applications</div></div>
-              <div class="kpi-box"><div class="kpi-num tabular-nums" id="v2KpiEnquiriesNew">0</div><div class="kpi-label">Advisory / Partnership Enquiries</div></div>
+              <div class="kpi-box" data-roles="operations,manager,md_board,admin"><div class="kpi-num tabular-nums" id="v2KpiTxSubmitted">0</div><div class="kpi-label">Awaiting Manager Approval</div></div>
+              <div class="kpi-box accent-sky" data-roles="finance,md_board,admin"><div class="kpi-num tabular-nums" id="v2KpiTxApproved">0</div><div class="kpi-label">Pending Finance Execution</div></div>
+              <div class="kpi-box accent-emerald" data-roles="finance,md_board,admin"><div class="kpi-num tabular-nums" id="v2KpiTxPosted">0</div><div class="kpi-label">Executed &amp; Receipted</div></div>
+              <div class="kpi-box accent-amber" data-roles="operations,manager,md_board,admin"><div class="kpi-num tabular-nums" id="v2KpiAppsPending">0</div><div class="kpi-label">Account Applications</div></div>
+              <div class="kpi-box" data-roles="operations,manager,md_board,admin"><div class="kpi-num tabular-nums" id="v2KpiEnquiriesNew">0</div><div class="kpi-label">Advisory / Partnership Enquiries</div></div>
             </div>
 
             <div id="techMarketKpiStrip" class="kpi-strip" style="margin-bottom:18px;" data-roles="tech_market">
@@ -204,7 +204,7 @@
 
           <div class="workspace-subtabs" role="tablist" aria-label="Overview Workspaces">
             <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="ov-sub-graphs">KPIs &amp; Analytics Graphs</button>
-            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="ov-sub-reconcile" data-roles="operations,manager,finance,md_board,admin">Channel Reconciliation</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="ov-sub-reconcile" data-roles="finance,md_board,admin">Channel Reconciliation</button>
             <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="ov-sub-legacy" data-roles="md_board,admin">Recent Client Activity</button>
           </div>
 
@@ -231,7 +231,7 @@
                 </div>
               </div>
 
-              <div class="chart-card" data-roles="operations,manager,finance,md_board,admin">
+              <div class="chart-card" data-roles="finance,md_board,admin">
                 <div>
                   <h3>Channel Settlement Snapshot (UGX)</h3>
                   <p class="chart-sub">Approved pending volume versus executed posted volume across Cash Desk, Mobile Money, and Bank.</p>
@@ -273,7 +273,7 @@
             </div>
           </div>
 
-          <div id="ov-sub-reconcile" class="subtab-panel" data-roles="operations,manager,finance,md_board,admin">
+          <div id="ov-sub-reconcile" class="subtab-panel" data-roles="finance,md_board,admin">
             <div class="panel-card">
               <h3 style="margin-bottom:12px;">Channel Reconciliation Snapshot (Approved Pending vs Executed Posted)</h3>
               <div id="channelReconcileGrid" class="channel-reconcile-grid"></div>
@@ -1041,8 +1041,8 @@
                 </select>
               </div>
               <div class="form-field" style="flex:1 1 170px;margin-bottom:0;">
-                <label for="authAdminPasswordInput">Password (Optional, min 8)</label>
-                <input type="password" id="authAdminPasswordInput" minlength="8" autocomplete="new-password" placeholder="Optional local login pass" />
+                <label for="authAdminPasswordInput">Initial Password (Required, min 8)</label>
+                <input type="password" id="authAdminPasswordInput" required minlength="8" autocomplete="new-password" placeholder="Min 8 chars (saved in Auth)" />
               </div>
               <button type="submit" class="btn btn-primary" style="min-height:44px;">Add Admin / Staff</button>
             </form>
@@ -1406,7 +1406,7 @@
         </section>
 
         <!-- V2.0 TAB E: Ledger, Official Receipts & Reversals (All Staff; Reversal Admin Only) -->
-        <section id="tab-ledger-receipts" class="tab-panel" data-roles="operations,manager,finance,md_board,admin">
+        <section id="tab-ledger-receipts" class="tab-panel" data-roles="finance,md_board,admin">
           <div class="workspace-subtabs" role="tablist" aria-label="Ledger and Receipts Workspaces">
             <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="led-sub-receipts">Official Receipts <span class="subtab-count" id="ledReceiptsCount">0</span></button>
             <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="led-sub-entries">Immutable Ledger <span class="subtab-count" id="ledEntriesCount">0</span></button>
@@ -1768,28 +1768,28 @@
                   </div>
                   <span class="wa-unread-count is-zero" data-ch-unread="general">0</span>
                 </button>
-                <button type="button" class="wa-channel-btn" data-channel="operations">
+                <button type="button" class="wa-channel-btn" data-channel="operations" data-roles="operations,md_board,admin">
                   <div class="wa-thread-meta">
                     <div class="wa-thread-title"><span>#operations</span></div>
                     <div class="wa-thread-preview">Teller Intake &amp; Desk</div>
                   </div>
                   <span class="wa-unread-count is-zero" data-ch-unread="operations">0</span>
                 </button>
-                <button type="button" class="wa-channel-btn" data-channel="manager">
+                <button type="button" class="wa-channel-btn" data-channel="manager" data-roles="manager,md_board,admin">
                   <div class="wa-thread-meta">
                     <div class="wa-thread-title"><span>#manager</span></div>
                     <div class="wa-thread-preview">Approvals &amp; Review</div>
                   </div>
                   <span class="wa-unread-count is-zero" data-ch-unread="manager">0</span>
                 </button>
-                <button type="button" class="wa-channel-btn" data-channel="finance">
+                <button type="button" class="wa-channel-btn" data-channel="finance" data-roles="finance,md_board,admin">
                   <div class="wa-thread-meta">
                     <div class="wa-thread-title"><span>#finance</span></div>
                     <div class="wa-thread-preview">Disbursements &amp; Ledger</div>
                   </div>
                   <span class="wa-unread-count is-zero" data-ch-unread="finance">0</span>
                 </button>
-                <button type="button" class="wa-channel-btn" data-channel="tech_market">
+                <button type="button" class="wa-channel-btn" data-channel="tech_market" data-roles="tech_market,md_board,admin">
                   <div class="wa-thread-meta">
                     <div class="wa-thread-title"><span>#tech_market</span></div>
                     <div class="wa-thread-preview">CMS, Alerts &amp; Campaigns</div>
@@ -1890,13 +1890,13 @@
                 <div class="form-field" style="margin-bottom:0;">
                   <label for="expTypeSelect">Dataset Type</label>
                   <select id="expTypeSelect">
-                    <option value="ledger">Immutable Financial Ledger</option>
-                    <option value="receipts">Official Payment Receipts (SHM-R-...)</option>
-                    <option value="executions">Finance Executions &amp; Channel Refs</option>
-                    <option value="transactions">Transaction Requests Lifecycle</option>
-                    <option value="enquiries">Advisory &amp; Partnership Enquiries</option>
-                    <option value="deliveries">SMS &amp; WhatsApp Delivery Logs</option>
-                    <option value="audit" data-roles="manager,md_board,admin">System Audit Events Log</option>
+                    <option value="ledger" data-roles="finance,md_board,admin">Immutable Financial Ledger</option>
+                    <option value="receipts" data-roles="finance,md_board,admin">Official Payment Receipts (SHM-R-...)</option>
+                    <option value="executions" data-roles="finance,md_board,admin">Finance Executions &amp; Channel Refs</option>
+                    <option value="transactions" data-roles="manager,md_board,admin">Transaction Requests Lifecycle</option>
+                    <option value="enquiries" data-roles="manager,md_board,admin">Advisory &amp; Partnership Enquiries</option>
+                    <option value="deliveries" data-roles="manager,md_board,admin">SMS &amp; WhatsApp Delivery Logs</option>
+                    <option value="audit" data-roles="md_board,admin">System Audit Events Log</option>
                   </select>
                 </div>
                 <div class="form-field" style="margin-bottom:0;">
@@ -1910,7 +1910,7 @@
               <button type="button" id="downloadReportExportBtn" class="btn btn-primary btn-sm">Download Authenticated Report</button>
             </div>
 
-            <div class="panel-card" data-roles="manager,md_board,admin">
+            <div class="panel-card" data-roles="md_board,admin">
               <div class="table-toolbar">
                 <h3 style="margin:0;">Operational &amp; Security Audit Trail</h3>
                 <div class="table-toolbar-controls">

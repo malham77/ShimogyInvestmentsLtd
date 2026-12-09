@@ -128,7 +128,77 @@
     var r = String(role || '').trim().toLowerCase();
     if (r === 'admin' || r === 'md_board' || r === 'md' || r === 'board') return 'md_board';
     if (r === 'tech' || r === 'marketing' || r === 'tech_market' || r === 'tech_marketing') return 'tech_market';
+    if (r === 'ops' || r === 'teller' || r === 'operations') return 'operations';
     return r;
+  }
+
+  function isStaffChannelAllowed(role, channel) {
+    var ch = String(channel || '').trim().toLowerCase();
+    if (['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership'].indexOf(ch) === -1) return false;
+    if (isMdOrAdmin(role)) return true;
+    return ch === 'general' || ch === normalizeDeptKey(role);
+  }
+
+  function filterBoardRoomMessages(rows, dept, userId, isAdmin) {
+    if (isAdmin) return rows || [];
+    var byId = {};
+    (rows || []).forEach(function (r) { if (r && r.id) byId[String(r.id)] = r; });
+    var canSee = function (r) {
+      var tgt = String(r.target_department || 'all').trim().toLowerCase();
+      var sndRole = normalizeDeptKey(r.sender_role || '');
+      return tgt === 'all' || tgt === dept || sndRole === dept || Number(r.sender_id) === Number(userId);
+    };
+    return (rows || []).filter(function (r) {
+      if (canSee(r)) return true;
+      if (r.parent_id && byId[String(r.parent_id)] && canSee(byId[String(r.parent_id)])) return true;
+      return false;
+    });
+  }
+
+  function provisionSupabaseStaffAccount(email, password, name, role, staffCode) {
+    var cleanEmail = String(email || '').trim().toLowerCase();
+    var rawPass = String(password || '');
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return Promise.resolve({ ok: false, status: 400, error: 'Valid staff email address is required.' });
+    }
+    if (rawPass.length < 8) {
+      return Promise.resolve({ ok: false, status: 400, error: 'An initial password of at least 8 characters is required to register the staff user in Auth.' });
+    }
+    var dept = normalizeDeptKey(role);
+    return authRequest('signup', 'POST', {
+      email: cleanEmail,
+      password: rawPass,
+      data: {
+        full_name: name || 'SHIMOGY Staff',
+        name: name || 'SHIMOGY Staff',
+        role: role,
+        department: dept,
+        staff_code: staffCode || '',
+        account_type: 'staff'
+      }
+    }).then(function (authRes) {
+      var d = authRes.data || {};
+      var uObj = (d.user && typeof d.user === 'object') ? d.user : d;
+      var msg = String(d.msg || d.error_description || d.message || d.error || '');
+      var obfuscatedDup = authRes.ok && Array.isArray(uObj.identities) && uObj.identities.length === 0;
+      if (!authRes.ok || obfuscatedDup) {
+        if (obfuscatedDup || /already registered|already exists|duplicate|user_already_exists/i.test(msg)) {
+          return authRequest('token?grant_type=password', 'POST', { email: cleanEmail, password: rawPass }).then(function (chk) {
+            var chkMsg = String((chk.data && (chk.data.msg || chk.data.error_description || chk.data.error)) || '');
+            if (chk.ok) return { ok: true, emailConfirmed: true, alreadyExisted: true };
+            if (/not confirmed/i.test(chkMsg)) return { ok: true, emailConfirmed: false, alreadyExisted: true };
+            return {
+              ok: false,
+              status: 409,
+              error: 'This email is already registered in Auth with a different password. Use Password Reset or enter its matching Auth password.'
+            };
+          });
+        }
+        return { ok: false, status: authRes.status || 400, error: msg || 'Could not register staff account in Auth.' };
+      }
+      var confirmed = Boolean(d.access_token || (d.session && d.session.access_token) || uObj.email_confirmed_at || uObj.confirmed_at);
+      return { ok: true, emailConfirmed: confirmed, alreadyExisted: false };
+    });
   }
 
   function normalizeLogoPath(val) {
@@ -843,7 +913,11 @@
       }
       return authRequest('token?grant_type=password', 'POST', { email: adminEmail, password: adminPass }).then(function (authRes) {
         if (!authRes.ok || !authRes.data || !authRes.data.access_token || !authRes.data.user) {
-          return { status: 401, data: { error: 'Invalid Supabase Auth email or password.' } };
+          var authErrMsg = String((authRes.data && (authRes.data.msg || authRes.data.error_description || authRes.data.error)) || '');
+          if (/not confirmed/i.test(authErrMsg)) {
+            return { status: 403, data: { error: 'Please confirm your staff email address via the verification link sent to ' + adminEmail + ' before signing in.' } };
+          }
+          return { status: 401, data: { error: 'Invalid staff email or password.' } };
         }
         var jwt = authRes.data.access_token;
         var user = authRes.data.user;
@@ -1499,23 +1573,30 @@
         if (!['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(addRole)) addRole = 'admin';
         var addPhone = String(b.phone || '').trim().slice(0, 40);
         var addLimit = Math.max(0, Math.round(Number(b.approval_limit || 0) || 0));
-        if (!addEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addEmail)) {
-          return Promise.resolve({ status: 400, data: { error: 'Please enter a valid administrator email address.' } });
-        }
+        var addPass = String(b.password || '').trim();
         var genStaffCode = 'STF-' + addRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
-        return restPost('admin_users', {
-          email: addEmail,
-          name: addName,
-          password_hash: 'supabase_auth',
-          role: addRole,
-          approval_limit: addLimit,
-          is_active: 1,
-          phone: addPhone,
-          staff_code: genStaffCode
-        }, tokenInfo).then(function (r) {
-          if (!r.ok) return { status: r.status, data: r.data };
-          var row = Array.isArray(r.data) && r.data[0] ? r.data[0] : { id: Date.now(), email: addEmail, name: addName, role: addRole, is_active: 1, staff_code: genStaffCode };
-          return { status: 201, data: row };
+        return provisionSupabaseStaffAccount(addEmail, addPass, addName, addRole, genStaffCode).then(function (prov) {
+          if (!prov.ok) return { status: prov.status || 400, data: { error: prov.error } };
+          return restPost('admin_users', {
+            email: addEmail,
+            name: addName,
+            password_hash: 'supabase_auth',
+            role: addRole,
+            approval_limit: addLimit,
+            is_active: 1,
+            phone: addPhone,
+            staff_code: genStaffCode
+          }, tokenInfo).then(function (r) {
+            if (!r.ok) return { status: r.status, data: r.data };
+            var row = Array.isArray(r.data) && r.data[0] ? r.data[0] : { id: Date.now(), email: addEmail, name: addName, role: addRole, is_active: 1, staff_code: genStaffCode };
+            return {
+              status: 201,
+              data: Object.assign({}, row, {
+                supabaseAuthCreated: true,
+                emailConfirmationRequired: !prov.emailConfirmed
+              })
+            };
+          });
         });
       }
 
@@ -1698,7 +1779,7 @@
             var isTechMkt = sDept === 'tech_market';
             var isOpsMgr = sDept === 'operations' || sDept === 'manager';
             return Promise.all([
-              restRaw('GET', 'site_settings?select=key,value', undefined, tokenInfo),
+              (isMdAdm || isTechMkt) ? restRaw('GET', 'site_settings?select=key,value', undefined, tokenInfo) : Promise.resolve({ ok: true, data: [] }),
               isMdAdm ? restGet('members?order=id.desc', tokenInfo) : Promise.resolve([]),
               isMdAdm ? restGet('investments?order=id.desc', tokenInfo) : Promise.resolve([]),
               isMdAdm ? restGet('savings?order=id.desc', tokenInfo) : Promise.resolve([]),
@@ -2683,48 +2764,88 @@
           return Promise.all([
             restGet('services_catalogue?order=sort_order.asc', tokenInfo),
             restGet('transaction_routing_rules?order=transaction_type.asc', tokenInfo),
-            (isSbMd || isSbOps || isSbMgr) ? restGet('members?select=id,name,phone,group_name,balance,total_invested,status,age_verified,created_at&order=id.desc', tokenInfo) : Promise.resolve([]),
+            (isSbMd || isSbOps || isSbMgr) ? restGet('members?select=id,name,phone,status&order=id.desc', tokenInfo) : Promise.resolve([]),
             !isSbTech ? restGet('accounts?order=id.desc', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('account_applications?order=id.desc&limit=150', tokenInfo) : Promise.resolve([]),
             !isSbTech ? restGet('transaction_requests?order=id.desc&limit=200', tokenInfo) : Promise.resolve([]),
-            (isSbMd || isSbFin || isSbMgr) ? restGet('finance_executions?order=id.desc&limit=150', tokenInfo) : Promise.resolve([]),
-            !isSbTech ? restGet('ledger_entries?order=id.desc&limit=250', tokenInfo) : Promise.resolve([]),
-            !isSbTech ? restGet('receipts?order=id.desc&limit=200', tokenInfo) : Promise.resolve([]),
-            (isSbMd || isSbFin) ? restGet('reversals?order=id.desc&limit=100', tokenInfo) : Promise.resolve([]),
+            (isSbMd || isSbFin) ? restGet('finance_executions?order=id.desc&limit=150', tokenInfo) : Promise.resolve([]),
+            (isSbMd || isSbFin) ? restGet('ledger_entries?order=id.desc&limit=250', tokenInfo) : Promise.resolve([]),
+            (isSbMd || isSbFin || isSbOps) ? restGet('receipts?order=id.desc&limit=200', tokenInfo) : Promise.resolve([]),
+            isSbMd ? restGet('reversals?order=id.desc&limit=100', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('advisory_enquiries?order=id.desc&limit=150', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('communications_consent?order=id.desc&limit=200', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('message_templates?order=id.asc', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('message_campaigns?order=id.desc&limit=80', tokenInfo) : Promise.resolve([]),
             (isSbMd || isSbOps || isSbMgr) ? restGet('message_deliveries?order=id.desc&limit=200', tokenInfo) : Promise.resolve([]),
-            (isSbMd || isSbMgr) ? restGet('audit_events?order=id.desc&limit=250', tokenInfo) : Promise.resolve([]),
-            restGet(isSbMd ? 'admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code,created_at&order=id.asc' : 'admin_users?select=id,name,role,staff_code,is_active&order=id.asc', tokenInfo),
+            isSbMd ? restGet('audit_events?order=id.desc&limit=250', tokenInfo) : Promise.resolve([]),
+            isSbMd ? restGet('admin_users?select=id,email,name,role,approval_limit,is_active,phone,staff_code,created_at&order=id.asc', tokenInfo) : Promise.resolve([]),
             restGet('board_room_messages?order=id.desc&limit=150', tokenInfo)
           ]).then(function (p) {
-            var members = (p[2] || []).map(sanitizeMember);
-            var accounts = p[3] || [];
+            var rawMembers = (p[2] || []).map(sanitizeMember);
+            var members = isSbMd
+              ? rawMembers
+              : rawMembers.map(function (m) { return { id: m.id, name: m.name, phone: m.phone, status: m.status }; });
+            var rawAccounts = p[3] || [];
             var acctApps = p[4] || [];
             var rawTxReqs = p[5] || [];
             var finExecs = p[6] || [];
             var ledgers = p[7] || [];
-            var receipts = p[8] || [];
+            var rawReceipts = p[8] || [];
             var enquiries = p[10] || [];
             var deliveries = p[14] || [];
             var audits = p[15] || [];
+            var boardRoomMsgs = filterBoardRoomMessages(p[17] || [], sbDept, staff.id, isSbMd);
+
+            var finStatuses = ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS', 'EXECUTED_POSTED', 'FAILED', 'EXECUTION_FAILED', 'RETURNED_FOR_CORRECTION', 'REVERSED'];
+            var opsStatuses = ['DRAFT', 'PENDING', 'SUBMITTED', 'RETURNED_FOR_CORRECTION'];
+            var scopedTx = rawTxReqs.filter(function (t) {
+              var st = String(t.status || '').toUpperCase();
+              if (isSbMd) return true;
+              if (isSbFin) return finStatuses.indexOf(st) !== -1;
+              if (isSbOps) return Number(t.created_by_id) === Number(staff.id) || opsStatuses.indexOf(st) !== -1;
+              if (isSbMgr) return st !== 'REVERSED';
+              return false;
+            });
+
+            var opsOwnMap = {};
+            scopedTx.forEach(function (t) {
+              if (Number(t.created_by_id) === Number(staff.id)) opsOwnMap[String(t.id)] = true;
+            });
+            var receipts = (isSbMd || isSbFin)
+              ? rawReceipts
+              : (isSbOps ? rawReceipts.filter(function (rc) { return rc.request_id && opsOwnMap[String(rc.request_id)]; }) : []);
+
             var rcpMap = {};
             receipts.forEach(function (rc) { if (rc.request_id) rcpMap[rc.request_id] = rc.receipt_number; });
-            var finStatuses = ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS', 'EXECUTED_POSTED', 'FAILED', 'EXECUTION_FAILED', 'RETURNED_FOR_CORRECTION', 'REVERSED'];
-            var txReqs = rawTxReqs
-              .filter(function (t) { return !isSbFin || finStatuses.indexOf(String(t.status || '')) !== -1; })
-              .map(function (t) { return Object.assign({}, t, { receipt_number: rcpMap[t.id] || t.receipt_number || '' }); });
-            var savTotal = 0, loanTotal = 0, invTotal = 0, cycTotal = 0;
-            accounts.forEach(function (a) {
-              var bNum = Math.round(Number(a.balance || 0));
-              var pt = String(a.product_type || '').toLowerCase();
-              if (pt.indexOf('loan') !== -1) loanTotal += bNum;
-              else if (pt.indexOf('invest') !== -1) invTotal += bNum;
-              else if (pt.indexOf('cycle') !== -1) cycTotal += bNum;
-              else savTotal += bNum;
+            var txReqs = scopedTx.map(function (t) {
+              return Object.assign({}, t, { receipt_number: rcpMap[t.id] || t.receipt_number || '' });
             });
+
+            var finMemMap = {};
+            txReqs.forEach(function (t) { if (t.member_id) finMemMap[String(t.member_id)] = true; });
+            var accounts = isSbMd
+              ? rawAccounts
+              : (isSbFin
+                  ? rawAccounts.filter(function (a) { return finMemMap[String(a.member_id)]; }).map(function (a) {
+                      return { id: a.id, account_number: a.account_number, member_id: a.member_id, member_name: a.member_name, product_type: a.product_type, status: a.status, balance: a.balance };
+                    })
+                  : ((isSbOps || isSbMgr)
+                      ? rawAccounts.map(function (a) {
+                          return { id: a.id, account_number: a.account_number, member_id: a.member_id, member_name: a.member_name, product_type: a.product_type, status: a.status };
+                        })
+                      : []));
+
+            var savTotal = 0, loanTotal = 0, invTotal = 0, cycTotal = 0;
+            if (isSbMd) {
+              rawAccounts.forEach(function (a) {
+                var bNum = Math.round(Number(a.balance || 0));
+                var pt = String(a.product_type || '').toLowerCase();
+                if (pt.indexOf('loan') !== -1) loanTotal += bNum;
+                else if (pt.indexOf('invest') !== -1) invTotal += bNum;
+                else if (pt.indexOf('cycle') !== -1) cycTotal += bNum;
+                else savTotal += bNum;
+              });
+            }
             var smsList = deliveries.filter(function (d) { return d.channel === 'SMS'; });
             var smsOk = smsList.filter(function (d) { return d.delivery_status === 'SENT'; }).length;
             var normChCode = function (v) {
@@ -2741,34 +2862,36 @@
               'Mobile Money': { count: 0, total_ugx: 0 },
               Bank: { count: 0, total_ugx: 0 }
             };
-            txReqs.forEach(function (tr) {
-              if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(tr.status) !== -1) {
-                var k = normChCode(tr.proposed_channel);
-                channelRec[k].pending_count += 1;
-                channelRec[k].pending_amount += Math.round(Number(tr.amount || 0));
-              }
-            });
-            finExecs.forEach(function (fx) {
-              if (fx.status !== 'EXECUTED_POSTED') return;
-              var code = normChCode(fx.actual_channel);
-              var disp = code === 'CASH' ? 'Cash' : (code === 'BANK' ? 'Bank' : 'Mobile Money');
-              var amt = Math.round(Number(fx.actual_amount || 0));
-              channelRec[code].posted_count += 1;
-              channelRec[code].posted_amount += amt;
-              channelRec[disp].count += 1;
-              channelRec[disp].total_ugx += amt;
-            });
+            if (isSbMd || isSbFin) {
+              txReqs.forEach(function (tr) {
+                if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(tr.status) !== -1) {
+                  var k = normChCode(tr.proposed_channel);
+                  channelRec[k].pending_count += 1;
+                  channelRec[k].pending_amount += Math.round(Number(tr.amount || 0));
+                }
+              });
+              finExecs.forEach(function (fx) {
+                if (fx.status !== 'EXECUTED_POSTED') return;
+                var code = normChCode(fx.actual_channel);
+                var disp = code === 'CASH' ? 'Cash' : (code === 'BANK' ? 'Bank' : 'Mobile Money');
+                var amt = Math.round(Number(fx.actual_amount || 0));
+                channelRec[code].posted_count += 1;
+                channelRec[code].posted_amount += amt;
+                channelRec[disp].count += 1;
+                channelRec[disp].total_ugx += amt;
+              });
+            }
             var pendTx = isSbFin ? 0 : txReqs.filter(function (t) { return t.status === 'PENDING' || t.status === 'SUBMITTED'; }).length;
-            var pendAcct = acctApps.filter(function (a) { return a.status === 'PENDING_MANAGER' || a.status === 'PENDING_MANAGER_APPROVAL'; }).length;
-            var awaitFin = txReqs.filter(function (t) { return ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(t.status) !== -1; }).length;
-            var postedTx = txReqs.filter(function (t) { return t.status === 'EXECUTED_POSTED'; }).length;
-            var newEnq = enquiries.filter(function (e) { return String(e.status || 'NEW').toUpperCase() === 'NEW'; }).length;
+            var pendAcct = isSbFin ? 0 : acctApps.filter(function (a) { return a.status === 'PENDING_MANAGER' || a.status === 'PENDING_MANAGER_APPROVAL'; }).length;
+            var awaitFin = (isSbMd || isSbFin) ? txReqs.filter(function (t) { return ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(t.status) !== -1; }).length : 0;
+            var postedTx = (isSbMd || isSbFin) ? txReqs.filter(function (t) { return t.status === 'EXECUTED_POSTED'; }).length : 0;
+            var newEnq = isSbFin ? 0 : enquiries.filter(function (e) { return String(e.status || 'NEW').toUpperCase() === 'NEW'; }).length;
             return {
               status: 200,
               data: {
                 staffUser: staff,
                 kpis: {
-                  activeMembers: isSbFin ? 0 : members.filter(function (m) { return String(m.status || 'active').toLowerCase() === 'active'; }).length,
+                  activeMembers: (isSbMd || isSbOps || isSbMgr) ? members.filter(function (m) { return String(m.status || 'active').toLowerCase() === 'active'; }).length : 0,
                   totalSavingsLedger: savTotal,
                   totalLoanPortfolio: loanTotal,
                   totalInvestmentsLedger: invTotal,
@@ -2778,7 +2901,7 @@
                   pendingApprovals: pendTx + pendAcct,
                   awaitingFinance: awaitFin,
                   exceptionsCount: txReqs.filter(function (t) { return t.status === 'FAILED' || t.status === 'RETURNED_FOR_CORRECTION'; }).length,
-                  executedToday: finExecs.filter(function (f) { return f.status === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').indexOf(todayISO()) === 0; }).length,
+                  executedToday: (isSbMd || isSbFin) ? finExecs.filter(function (f) { return f.status === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').indexOf(todayISO()) === 0; }).length : 0,
                   auditEventsCount: audits.length,
                   receiptsCount: receipts.length,
                   smsDeliveryRate: smsList.length ? Math.round((smsOk / smsList.length) * 1000) / 10 : 100,
@@ -2805,7 +2928,7 @@
                 campaigns: p[13] || [],
                 deliveries: deliveries,
                 auditEvents: audits,
-                boardRoomMessages: p[17] || [],
+                boardRoomMessages: boardRoomMsgs,
                 staffUsers: p[16] || [],
                 clientChatUnreadCount: 0,
                 onlineStaffUsers: [staff],
@@ -2817,7 +2940,12 @@
 
         if (pathOnly === '/api/staff/board-room' && verb === 'GET') {
           return restGet('board_room_messages?order=id.desc&limit=150', tokenInfo).then(function (rows) {
-            return { status: 200, data: { messages: rows || [] } };
+            return {
+              status: 200,
+              data: {
+                messages: filterBoardRoomMessages(rows || [], normalizeDeptKey(staff.role), staff.id, isMdOrAdmin(staff.role))
+              }
+            };
           });
         }
 
@@ -2849,14 +2977,24 @@
 
         var mBrdSb = pathOnly.match(/^\/api\/staff\/board-room\/(\d+)$/);
         if (mBrdSb && verb === 'PUT') {
-          var nextBrSt = String(b.status || 'RESOLVED').trim().toUpperCase();
-          return restPatch('board_room_messages?id=eq.' + mBrdSb[1], {
-            status: nextBrSt,
-            resolved_by_name: nextBrSt === 'RESOLVED' ? staff.name : undefined,
-            resolved_at: nextBrSt === 'RESOLVED' ? nowTimestampISO() : undefined,
-            updated_at: nowTimestampISO()
-          }, tokenInfo).then(function (r) {
-            return r.ok ? { status: 200, data: { message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+          return restGet('board_room_messages?id=eq.' + mBrdSb[1] + '&limit=1', tokenInfo).then(function (rows) {
+            var curBr = rows && rows[0];
+            if (!curBr) return { status: 404, data: { error: 'Board room thread not found.' } };
+            var mySbDept = normalizeDeptKey(staff.role);
+            var tgtDept = String(curBr.target_department || 'all').trim().toLowerCase();
+            var sndDept = normalizeDeptKey(curBr.sender_role || '');
+            if (!isMdOrAdmin(staff.role) && tgtDept !== 'all' && tgtDept !== mySbDept && sndDept !== mySbDept && Number(curBr.sender_id) !== Number(staff.id)) {
+              return { status: 403, data: { error: 'Access denied: this Board Room memo belongs to another department.' } };
+            }
+            var nextBrSt = String(b.status || 'RESOLVED').trim().toUpperCase();
+            return restPatch('board_room_messages?id=eq.' + mBrdSb[1], {
+              status: nextBrSt,
+              resolved_by_name: nextBrSt === 'RESOLVED' ? staff.name : undefined,
+              resolved_at: nextBrSt === 'RESOLVED' ? nowTimestampISO() : undefined,
+              updated_at: nowTimestampISO()
+            }, tokenInfo).then(function (r) {
+              return r.ok ? { status: 200, data: { message: (r.data && r.data[0]) || {} } } : { status: r.status, data: r.data };
+            });
           });
         }
 
@@ -2932,21 +3070,32 @@
           var uEmail = String(b.email || '').trim().toLowerCase();
           var uName = String(b.name || '').trim();
           var uRole = String(b.role || 'operations').trim().toLowerCase();
+          var uPass = String(b.password || '').trim();
           if (!uEmail || !uName) return { status: 400, data: { error: 'Name and email are required.' } };
           var stfCode = 'STF-' + uRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
-          return restPost('admin_users', {
-            email: uEmail,
-            name: uName,
-            password_hash: 'supabase_auth',
-            role: uRole,
-            approval_limit: Math.max(0, Math.round(Number(b.approval_limit || 0) || 0)),
-            is_active: 1,
-            phone: String(b.phone || '').trim(),
-            staff_code: stfCode
-          }, tokenInfo).then(function (r) {
-            if (!r.ok) return { status: r.status, data: r.data };
-            writeAuditSb(staff, 'STAFF_USER_CREATED', 'admin_users', uEmail, '', { role: uRole });
-            return { status: 201, data: (r.data && r.data[0]) || { email: uEmail, name: uName, role: uRole, staff_code: stfCode } };
+          return provisionSupabaseStaffAccount(uEmail, uPass, uName, uRole, stfCode).then(function (prov) {
+            if (!prov.ok) return { status: prov.status || 400, data: { error: prov.error } };
+            return restPost('admin_users', {
+              email: uEmail,
+              name: uName,
+              password_hash: 'supabase_auth',
+              role: uRole,
+              approval_limit: Math.max(0, Math.round(Number(b.approval_limit || 0) || 0)),
+              is_active: 1,
+              phone: String(b.phone || '').trim(),
+              staff_code: stfCode
+            }, tokenInfo).then(function (r) {
+              if (!r.ok) return { status: r.status, data: r.data };
+              writeAuditSb(staff, 'STAFF_USER_CREATED', 'admin_users', uEmail, '', { role: uRole });
+              var row = (r.data && r.data[0]) || { email: uEmail, name: uName, role: uRole, staff_code: stfCode };
+              return {
+                status: 201,
+                data: Object.assign({}, row, {
+                  supabaseAuthCreated: true,
+                  emailConfirmationRequired: !prov.emailConfirmed
+                })
+              };
+            });
           });
         }
 
@@ -3403,20 +3552,31 @@
             qFmt = String(qP.get('format') || 'csv').toLowerCase();
           } catch (_e) {}
           var sbRoleNorm = normalizeDeptKey(staff.role);
-          if (qType === 'audit' && sbRoleNorm !== 'manager' && !isMdOrAdmin(staff.role)) {
-            return { status: 403, data: { error: 'Access denied: Audit Trail downloads are restricted to Manager or MD & Board.' } };
+          var isSbAdminExp = isMdOrAdmin(staff.role);
+          if (sbRoleNorm !== 'manager' && sbRoleNorm !== 'finance' && !isSbAdminExp) {
+            return { status: 403, data: { error: 'Access denied: reports export is restricted.' } };
           }
-          if (qType === 'tx' && sbRoleNorm === 'tech_market') {
-            return { status: 403, data: { error: 'Access denied: Financial transaction exports are restricted.' } };
+          if (qType === 'audit' && !isSbAdminExp) {
+            return { status: 403, data: { error: 'Access denied: Audit Trail exports are restricted to Managing Director or Admin.' } };
+          }
+          if (['ledger', 'receipts', 'executions'].indexOf(qType) !== -1 && !isSbAdminExp && sbRoleNorm !== 'finance') {
+            return { status: 403, data: { error: 'Access denied: Only Finance or MD/Admin may export ledger, receipt, or execution datasets.' } };
+          }
+          if (['transactions', 'tx', 'enquiries', 'deliveries'].indexOf(qType) !== -1 && !isSbAdminExp && sbRoleNorm !== 'manager') {
+            return { status: 403, data: { error: 'Access denied: Only Manager or MD/Admin may export workflow, enquiry, or delivery datasets.' } };
           }
           var tblMap = {
             audit: 'audit_events?order=id.desc&limit=5000',
+            ledger: 'ledger_entries?order=id.desc&limit=5000',
+            executions: 'finance_executions?order=id.desc&limit=5000',
+            transactions: 'transaction_requests?order=id.desc&limit=5000',
             tx: 'transaction_requests?order=id.desc&limit=5000',
             accounts: 'accounts?order=id.desc&limit=5000',
             enquiries: 'advisory_enquiries?order=id.desc&limit=5000',
+            deliveries: 'message_deliveries?order=id.desc&limit=5000',
             receipts: 'receipts?order=id.desc&limit=5000'
           };
-          var targetQ = tblMap[qType] || tblMap.audit;
+          var targetQ = tblMap[qType] || tblMap.transactions;
           return restGet(targetQ, tokenInfo).then(function (rows) {
             var list = Array.isArray(rows) ? rows : [];
             writeAuditSb(staff, 'REPORT_EXPORTED', qType, qFmt.toUpperCase());
@@ -3439,19 +3599,21 @@
         if (pathOnly === '/api/staff/group-chat' && verb === 'GET') {
           var qChMatch = String(url.split('channel=')[1] || '').split('&')[0];
           var gcCh = decodeURIComponent(qChMatch || 'general').trim().toLowerCase();
-          if (gcCh === 'leadership' && !isMdOrAdmin(staff.role)) {
-            return { status: 403, data: { error: 'Access denied: #leadership channel is restricted to MD & Admin.' } };
+          var myChatDept = normalizeDeptKey(staff.role);
+          var isChatAdm = isMdOrAdmin(staff.role);
+          if (gcCh && gcCh !== 'all' && !isStaffChannelAllowed(staff.role, gcCh)) {
+            return { status: 403, data: { error: 'Access denied: #' + gcCh + ' channel is restricted to its department and Managing Director / Admin.' } };
           }
           var chFilter = gcCh && gcCh !== 'all'
             ? '&channel=eq.' + encodeURIComponent(gcCh)
-            : (!isMdOrAdmin(staff.role) ? '&channel=neq.leadership' : '');
+            : (!isChatAdm ? '&channel=in.(general,' + encodeURIComponent(myChatDept) + ')' : '');
           return restGet('staff_group_messages?order=id.desc&limit=100' + chFilter, tokenInfo).then(function (rows) {
             return {
               status: 200,
               data: {
                 messages: (Array.isArray(rows) ? rows : []).reverse(),
                 onlineUsers: [staff],
-                channels: ['general', 'operations', 'manager', 'finance', 'tech_market'].concat(isMdOrAdmin(staff.role) ? ['leadership'] : [])
+                channels: isChatAdm ? ['general', 'operations', 'manager', 'finance', 'tech_market', 'leadership'] : ['general', myChatDept]
               }
             };
           });
@@ -3459,8 +3621,8 @@
 
         if (pathOnly === '/api/staff/group-chat' && verb === 'POST') {
           var postCh = String(b.channel || 'general').trim().toLowerCase();
-          if (postCh === 'leadership' && !isMdOrAdmin(staff.role)) {
-            return { status: 403, data: { error: 'Access denied: #leadership channel is restricted to MD & Admin.' } };
+          if (!isStaffChannelAllowed(staff.role, postCh)) {
+            return { status: 403, data: { error: 'Access denied: You may only post in #general and your own department channel.' } };
           }
           var postMsg = String(b.message || '').trim().slice(0, 2000);
           var postAtt = sanitizeUrl(String(b.attachment_url || '').trim(), '', true);
@@ -3488,7 +3650,7 @@
           return restGet('staff_group_messages?id=eq.' + gcMsgId + '&limit=1', tokenInfo).then(function (rows) {
             var row = rows && rows[0];
             if (!row) return { status: 404, data: { error: 'Message not found.' } };
-            if (String(row.channel || '') === 'leadership' && !isMdOrAdmin(staff.role)) {
+            if (!isStaffChannelAllowed(staff.role, String(row.channel || ''))) {
               return { status: 403, data: { error: 'Access denied.' } };
             }
             if (verb === 'PUT') {

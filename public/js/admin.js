@@ -303,6 +303,15 @@
     return false;
   }
 
+  function isStaffChannelAllowed(role, channel) {
+    var ch = String(channel || 'general').trim().toLowerCase();
+    if (ch === 'general') return true;
+    if (isMdAdmin(role)) {
+      return ch === 'operations' || ch === 'manager' || ch === 'finance' || ch === 'tech_market' || ch === 'leadership';
+    }
+    return ch === normalizeRole(role);
+  }
+
   function activateSubtabInContainer(container, subtabId) {
     if (!container || !subtabId) return;
     var buttons = container.querySelectorAll('.subtab-btn[data-subtab]');
@@ -337,7 +346,7 @@
   }
 
   function applyRoleAccess() {
-    var user = state.staffUser || { role: 'md_board', name: 'Administrator', staff_code: 'STF-MD-001', approval_limit: 0 };
+    var user = state.staffUser || { role: 'operations', name: 'Staff', staff_code: 'STF', approval_limit: 0 };
     var role = normalizeRole(user.role || 'operations');
     var idBar = document.getElementById('staffIdentityBar');
     if (idBar) {
@@ -370,7 +379,15 @@
 
     var expSelect = document.getElementById('expTypeSelect');
     if (expSelect && expSelect.selectedOptions && expSelect.selectedOptions[0] && expSelect.selectedOptions[0].disabled) {
-      expSelect.value = 'ledger';
+      var firstValidOpt = Array.prototype.find.call(expSelect.options || [], function (opt) { return !opt.disabled; });
+      if (firstValidOpt) expSelect.value = firstValidOpt.value;
+    }
+
+    if (!isStaffChannelAllowed(role, activeStaffChannel)) {
+      activeStaffChannel = 'general';
+      document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-channel') === 'general');
+      });
     }
 
     var activePanel = document.querySelector('.tab-panel.active');
@@ -381,7 +398,7 @@
 
   // Sidebar & Tabs Navigation
   function switchTab(tabId, labelText) {
-    var role = state.staffUser ? normalizeRole(state.staffUser.role) : 'md_board';
+    var role = state.staffUser ? normalizeRole(state.staffUser.role) : 'operations';
     var target = document.getElementById(tabId);
     if (target && target.hasAttribute('data-roles') && !isRolePermitted(target.getAttribute('data-roles'), role)) {
       tabId = 'tab-overview';
@@ -478,21 +495,39 @@
     var gridColor = isDark ? 'rgba(148, 163, 184, 0.2)' : '#E2E8F0';
     var k = state.kpis || {};
 
-    if (pipeCanvas) {
+    var staffRole = state.staffUser ? normalizeRole(state.staffUser.role) : 'operations';
+    var isAdmin = isMdAdmin(state.staffUser && state.staffUser.role);
+
+    if (pipeCanvas && (isAdmin || staffRole === 'operations' || staffRole === 'manager' || staffRole === 'finance')) {
+      var pipeLabels = [];
+      var pipeData = [];
+      var pipeColors = [];
+      if (isAdmin) {
+        pipeLabels = ['Mgr Pending', 'Finance Queue', 'Posted', 'Account Apps', 'Advisory'];
+        pipeData = [Number(k.tx_submitted || 0), Number(k.tx_approved_pending || 0), Number(k.tx_posted || 0), Number(k.accounts_pending || 0), Number(k.enquiries_new || 0)];
+        pipeColors = ['#F59E0B', '#0EA5E9', '#10B981', '#2563EB', '#8B5CF6'];
+      } else if (staffRole === 'operations') {
+        pipeLabels = ['My/Pending Tx', 'Account Apps', 'Advisory'];
+        pipeData = [Number(k.tx_submitted || 0), Number(k.accounts_pending || 0), Number(k.enquiries_new || 0)];
+        pipeColors = ['#F59E0B', '#2563EB', '#8B5CF6'];
+      } else if (staffRole === 'manager') {
+        pipeLabels = ['Mgr Pending', 'Account Apps', 'Advisory'];
+        pipeData = [Number(k.tx_submitted || 0), Number(k.accounts_pending || 0), Number(k.enquiries_new || 0)];
+        pipeColors = ['#F59E0B', '#2563EB', '#8B5CF6'];
+      } else if (staffRole === 'finance') {
+        pipeLabels = ['Finance Queue', 'Executed & Receipted'];
+        pipeData = [Number(k.tx_approved_pending || 0), Number(k.tx_posted || 0)];
+        pipeColors = ['#0EA5E9', '#10B981'];
+      }
+
       adminTxPipelineChart = new window.Chart(pipeCanvas.getContext('2d'), {
         type: 'bar',
         data: {
-          labels: ['Mgr Pending', 'Finance Queue', 'Posted', 'Account Apps', 'Advisory'],
+          labels: pipeLabels,
           datasets: [{
             label: 'Operational Queue Count',
-            data: [
-              Number(k.tx_submitted || 0),
-              Number(k.tx_approved_pending || 0),
-              Number(k.tx_posted || 0),
-              Number(k.accounts_pending || 0),
-              Number(k.enquiries_new || 0)
-            ],
-            backgroundColor: ['#F59E0B', '#0EA5E9', '#10B981', '#2563EB', '#8B5CF6'],
+            data: pipeData,
+            backgroundColor: pipeColors,
             borderRadius: 6
           }]
         },
@@ -517,7 +552,7 @@
       });
     }
 
-    if (reconCanvas) {
+    if (reconCanvas && (isAdmin || staffRole === 'finance')) {
       var cr = state.channelReconciliation || {};
       var cashRec = cr.CASH || {};
       var momoRec = cr.MOMO || {};
@@ -1727,7 +1762,7 @@
   }
 
   function loadOverview(isInteractiveLogin) {
-    apiFetch('/api/staff/dashboard')
+    return apiFetch('/api/staff/dashboard')
       .then(function (staffData) {
         state.staffUser = staffData.staffUser || { role: 'operations', name: 'Staff', staff_code: 'STF' };
         state.kpis = staffData.kpis || {};
@@ -1776,27 +1811,39 @@
           window.ShimogyPWA.emitLiveRefreshHint('staff-sync');
         }
 
-        var roleNow = String(state.staffUser.role || '').toLowerCase();
-        var needsOverview = isMdAdmin(roleNow) || roleNow === 'tech_market' || roleNow === 'operations' || roleNow === 'manager';
+        var roleNow = normalizeRole(state.staffUser.role || 'operations');
+        var isAdminNow = isMdAdmin(state.staffUser.role);
+        var needsOverview = isAdminNow || roleNow === 'tech_market' || roleNow === 'operations' || roleNow === 'manager';
         if (needsOverview) {
           return apiFetch('/api/admin/overview')
             .then(function (data) {
               if (!data) return null;
               state = Object.assign(state, data);
-              renderOverview();
-              renderSettings();
-              renderHeroSlides();
-              renderTestimonials();
-              renderPlans();
-              renderPublicCycles();
-              renderUpdates();
-              renderMembers((document.getElementById('memberSearchInput') || {}).value || '');
-              renderPasswordChanges();
-              renderAdminLoans();
-              renderCycleExitRequests();
-              renderRequests();
-              renderDeletionRequests();
-              if (!isMdAdmin(roleNow)) return null;
+              if (isAdminNow) renderOverview();
+              if (isAdminNow || roleNow === 'tech_market') {
+                renderSettings();
+                renderHeroSlides();
+                renderTestimonials();
+                renderUpdates();
+              }
+              if (isAdminNow || roleNow === 'tech_market' || roleNow === 'operations' || roleNow === 'manager') {
+                renderPlans();
+                renderPublicCycles();
+              }
+              if (isAdminNow || roleNow === 'operations' || roleNow === 'manager') {
+                renderRequests();
+              }
+              if (isAdminNow) {
+                renderMembers((document.getElementById('memberSearchInput') || {}).value || '');
+                renderPasswordChanges();
+                renderAdminLoans();
+                renderCycleExitRequests();
+                renderDeletionRequests();
+              }
+              if (typeof window._renderShimogyV2All === 'function') {
+                window._renderShimogyV2All();
+              }
+              if (!isAdminNow) return null;
               return apiFetch('/api/admin/me').then(function (me) {
                 if (me && me.admin) {
                   state.currentAdminEmail = me.admin.email || '';
@@ -2847,19 +2894,22 @@
       var roleVal = roleEl ? roleEl.value : 'admin';
       var passVal = passEl ? passEl.value : '';
       if (!emailVal) return;
-      if (passVal && passVal.length < 8) {
-        showToast('Password must be at least 8 characters if specified.', true);
+      if (!passVal || passVal.length < 8) {
+        showToast('Initial password (at least 8 characters) is required so the account is saved in Auth.', true);
         return;
       }
-      var payload = { email: emailVal, name: nameVal || 'SHIMOGY Administrator', role: roleVal };
-      if (passVal) payload.password = passVal;
+      var payload = { email: emailVal, name: nameVal || 'SHIMOGY Administrator', role: roleVal, password: passVal };
       apiFetch('/api/admin/admins', {
         method: 'POST',
         body: JSON.stringify(payload)
       })
-        .then(function () {
+        .then(function (res) {
           authAdminsForm.reset();
-          showToast('Added ' + emailVal + ' (' + roleVal + ').', false);
+          if (res && res.emailConfirmationRequired) {
+            showToast('Added ' + emailVal + ' (' + roleVal + ') and registered in Auth. Ask user to confirm their email link.', false);
+          } else {
+            showToast('Added ' + emailVal + ' (' + roleVal + ') and saved in Auth.', false);
+          }
           loadAuthorizedAdmins();
           loadOverview();
         })
@@ -2986,7 +3036,7 @@
       }
       btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-staff-chat">Staff Chat</button>');
       btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-board-room">Board Room</button>');
-      if (role !== 'tech_market') {
+      if (role === 'finance' || adminOverride) {
         btns.push('<button type="button" class="btn btn-outline btn-sm v2-jump-btn" data-tab="tab-ledger-receipts">Receipts &amp; Ledger</button>');
       }
       quickWrap.innerHTML = btns.join('');
@@ -3058,8 +3108,9 @@
       return !memberId || String(a.member_id) === String(memberId);
     });
     accSel.innerHTML = '<option value="">-- General Member Profile --</option>' + accs.map(function (a) {
+      var balSuffix = (a.balance !== undefined && a.balance !== null) ? (' · ' + site.formatUGX(a.balance || 0)) : '';
       return '<option value="' + site.escapeHtml(a.id) + '" data-num="' + site.escapeHtml(a.account_number) + '">' +
-        site.escapeHtml(a.account_number + ' (' + a.product_type + ' · ' + site.formatUGX(a.balance || 0) + ')') + '</option>';
+        site.escapeHtml(a.account_number + ' (' + a.product_type + balSuffix + ')') + '</option>';
     }).join('');
     if (presetAccountId) accSel.value = String(presetAccountId);
     updateTxSummaryCard();
@@ -3724,7 +3775,10 @@
     var tbody = document.getElementById('v2EnquiriesTableBody');
     var assignSel = document.getElementById('enqEditAssigned');
     if (assignSel) {
-      assignSel.innerHTML = '<option value="">-- Unassigned --</option>' + (state.staffUsers || []).map(function (u) {
+      var assignableStaff = (state.staffUsers && state.staffUsers.length)
+        ? state.staffUsers
+        : (state.staffUser && state.staffUser.id ? [state.staffUser] : []);
+      assignSel.innerHTML = '<option value="">-- Unassigned --</option>' + assignableStaff.map(function (u) {
         return '<option value="' + site.escapeHtml(u.id) + '">' + site.escapeHtml(u.name + ' (' + u.role + ')') + '</option>';
       }).join('');
     }
@@ -4043,8 +4097,23 @@
   function renderBoardRoom() {
     var listEl = document.getElementById('boardRoomThreadsList');
     if (!listEl) return;
+    var deptFilterEl = document.getElementById('brFilterDept');
+    var myRole = state.staffUser ? normalizeRole(state.staffUser.role) : 'operations';
+    var adminView = isMdAdmin(state.staffUser && state.staffUser.role);
+    if (deptFilterEl) {
+      Array.prototype.forEach.call(deptFilterEl.options || [], function (opt) {
+        var val = String(opt.value || '').toLowerCase();
+        var allowedOpt = adminView || val === 'all' || val === myRole;
+        opt.disabled = !allowedOpt;
+        opt.hidden = !allowedOpt;
+      });
+      var curDeptVal = String(deptFilterEl.value || 'all').toLowerCase();
+      if (!adminView && curDeptVal !== 'all' && curDeptVal !== myRole) {
+        deptFilterEl.value = 'all';
+      }
+    }
     var q = ((document.getElementById('brSearchInput') || {}).value || '').trim().toLowerCase();
-    var deptFilter = ((document.getElementById('brFilterDept') || {}).value || 'all').toLowerCase();
+    var deptFilter = ((deptFilterEl || {}).value || 'all').toLowerCase();
     var stFilter = ((document.getElementById('brFilterStatus') || {}).value || 'all').toUpperCase();
 
     var allMsgs = state.boardRoomMessages || [];
@@ -4461,7 +4530,16 @@
           phone: phoneEl ? phoneEl.value.trim() : '',
           approval_limit: Number(document.getElementById('suApprovalLimit').value || 0)
         })
-      }).then(function () { suForm.reset(); showToast('Staff / admin user created.', false); loadOverview(); loadAuthorizedAdmins(); })
+      }).then(function (res) {
+        suForm.reset();
+        if (res && res.emailConfirmationRequired) {
+          showToast('Staff user created and registered in Auth. Ask user to confirm their email link.', false);
+        } else {
+          showToast('Staff / admin user created and saved in Auth.', false);
+        }
+        loadOverview();
+        loadAuthorizedAdmins();
+      })
         .catch(function (err) { showToast(err.message, true); });
     });
 
@@ -4845,7 +4923,7 @@
   function loadStaffGroupChat(channel) {
     var ch = channel || activeStaffChannel || 'general';
     if (!getToken() || !state.staffUser) return Promise.resolve();
-    if (ch === 'leadership' && !isMdAdmin(state.staffUser.role)) {
+    if (!isStaffChannelAllowed(state.staffUser.role, ch)) {
       ch = 'general';
       activeStaffChannel = 'general';
     }
@@ -5257,6 +5335,7 @@
 
         if ((data.type === 'staff:chat:message' || data.type === 'staff:chat:updated' || data.type === 'staff:chat:deleted') && data.message) {
           var ch = data.channel || data.message.channel || 'general';
+          if (state.staffUser && !isStaffChannelAllowed(state.staffUser.role, ch)) return;
           upsertStaffGroupMessage(ch, data.message);
           if (ch === activeStaffChannel && isTabVisible('tab-staff-chat')) {
             renderStaffGroupMessages(ch);
@@ -5366,8 +5445,8 @@
     document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var ch = btn.getAttribute('data-channel') || 'general';
-        if (ch === 'leadership' && state.staffUser && !isMdAdmin(state.staffUser.role)) {
-          showToast('Access restricted to MD / Board.', true);
+        if (state.staffUser && !isStaffChannelAllowed(state.staffUser.role, ch)) {
+          showToast('Access restricted to your own department channel and #general.', true);
           return;
         }
         activeStaffChannel = ch;
@@ -5388,7 +5467,10 @@
         var q = chSearch.value.trim().toLowerCase();
         document.querySelectorAll('#staffChatChannelsList .wa-channel-btn').forEach(function (btn) {
           var ch = btn.getAttribute('data-channel') || '';
-          if (ch === 'leadership' && state.staffUser && !isMdAdmin(state.staffUser.role)) return;
+          if (state.staffUser && !isStaffChannelAllowed(state.staffUser.role, ch)) {
+            btn.style.display = 'none';
+            return;
+          }
           btn.style.display = !q || btn.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
         });
       });
