@@ -168,13 +168,19 @@ app.use((req, res, next) => {
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com",
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https: http:",
-      "connect-src 'self' ws: wss: https://ihgfsvkcpgxklotjmokl.supabase.co https://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://*.tile.openstreetmap.org",
+      "connect-src 'self' ws: wss: https://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://*.tile.openstreetmap.org",
       "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
       "object-src 'none'",
       "base-uri 'self'"
     ].join('; ')
   );
-  if (req.path.startsWith('/api/') && !req.path.startsWith('/api/media/')) {
+  if (
+    req.path.startsWith('/api/') &&
+    !req.path.startsWith('/api/media/') &&
+    req.path !== '/api/site-data' &&
+    req.path !== '/api/site-data/meta' &&
+    req.path !== '/api/public-config'
+  ) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -184,6 +190,26 @@ app.use((req, res, next) => {
     res.setHeader('Cache-Control', 'public, max-age=86400');
   } else if (/\.(?:css|js)$/i.test(req.path)) {
     res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
+  }
+  next();
+});
+
+app.use((req, res, next) => {
+  const m = req.method.toUpperCase();
+  if (
+    m !== 'GET' &&
+    m !== 'HEAD' &&
+    m !== 'OPTIONS' &&
+    (req.path.startsWith('/api/admin/') ||
+      req.path.startsWith('/api/staff/services') ||
+      req.path === '/api/staff/limits' ||
+      req.path.startsWith('/api/requests'))
+  ) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateSiteDataCache();
+      }
+    });
   }
   next();
 });
@@ -338,8 +364,78 @@ const ALLOWED_SETTING_KEYS = new Set([
   'stats_hours',
   'risk_disclosure',
   'age_consent_policy',
+  'quick_updates_ticker',
+  'finance_simple_tx_limit',
+  'manager_expense_limit'
+]);
+
+const TECH_MARKET_ALLOWED_SETTINGS = new Set([
+  'about_mission',
+  'about_vision',
+  'about_story',
+  'stats_members',
+  'stats_capital',
+  'stats_years',
+  'stats_hours',
+  'risk_disclosure',
+  'age_consent_policy',
   'quick_updates_ticker'
 ]);
+
+const OPERATIONS_TEAM_KEYS = ['smart_loans', 'savings', 'investments', 'advisory', 'smart_cycles'] as const;
+const INTERNAL_EXPENSE_CATEGORIES = [
+  'Salary',
+  'Allowance',
+  'Utilities',
+  'Bonuses and Commission',
+  'Tax',
+  'Facilitations',
+  'Deductions'
+] as const;
+
+function deriveServiceTeam(serviceCode?: unknown, txType?: unknown, explicitTeam?: unknown): string {
+  const exp = String(explicitTeam || '').trim().toLowerCase();
+  if ((OPERATIONS_TEAM_KEYS as readonly string[]).includes(exp)) return exp;
+  const combined = `${String(serviceCode || '')} ${String(txType || '')}`.toLowerCase();
+  if (combined.includes('loan')) return 'smart_loans';
+  if (combined.includes('invest')) return 'investments';
+  if (combined.includes('cycle')) return 'smart_cycles';
+  if (combined.includes('advis') || combined.includes('consult') || combined.includes('partner') || combined.includes('fee')) {
+    return 'advisory';
+  }
+  return 'savings';
+}
+
+function escapeHtmlStr(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeSpreadsheetText(val: unknown): string {
+  let s = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return s;
+}
+
+async function getGovernanceLimits(): Promise<{ finance_simple_tx_limit: number; manager_expense_limit: number }> {
+  const rows = await db.all<{ key: string; value: string }>(
+    "SELECT key, value FROM site_settings WHERE key IN ('finance_simple_tx_limit', 'manager_expense_limit')"
+  );
+  let simpleLimit = 1000000;
+  let expenseLimit = 1000000;
+  for (const r of rows) {
+    const num = Math.round(Number(r.value));
+    if (r.key === 'finance_simple_tx_limit' && Number.isFinite(num) && num >= 0) simpleLimit = num;
+    if (r.key === 'manager_expense_limit' && Number.isFinite(num) && num >= 0) expenseLimit = num;
+  }
+  return { finance_simple_tx_limit: simpleLimit, manager_expense_limit: expenseLimit };
+}
 
 const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -959,21 +1055,26 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<{ uid: stri
   const apiKey = getFirebaseWebApiKey();
   const cleanToken = String(idToken || '').trim();
   if (!apiKey || !cleanToken) return null;
-  const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken: cleanToken })
-  });
-  if (!resp.ok) return null;
-  const data = (await resp.json()) as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string }> };
-  const u = data && Array.isArray(data.users) ? data.users[0] : null;
-  if (!u || !u.email || !u.emailVerified) return null;
-  return {
-    uid: String(u.localId || ''),
-    email: String(u.email).trim().toLowerCase(),
-    emailVerified: Boolean(u.emailVerified),
-    name: String(u.displayName || '').trim()
-  };
+  try {
+    const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: cleanToken }),
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string }> };
+    const u = data && Array.isArray(data.users) ? data.users[0] : null;
+    if (!u || !u.email || !u.emailVerified) return null;
+    return {
+      uid: String(u.localId || ''),
+      email: String(u.email).trim().toLowerCase(),
+      emailVerified: Boolean(u.emailVerified),
+      name: String(u.displayName || '').trim()
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface VerifiedSupabaseUser {
@@ -1049,7 +1150,8 @@ async function deleteSupabaseAuthUserByEmail(email: string): Promise<boolean> {
           apikey: serviceKey,
           Authorization: `Bearer ${serviceKey}`,
           Accept: 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(6000)
       }
     );
     if (!listResp.ok) return false;
@@ -1066,7 +1168,8 @@ async function deleteSupabaseAuthUserByEmail(email: string): Promise<boolean> {
         headers: {
           apikey: serviceKey,
           Authorization: `Bearer ${serviceKey}`
-        }
+        },
+        signal: AbortSignal.timeout(6000)
       });
       if (delResp.ok) deletedAny = true;
     }
@@ -1078,7 +1181,7 @@ async function deleteSupabaseAuthUserByEmail(email: string): Promise<boolean> {
 
 async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedSupabaseUser | null> {
   const jwt = String(accessToken || '').trim();
-  if (!jwt || !SUPABASE_ANON_KEY) return null;
+  if (!jwt || !SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
   const cacheKey = crypto.createHash('sha256').update(jwt).digest('hex');
   const cached = sbTokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -1091,7 +1194,8 @@ async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedS
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${jwt}`,
         Accept: 'application/json'
-      }
+      },
+      signal: AbortSignal.timeout(6000)
     });
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
@@ -1124,8 +1228,13 @@ async function verifySupabaseAuthPasswordDetailed(email: string, password: strin
   | { ok: false; emailNotConfirmed: boolean; errorCode: string; errorMessage: string }
 > {
   const cleanEmail = String(email || '').trim().toLowerCase();
-  if (!cleanEmail || !password || !SUPABASE_ANON_KEY) {
-    return { ok: false, emailNotConfirmed: false, errorCode: 'missing_credentials', errorMessage: 'Missing credentials.' };
+  if (!cleanEmail || !password || !SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return {
+      ok: false,
+      emailNotConfirmed: false,
+      errorCode: !SUPABASE_URL || !SUPABASE_ANON_KEY ? 'not_configured' : 'missing_credentials',
+      errorMessage: !SUPABASE_URL || !SUPABASE_ANON_KEY ? 'Supabase Auth is not configured.' : 'Missing credentials.'
+    };
   }
   try {
     const resp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
@@ -1135,7 +1244,8 @@ async function verifySupabaseAuthPasswordDetailed(email: string, password: strin
         'Content-Type': 'application/json',
         Accept: 'application/json'
       },
-      body: JSON.stringify({ email: cleanEmail, password: String(password) })
+      body: JSON.stringify({ email: cleanEmail, password: String(password) }),
+      signal: AbortSignal.timeout(6000)
     });
     const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
     if (!resp.ok) {
@@ -1233,7 +1343,8 @@ async function provisionSupabaseAuthStaffUser(opts: {
             role: appRole,
             department: dept
           }
-        })
+        }),
+        signal: AbortSignal.timeout(6000)
       });
       const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
       if (resp.ok && data?.id) {
@@ -1250,10 +1361,18 @@ async function provisionSupabaseAuthStaffUser(opts: {
         if (synced.ok) {
           return { ok: true, supabaseUserId: synced.supabaseUserId, emailConfirmed: true, alreadyExisted: true };
         }
+        const checkExisting = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+        if (checkExisting.ok) {
+          return { ok: true, supabaseUserId: checkExisting.session.user.id, emailConfirmed: true, alreadyExisted: true };
+        }
+        return { ok: false, error: errMsg || 'This staff email is already registered in Supabase Auth.' };
       }
-      return { ok: false, error: errMsg || 'Unable to provision staff user in Auth.' };
+      // If SUPABASE_SERVICE_ROLE_KEY is rejected (401/403) or unavailable on this project, fall back to /auth/v1/signup
+      if (resp.status !== 401 && resp.status !== 403 && resp.status < 500) {
+        return { ok: false, error: errMsg || 'Unable to provision staff user in Auth.' };
+      }
     } catch {
-      return { ok: false, error: 'Unable to reach Supabase Auth Admin API.' };
+      // Fall back to public /auth/v1/signup when Admin API is unreachable
     }
   }
 
@@ -1276,7 +1395,8 @@ async function provisionSupabaseAuthStaffUser(opts: {
           staff_code: opts.staff_code || '',
           account_type: 'staff'
         }
-      })
+      }),
+      signal: AbortSignal.timeout(6000)
     });
     const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
     const errMsg = String(data?.msg || data?.error_description || data?.message || data?.error || '');
@@ -1334,7 +1454,8 @@ async function syncSupabaseAuthStaffUserByAdminApi(
           apikey: serviceKey,
           Authorization: `Bearer ${serviceKey}`,
           Accept: 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(6000)
       }
     );
     if (!listResp.ok) return { ok: false, synced: false };
@@ -1384,7 +1505,8 @@ async function syncSupabaseAuthStaffUserByAdminApi(
         'Content-Type': 'application/json',
         Accept: 'application/json'
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(6000)
     });
     if (!updResp.ok) {
       const errData = (await updResp.json().catch(() => ({}))) as Record<string, any>;
@@ -1397,7 +1519,7 @@ async function syncSupabaseAuthStaffUserByAdminApi(
 }
 
 async function updateSupabaseAuthUser(accessToken: string, updates: { email?: string; password?: string }) {
-  if (!accessToken || !SUPABASE_ANON_KEY) return { ok: false, error: 'Missing Supabase session.' };
+  if (!accessToken || !SUPABASE_URL || !SUPABASE_ANON_KEY) return { ok: false, error: 'Missing Supabase session.' };
   try {
     const payload: Record<string, string> = {};
     if (updates.email) payload.email = updates.email;
@@ -1410,7 +1532,8 @@ async function updateSupabaseAuthUser(accessToken: string, updates: { email?: st
         'Content-Type': 'application/json',
         Accept: 'application/json'
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(6000)
     });
     const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
     if (!resp.ok) {
@@ -1602,8 +1725,22 @@ function buildLoanReminderText(loan: Record<string, any>): { shouldRemind: boole
   };
 }
 
+const loanSweepMemo = new Map<number, number>();
+const LOAN_SWEEP_COOLDOWN_MS = 15 * 60 * 1000;
+
 async function sweepLoanReminders(targetMemberId?: number) {
   try {
+    if (targetMemberId) {
+      const lastRun = loanSweepMemo.get(targetMemberId) || 0;
+      if (Date.now() - lastRun < LOAN_SWEEP_COOLDOWN_MS) {
+        return;
+      }
+      loanSweepMemo.set(targetMemberId, Date.now());
+      if (loanSweepMemo.size > 2000) {
+        const firstKey = loanSweepMemo.keys().next().value;
+        if (firstKey !== undefined) loanSweepMemo.delete(firstKey);
+      }
+    }
     const today = todayISO();
     const loans = targetMemberId
       ? await db.all<Record<string, any>>(
@@ -1657,8 +1794,19 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     database: db.mode,
+    supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_ANON_KEY),
     pwaPushReady: vapidReady,
     timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/api/public-config', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_ANON_KEY),
+    databaseMode: db.mode
   });
 });
 
@@ -1726,11 +1874,31 @@ app.post(
   })
 );
 
-app.get(
-  '/api/site-data',
-  asyncHandler(async (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.setHeader('Access-Control-Allow-Origin', '*');
+interface SiteDataCacheEntry {
+  jsonStr: string;
+  etag: string;
+  metaJsonStr: string;
+  metaEtag: string;
+  expiresAt: number;
+}
+
+const SITE_DATA_CACHE_TTL_MS = 10 * 60 * 1000;
+let siteDataCache: SiteDataCacheEntry | null = null;
+let siteDataInFlight: Promise<SiteDataCacheEntry> | null = null;
+
+function invalidateSiteDataCache() {
+  siteDataCache = null;
+}
+
+async function getSiteDataCached(): Promise<SiteDataCacheEntry> {
+  const now = Date.now();
+  if (siteDataCache && now < siteDataCache.expiresAt) {
+    return siteDataCache;
+  }
+  if (siteDataInFlight) {
+    return siteDataInFlight;
+  }
+  siteDataInFlight = (async () => {
     const [settingsRows, heroSlides, testimonials, plans, publicCycles, updates, servicesCatalogue] = await Promise.all([
       db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings'),
       db.all('SELECT * FROM hero_slides WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
@@ -1744,7 +1912,76 @@ app.get(
     const settings: Record<string, string> = {};
     for (const row of settingsRows) settings[row.key] = row.value;
 
-    res.json({ settings, heroSlides, testimonials, plans, publicCycles, updates, servicesCatalogue });
+    const payload = { settings, heroSlides, testimonials, plans, publicCycles, updates, servicesCatalogue };
+    const jsonStr = JSON.stringify(payload);
+    const etag = '"' + crypto.createHash('sha1').update(jsonStr).digest('hex').slice(0, 16) + '"';
+
+    const maxUpdId = updates.reduce((m: number, u: any) => Math.max(m, Number(u?.id || 0)), 0);
+    const maxPlanId = plans.reduce((m: number, p: any) => Math.max(m, Number(p?.id || 0)), 0);
+    const maxCycId = publicCycles.reduce((m: number, c: any) => Math.max(m, Number(c?.id || 0)), 0);
+    const newestUpd = updates.find((u: any) => Number(u?.id || 0) === maxUpdId) || updates[0];
+    const newestPlan = plans.find((p: any) => Number(p?.id || 0) === maxPlanId) || plans[0];
+    const newestCyc = publicCycles.find((c: any) => Number(c?.id || 0) === maxCycId) || publicCycles[0];
+
+    const metaPayload = {
+      etag,
+      settings: {
+        quick_updates_ticker: String(settings.quick_updates_ticker || '').trim()
+      },
+      updates: newestUpd ? [{ id: newestUpd.id, title: newestUpd.title, excerpt: newestUpd.excerpt }] : [],
+      plans: newestPlan ? [{ id: newestPlan.id, name: newestPlan.name }] : [],
+      publicCycles: newestCyc ? [{ id: newestCyc.id, name: newestCyc.name }] : [],
+      maxUpdId,
+      maxPlanId,
+      maxCycId
+    };
+    const metaJsonStr = JSON.stringify(metaPayload);
+    const metaEtag = '"' + crypto.createHash('sha1').update(metaJsonStr).digest('hex').slice(0, 16) + '"';
+
+    const entry: SiteDataCacheEntry = {
+      jsonStr,
+      etag,
+      metaJsonStr,
+      metaEtag,
+      expiresAt: Date.now() + SITE_DATA_CACHE_TTL_MS
+    };
+    siteDataCache = entry;
+    return entry;
+  })().finally(() => {
+    siteDataInFlight = null;
+  });
+  return siteDataInFlight;
+}
+
+app.get(
+  '/api/site-data',
+  asyncHandler(async (req, res) => {
+    const entry = await getSiteDataCached();
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('ETag', entry.etag);
+    const inm = String(req.headers['if-none-match'] || '').trim();
+    if (inm && (inm === entry.etag || inm === `W/${entry.etag}`)) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json').send(entry.jsonStr);
+  })
+);
+
+app.get(
+  '/api/site-data/meta',
+  asyncHandler(async (req, res) => {
+    const entry = await getSiteDataCached();
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('ETag', entry.metaEtag);
+    const inm = String(req.headers['if-none-match'] || '').trim();
+    if (inm && (inm === entry.metaEtag || inm === `W/${entry.metaEtag}`)) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json').send(entry.metaJsonStr);
   })
 );
 
@@ -1829,11 +2066,13 @@ app.post(
     }
 
     const normalizedPhone = normalizePhone(applicant_phone);
+    const serviceTeam = deriveServiceTeam(request_type, request_type, (details as any)?.service_team);
     const info = await db.run(
-      `INSERT INTO service_requests (request_type, applicant_name, applicant_phone, details_json, age_confirmed, guardian_name, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+      `INSERT INTO service_requests (request_type, service_team, applicant_name, applicant_phone, details_json, age_confirmed, guardian_name, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
       [
         String(request_type).slice(0, 60),
+        serviceTeam,
         String(applicant_name).trim().slice(0, 140),
         normalizedPhone,
         JSON.stringify(details || {}).slice(0, 4000),
@@ -1842,7 +2081,7 @@ app.post(
       ]
     );
 
-    res.status(201).json({ id: info.lastInsertRowid, status: 'pending' });
+    res.status(201).json({ id: info.lastInsertRowid, service_team: serviceTeam, status: 'pending' });
   })
 );
 
@@ -3026,7 +3265,8 @@ async function triggerSupabaseRecoveryEmail(email: string): Promise<boolean> {
         apikey: SUPABASE_ANON_KEY,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ email: cleanEmail })
+      body: JSON.stringify({ email: cleanEmail }),
+      signal: AbortSignal.timeout(6000)
     });
     return resp.ok;
   } catch {
@@ -3253,6 +3493,108 @@ app.post(
   })
 );
 
+app.post(
+  '/api/auth/refresh',
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const refreshToken = String(b.refresh_token || b.refreshToken || '').trim();
+    if (!refreshToken) {
+      res.status(400).json({ error: 'Refresh token is required.' });
+      return;
+    }
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+      res.status(503).json({ error: 'Supabase Auth refresh is not configured on this server.' });
+      return;
+    }
+
+    const cookieToken = parseCookies(req).shimogy_session || '';
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const hintToken = bearerToken || cookieToken;
+    const requestedType = String(b.accountType || b.account_type || '').trim().toLowerCase();
+    const isAdminRefresh =
+      requestedType === 'admin' ||
+      requestedType === 'staff' ||
+      (!requestedType && hintToken.startsWith('sb_adm_'));
+
+    const sbResp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal: AbortSignal.timeout(6000)
+    }).catch(() => null);
+
+    if (!sbResp || !sbResp.ok) {
+      res.status(401).json({ error: 'Session refresh expired. Please sign in again.' });
+      return;
+    }
+
+    const sbData = (await sbResp.json().catch(() => ({}))) as Record<string, any>;
+    const accessToken = String(sbData?.access_token || '').trim();
+    const nextRefreshToken = String(sbData?.refresh_token || refreshToken).trim();
+    const sbEmail = String(sbData?.user?.email || '').trim().toLowerCase();
+    if (!accessToken || !sbEmail) {
+      res.status(401).json({ error: 'Invalid refreshed Auth session.' });
+      return;
+    }
+
+    const verified: VerifiedSupabaseUser = {
+      id: String(sbData?.user?.id || ''),
+      email: sbEmail,
+      name: String(sbData?.user?.user_metadata?.full_name || sbData?.user?.user_metadata?.name || '').trim(),
+      isMetadataAdmin: String(sbData?.user?.app_metadata?.role || '').toLowerCase() === 'admin'
+    };
+    sbTokenCache.set(crypto.createHash('sha256').update(accessToken).digest('hex'), {
+      user: verified,
+      expiresAt: Date.now() + 45_000
+    });
+
+    if (isAdminRefresh) {
+      const admin = await ensureAdminRowForEmail(verified.email, verified.name, verified.isMetadataAdmin);
+      if (!admin || Number(admin.is_active ?? 1) === 0) {
+        res.status(403).json({ error: 'This staff account is inactive or unauthorized.' });
+        return;
+      }
+      const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
+        ? String(admin.role || 'admin').toLowerCase()
+        : 'admin';
+      const token = `sb_adm_${accessToken}`;
+      setSessionCookie(req, res, token);
+      res.json({
+        token,
+        refresh_token: nextRefreshToken,
+        department: normalizeDepartmentKey(staffRole),
+        admin: {
+          id: admin.id,
+          email: admin.email,
+          name: admin.name,
+          role: staffRole,
+          approval_limit: Number(admin.approval_limit || 0),
+          staff_code: admin.staff_code || '',
+          service_team: admin.service_team || ''
+        }
+      });
+      return;
+    }
+
+    const member = await db.get<Record<string, any>>(
+      'SELECT id, phone, name, email FROM members WHERE lower(trim(email)) = lower(?) LIMIT 1',
+      [verified.email]
+    );
+    if (!member) {
+      res.status(404).json({ error: 'Client profile not found for this Auth email.' });
+      return;
+    }
+    const token = `sb_mem_${accessToken}`;
+    setSessionCookie(req, res, token);
+    res.json({ token, refresh_token: nextRefreshToken });
+  })
+);
+
 // ============================================================
 // ADMIN AUTH & MANAGEMENT API
 // ============================================================
@@ -3292,20 +3634,20 @@ app.post(
       res.status(404).json({ error: 'Administrator record not found.' });
       return;
     }
-    const sbProv = await provisionSupabaseAuthStaffUser({
-      email: cleanEmail,
-      password: cleanPass,
-      name: String(admin.name || 'SHIMOGY Administrator'),
-      role: String(admin.role || 'admin'),
-      staff_code: String(admin.staff_code || '')
-    });
-    if (!sbProv.ok) {
-      res.status(400).json({ error: sbProv.error || 'Could not register administrator in Supabase Auth.' });
-      return;
+    let sbProv: { ok: boolean; emailConfirmed?: boolean; error?: string } = { ok: false, emailConfirmed: false };
+    const hasSupabase = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+    if (hasSupabase) {
+      sbProv = await provisionSupabaseAuthStaffUser({
+        email: cleanEmail,
+        password: cleanPass,
+        name: String(admin.name || 'SHIMOGY Administrator'),
+        role: String(admin.role || 'admin'),
+        staff_code: String(admin.staff_code || '')
+      });
     }
     await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPass), admin.id]);
     let token = '';
-    if (sbProv.emailConfirmed) {
+    if (hasSupabase && sbProv.ok && sbProv.emailConfirmed) {
       const sbLogin = await verifySupabaseAuthPasswordDetailed(cleanEmail, cleanPass);
       if (sbLogin.ok) token = `sb_adm_${sbLogin.session.access_token}`;
     }
@@ -3316,9 +3658,18 @@ app.post(
     res.json({
       success: true,
       token,
-      supabaseAuthCreated: true,
-      emailConfirmationRequired: !sbProv.emailConfirmed,
-      admin: { id: admin.id, email: admin.email, name: admin.name, role: String(admin.role || 'admin').toLowerCase() }
+      supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
+      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed),
+      department: normalizeDepartmentKey(String(admin.role || 'admin').toLowerCase()),
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        name: admin.name,
+        role: String(admin.role || 'admin').toLowerCase(),
+        approval_limit: Number(admin.approval_limit || 0),
+        staff_code: admin.staff_code || '',
+        service_team: admin.service_team || ''
+      }
     });
   })
 );
@@ -3352,8 +3703,12 @@ app.post(
       return;
     }
 
-    // 1. Primary path: verify staff credentials against Supabase Auth
-    const sbResult = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+    const hasSupabase = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+    // 1. Primary path: verify staff credentials against Supabase Auth when configured
+    const sbResult = hasSupabase
+      ? await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass)
+      : { ok: false as const, emailNotConfirmed: false, errorCode: 'not_configured', errorMessage: 'Supabase Auth not configured.' };
     if (sbResult.ok) {
       const sbAuth = sbResult.session;
       const authorizedAdmin =
@@ -3400,28 +3755,37 @@ app.post(
           name: authorizedAdmin.name,
           role: staffRole,
           approval_limit: Number(authorizedAdmin.approval_limit || 0),
-          staff_code: authorizedAdmin.staff_code || ''
+          staff_code: authorizedAdmin.staff_code || '',
+          service_team: authorizedAdmin.service_team || ''
         }
       });
       return;
     }
 
-    if (!sbResult.ok && sbResult.emailNotConfirmed) {
-      res.status(403).json({
-        error: `Please confirm your staff email address via the verification link sent to ${cleanEmail} before signing in.`
-      });
-      return;
-    }
-
-    // 2. Legacy/emergency migration path: sync matching local/env staff credential into Supabase Auth
+    // 2. Verified database password or ADMIN_PASSWORD match (supports both DB-only and Supabase Auth migration)
     const envPass = String(process.env.ADMIN_PASSWORD || '').trim();
     const hasEnvPass = Boolean(envPass && envPass !== 'CHANGE_ME_ON_DEPLOY');
     const envOverrideMatch =
       hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
     const legacyHashMatch = Boolean(admin && verifyPassword(rawPass, admin.password_hash));
 
+    if (!sbResult.ok && sbResult.emailNotConfirmed && !legacyHashMatch && !envOverrideMatch) {
+      res.status(403).json({
+        error: `Please confirm your staff email address via the verification link sent to ${cleanEmail} before signing in.`
+      });
+      return;
+    }
+
     if (admin && (envOverrideMatch || legacyHashMatch)) {
-      if (legacyHashMatch && rawPass.length >= 8) {
+      if (
+        envOverrideMatch &&
+        (!admin.password_hash ||
+          String(admin.password_hash).startsWith('unclaimed:') ||
+          String(admin.password_hash) === 'supabase_auth')
+      ) {
+        await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(rawPass), admin.id]);
+      }
+      if (hasSupabase && (legacyHashMatch || envOverrideMatch) && rawPass.length >= 8) {
         const migrated = await provisionSupabaseAuthStaffUser({
           email: cleanEmail,
           password: rawPass,
@@ -3457,19 +3821,13 @@ app.post(
                 name: admin.name,
                 role: staffRole,
                 approval_limit: Number(admin.approval_limit || 0),
-                staff_code: admin.staff_code || ''
+                staff_code: admin.staff_code || '',
+                service_team: admin.service_team || ''
               }
             });
             return;
           }
         }
-      }
-      if (!envOverrideMatch) {
-        recordFailedLogin(lockKey);
-        res.status(403).json({
-          error: `Your staff account has been queued in Auth. Please confirm the verification email sent to ${cleanEmail} or contact MD/Admin to reset your password.`
-        });
-        return;
       }
       clearFailedLogin(lockKey);
       const staffRole = STAFF_ROLES.has(String(admin.role || 'admin').toLowerCase())
@@ -3494,7 +3852,8 @@ app.post(
           name: admin.name,
           role: staffRole,
           approval_limit: Number(admin.approval_limit || 0),
-          staff_code: admin.staff_code || ''
+          staff_code: admin.staff_code || '',
+          service_team: admin.service_team || ''
         }
       });
       return;
@@ -3519,25 +3878,13 @@ app.post(
       res.status(401).json({ error: 'Unable to verify your Google account. Please sign in again.' });
       return;
     }
-    const bootstrappedEmails = new Set([
-      'mal77ham@gmail.com',
-      'maleham06@gmail.com',
-      String(process.env.ADMIN_EMAIL || 'admin@shimogy.com').trim().toLowerCase()
-    ]);
+    const bootstrappedEmails = getBootstrappedAdminEmails();
     let admin = await db.get<Record<string, any>>(
       'SELECT * FROM admin_users WHERE lower(email) = lower(?)',
       [gUser.email]
     );
     if (!admin && bootstrappedEmails.has(gUser.email)) {
-      const countRow = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM admin_users');
-      if (Number(countRow?.cnt || 0) === 0) {
-        const randomPass = crypto.randomBytes(24).toString('hex');
-        const info = await db.run(
-          "INSERT INTO admin_users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')",
-          [gUser.email, gUser.name || 'SHIMOGY Administrator', hashPassword(randomPass)]
-        );
-        admin = await db.get<Record<string, any>>('SELECT * FROM admin_users WHERE id = ?', [info.lastInsertRowid]);
-      }
+      admin = (await ensureAdminRowForEmail(gUser.email, gUser.name, true)) || undefined;
     }
     if (!admin || Number(admin.is_active ?? 1) === 0) {
       res.status(403).json({
@@ -3552,13 +3899,15 @@ app.post(
     setSessionCookie(req, res, token);
     res.json({
       token,
+      department: normalizeDepartmentKey(staffRole),
       admin: {
         id: admin.id,
         email: admin.email,
         name: admin.name,
         role: staffRole,
         approval_limit: Number(admin.approval_limit || 0),
-        staff_code: admin.staff_code || ''
+        staff_code: admin.staff_code || '',
+        service_team: admin.service_team || ''
       }
     });
   })
@@ -3568,7 +3917,7 @@ app.get(
   '/api/admin/me',
   requireStaffRole(),
   asyncHandler(async (req, res) => {
-    const admin = await db.get('SELECT id, email, name, role, approval_limit, is_active, phone, staff_code FROM admin_users WHERE id = ?', [
+    const admin = await db.get("SELECT id, email, name, role, approval_limit, is_active, phone, staff_code, COALESCE(service_team, '') AS service_team FROM admin_users WHERE id = ?", [
       req.authSession!.user_id
     ]);
     res.json({ admin });
@@ -3580,7 +3929,7 @@ app.get(
   requireAdmin,
   asyncHandler(async (_req, res) => {
     const admins = await db.all(
-      "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
+      "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, COALESCE(service_team, '') AS service_team, created_at FROM admin_users ORDER BY id ASC"
     );
     res.json({ admins });
   })
@@ -3613,16 +3962,20 @@ app.post(
       return;
     }
     const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const sbProv = await provisionSupabaseAuthStaffUser({
-      email: cleanEmail,
-      password: rawPass,
-      name: cleanName || 'SHIMOGY Staff User',
-      role,
-      staff_code: staffCode
-    });
-    if (!sbProv.ok) {
-      res.status(400).json({ error: sbProv.error || 'Could not create staff user in Auth.' });
-      return;
+    const hasSupabase = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+    let sbProv: { ok: boolean; emailConfirmed?: boolean; error?: string } = { ok: false, emailConfirmed: false };
+    if (hasSupabase) {
+      sbProv = await provisionSupabaseAuthStaffUser({
+        email: cleanEmail,
+        password: rawPass,
+        name: cleanName || 'SHIMOGY Staff User',
+        role,
+        staff_code: staffCode
+      });
+      if (!sbProv.ok && /already registered|different password/i.test(String(sbProv.error || ''))) {
+        res.status(400).json({ error: sbProv.error });
+        return;
+      }
     }
     const info = await db.run(
       'INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
@@ -3634,7 +3987,7 @@ app.post(
       'admin_users',
       info.lastInsertRowid,
       '',
-      { email: cleanEmail, role, approval_limit: approvalLimit, supabase_auth: true }
+      { email: cleanEmail, role, approval_limit: approvalLimit, supabase_auth: Boolean(hasSupabase && sbProv.ok) }
     );
     res.status(201).json({
       id: info.lastInsertRowid,
@@ -3643,8 +3996,9 @@ app.post(
       role,
       approval_limit: approvalLimit,
       staff_code: staffCode,
-      supabaseAuthCreated: true,
-      emailConfirmationRequired: !sbProv.emailConfirmed
+      service_team: '',
+      supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
+      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed)
     });
   })
 );
@@ -4001,7 +4355,7 @@ app.post(
           hashPassword(cleanPass),
           adminId
         ]);
-        await tx.run("DELETE FROM auth_sessions WHERE role = 'admin' AND user_id = ? AND token <> ?", [
+        await tx.run("DELETE FROM auth_sessions WHERE role <> 'member' AND user_id = ? AND token <> ?", [
           adminId,
           req.authSession!.token
         ]);
@@ -4063,7 +4417,11 @@ app.get(
       isMdAdmin || isTechMarket
         ? db.all<{ key: string; value: string }>('SELECT key, value FROM site_settings')
         : Promise.resolve([]),
-      isMdAdmin ? db.all('SELECT * FROM members ORDER BY id DESC') : Promise.resolve([]),
+      isMdAdmin
+        ? db.all(
+            'SELECT id, name, phone, group_name, balance, total_invested, status, age_verified, national_id, email, joined_date, created_at, password_updated_at, password_changed_by FROM members ORDER BY id DESC'
+          )
+        : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM investments ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM savings ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM loans ORDER BY id DESC') : Promise.resolve([]),
@@ -4086,7 +4444,10 @@ app.get(
     ]);
 
     const settings: Record<string, string> = {};
-    for (const row of settingsRows) settings[row.key] = row.value;
+    for (const row of settingsRows) {
+      if (isTechMarket && !isMdAdmin && !TECH_MARKET_ALLOWED_SETTINGS.has(row.key)) continue;
+      settings[row.key] = row.value;
+    }
 
     const members = rawMembers.map(sanitizeMember);
     const investments = rawInvestments.map((inv) => ({
@@ -4128,16 +4489,34 @@ app.put(
   requireStaffRole('tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const updates = (req.body || {}) as Record<string, unknown>;
+    const dept = normalizeDepartmentKey(req.authSession!.role);
+    const isTechMarket = dept === 'tech_market';
     const linkKeys = new Set(['social_facebook', 'social_tiktok', 'social_youtube', 'social_instagram']);
+
+    if (isTechMarket) {
+      const blockedKeys = Object.keys(updates).filter(
+        (k) => ALLOWED_SETTING_KEYS.has(String(k)) && !TECH_MARKET_ALLOWED_SETTINGS.has(String(k))
+      );
+      if (blockedKeys.length > 0) {
+        res.status(403).json({
+          error: 'Tech & Market cannot modify Company Info, contacts, governance limits, or social media URL links.'
+        });
+        return;
+      }
+    }
+
     await db.transaction(async (tx) => {
       for (const [rawKey, v] of Object.entries(updates)) {
         const k = String(rawKey);
         if (!ALLOWED_SETTING_KEYS.has(k)) continue;
+        if (isTechMarket && !TECH_MARKET_ALLOWED_SETTINGS.has(k)) continue;
         let cleanVal = '';
         if (k === 'logo_url') {
           cleanVal = sanitizeUrl(String(v ?? ''), '', true);
         } else if (linkKeys.has(k)) {
           cleanVal = sanitizeUrl(String(v ?? ''), '', false);
+        } else if (k === 'finance_simple_tx_limit' || k === 'manager_expense_limit') {
+          cleanVal = String(Math.max(0, Math.round(Number(v ?? 1000000) || 0)));
         } else if (k === 'quick_updates_ticker') {
           cleanVal = String(v ?? '').slice(0, 1000);
         } else {
@@ -4162,6 +4541,15 @@ app.put(
   })
 );
 
+interface CachedMediaEntry {
+  mimeType: string;
+  buf: Buffer;
+}
+const mediaCache = new Map<number, CachedMediaEntry>();
+let mediaCacheTotalBytes = 0;
+const MEDIA_CACHE_MAX_BYTES = 12 * 1024 * 1024;
+const MEDIA_CACHE_MAX_ENTRIES = 32;
+
 app.get(
   '/api/media/:id',
   asyncHandler(async (req, res) => {
@@ -4170,32 +4558,65 @@ app.get(
       res.status(400).send('Invalid media ID');
       return;
     }
-    const row = await db.get<{ filename: string; mime_type: string; data: Buffer | Uint8Array | string }>(
-      'SELECT filename, mime_type, data FROM media_files WHERE id = ?',
-      [id]
-    );
-    if (!row || !row.data) {
-      res.status(404).send('Media not found');
+    const etag = `"media-${id}"`;
+    const inm = String(req.headers['if-none-match'] || '').trim();
+    if (inm && inm === etag) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('ETag', etag);
+      res.status(304).end();
       return;
     }
+
+    let safeMime = 'application/octet-stream';
     let bodyBuf: Buffer;
-    if (Buffer.isBuffer(row.data)) {
-      bodyBuf = row.data;
-    } else if (typeof row.data === 'string' && row.data.startsWith('\\x')) {
-      bodyBuf = Buffer.from(row.data.slice(2), 'hex');
-    } else if (typeof row.data === 'string') {
-      bodyBuf = Buffer.from(row.data, 'base64');
+    const cached = mediaCache.get(id);
+    if (cached) {
+      safeMime = cached.mimeType;
+      bodyBuf = cached.buf;
     } else {
-      bodyBuf = Buffer.from(row.data);
+      const row = await db.get<{ filename: string; mime_type: string; data: Buffer | Uint8Array | string }>(
+        'SELECT filename, mime_type, data FROM media_files WHERE id = ?',
+        [id]
+      );
+      if (!row || !row.data) {
+        res.status(404).send('Media not found');
+        return;
+      }
+      if (Buffer.isBuffer(row.data)) {
+        bodyBuf = row.data;
+      } else if (typeof row.data === 'string' && row.data.startsWith('\\x')) {
+        bodyBuf = Buffer.from(row.data.slice(2), 'hex');
+      } else if (typeof row.data === 'string') {
+        bodyBuf = Buffer.from(row.data, 'base64');
+      } else {
+        bodyBuf = Buffer.from(row.data);
+      }
+      const rawMime = String(row.mime_type || '').toLowerCase();
+      safeMime = ALLOWED_MEDIA_MIMES.has(rawMime) ? rawMime : 'application/octet-stream';
+
+      if (bodyBuf.length <= 2 * 1024 * 1024) {
+        while (
+          (mediaCache.size >= MEDIA_CACHE_MAX_ENTRIES || mediaCacheTotalBytes + bodyBuf.length > MEDIA_CACHE_MAX_BYTES) &&
+          mediaCache.size > 0
+        ) {
+          const oldestId = mediaCache.keys().next().value;
+          if (oldestId === undefined) break;
+          const oldEntry = mediaCache.get(oldestId);
+          mediaCache.delete(oldestId);
+          if (oldEntry) mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - oldEntry.buf.length);
+        }
+        mediaCache.set(id, { mimeType: safeMime, buf: bodyBuf });
+        mediaCacheTotalBytes += bodyBuf.length;
+      }
     }
-    const rawMime = String(row.mime_type || '').toLowerCase();
-    const safeMime = ALLOWED_MEDIA_MIMES.has(rawMime) ? rawMime : 'application/octet-stream';
+
     res.setHeader('Content-Type', safeMime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('ETag', etag);
     res.send(bodyBuf);
   })
 );
@@ -5689,10 +6110,11 @@ app.post(
     if (routeTo === 'account') {
       const appCode = `ACC-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
       const productType = String(b.product_type || parsedDetails.product_type || 'Secure Savings').trim();
+      const serviceTeam = deriveServiceTeam(productType, sr.request_type, b.service_team || sr.service_team);
       const info = await db.run(
         `INSERT INTO account_applications
-         (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, product_type, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 'DRAFT', ?, ?, 0, ?, ?)`,
+         (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, product_type, service_team, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 'DRAFT', ?, ?, 0, ?, ?)`,
         [
           appCode,
           member ? Number(member.id) : null,
@@ -5700,20 +6122,21 @@ app.post(
           String(sr.applicant_name || 'Applicant'),
           normPhone,
           ACCOUNT_PRODUCT_PREFIX[productType] ? productType : 'Secure Savings',
+          serviceTeam,
           Number(session.user_id),
           String(session.staff_name || session.identifier),
           now,
           now
         ]
       );
-      await db.run("UPDATE service_requests SET status = 'routed' WHERE id = ?", [id]);
+      await db.run("UPDATE service_requests SET status = 'routed', service_team = ? WHERE id = ?", [serviceTeam, id]);
       await logAuditEvent(
         { id: session.user_id, name: session.staff_name, role: session.role },
         'SERVICE_REQUEST_ROUTED_ACCOUNT',
         'account_applications',
         appCode,
         '',
-        { source_request_id: id }
+        { source_request_id: id, service_team: serviceTeam }
       );
       const record = await db.get('SELECT * FROM account_applications WHERE id = ?', [info.lastInsertRowid]);
       res.status(201).json({ routedTo: 'account', record });
@@ -5742,15 +6165,20 @@ app.post(
       : reqType.includes('invest')
       ? 'investment_contribution'
       : 'deposit';
+    const serviceTeam = deriveServiceTeam(serviceCode, txType, b.service_team || sr.service_team);
     const amountNum = Math.max(1000, Math.round(Number(b.amount || parsedDetails.amount || 50000)));
+    const { finance_simple_tx_limit: simpleTxLimit } = await getGovernanceLimits();
+    const isSimpleDirect = amountNum <= simpleTxLimit;
+    const txStatus = isSimpleDirect ? 'APPROVED_AWAITING_FINANCE' : 'PENDING';
+    const routingTier = isSimpleDirect ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL_REQUIRED';
     const accRow = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
       member.id
     ]);
     const reqCode = `SG-RT-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
     const info = await db.run(
       `INSERT INTO transaction_requests
-       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MOMO', ?, '[]', 'PENDING', ?, ?, ?, ?, ?)`,
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, service_team, routing_tier, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, manager_name, manager_decision_at, decision_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MOMO', ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         reqCode,
         member.id,
@@ -5759,26 +6187,32 @@ app.post(
         accRow ? accRow.id : null,
         accRow ? accRow.account_number : '',
         serviceCode,
+        serviceTeam,
+        routingTier,
         txType,
         amountNum,
         String(parsedDetails.title || parsedDetails.notes || `Routed from enquiry #${id}`).slice(0, 380),
         String(member.name),
         `SR-${id}`,
+        txStatus,
         Number(session.user_id),
         String(session.staff_name || session.identifier),
         String(session.role || 'operations'),
+        isSimpleDirect ? 'Simple Tx Policy (Operations → Finance)' : '',
+        isSimpleDirect ? now : '',
+        isSimpleDirect ? `Routed directly to Finance (<= UGX ${simpleTxLimit.toLocaleString('en-US')})` : '',
         now,
         now
       ]
     );
-    await db.run("UPDATE service_requests SET status = 'routed' WHERE id = ?", [id]);
+    await db.run("UPDATE service_requests SET status = 'routed', service_team = ? WHERE id = ?", [serviceTeam, id]);
     await logAuditEvent(
       { id: session.user_id, name: session.staff_name, role: session.role },
       'SERVICE_REQUEST_ROUTED_TX',
       'transaction_requests',
       reqCode,
       '',
-      { source_request_id: id, amount: amountNum }
+      { source_request_id: id, amount: amountNum, service_team: serviceTeam, routing_tier: routingTier }
     );
     const record = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
     res.status(201).json({ routedTo: 'transaction', record });
@@ -6030,17 +6464,40 @@ async function generateUniqueAccountNumber(productType: string, runner: { get: t
   return `SHM-${prefix}-${String(maxSeq + 1).padStart(6, '0')}`;
 }
 
-async function generatePermanentReceiptNumber(runner: { all: typeof db.all }): Promise<string> {
-  const rows = await runner.all<{ receipt_number: string }>('SELECT receipt_number FROM receipts ORDER BY id DESC LIMIT 100');
+function resolveSigServiceCode(serviceCode?: unknown, transactionType?: unknown): string {
+  const combined = `${String(serviceCode || '')} ${String(transactionType || '')}`.toLowerCase();
+  if (combined.includes('invest')) return '0201';
+  if (combined.includes('cycle')) return '0204';
+  if (combined.includes('loan')) return '0203';
+  if (combined.includes('advis') || combined.includes('consult') || combined.includes('partner') || combined.includes('fee')) {
+    return '0205';
+  }
+  return '0202';
+}
+
+async function generatePermanentReceiptNumber(
+  runner: { all: typeof db.all },
+  serviceCode?: unknown,
+  transactionType?: unknown
+): Promise<string> {
+  const svcCode = resolveSigServiceCode(serviceCode, transactionType);
+  const d = new Date();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const yy = String(d.getUTCFullYear()).slice(-2);
+  const mmyy = `${mm}${yy}`;
+  const rows = await runner.all<{ receipt_number: string }>(
+    'SELECT receipt_number FROM receipts WHERE receipt_number LIKE ?',
+    [`SIG-%-${mmyy}-%`]
+  );
   let maxSeq = 0;
   for (const r of rows) {
-    const m = String(r.receipt_number || '').match(/SHM-R-(\d+)$/i);
+    const m = String(r.receipt_number || '').match(/^SIG-\d{4}-\d{4}-(\d+)$/i);
     if (m) {
       const n = Number(m[1]);
       if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
     }
   }
-  return `SHM-R-${String(maxSeq + 1).padStart(6, '0')}`;
+  return `SIG-${svcCode}-${mmyy}-${String(maxSeq + 1).padStart(4, '0')}`;
 }
 
 interface DispatchMessageOpts {
@@ -6264,7 +6721,7 @@ app.get(
   asyncHandler(async (req, res) => {
     const session = req.authSession!;
     const staffRow = await db.get<Record<string, any>>(
-      'SELECT id, email, name, role, approval_limit, is_active, phone, staff_code FROM admin_users WHERE id = ?',
+      "SELECT id, email, name, role, approval_limit, is_active, phone, staff_code, COALESCE(service_team, '') AS service_team FROM admin_users WHERE id = ?",
       [session.user_id]
     );
     const role = String(staffRow?.role || session.role || 'operations').toLowerCase();
@@ -6304,58 +6761,68 @@ app.get(
       rawBoardRoomMessages,
       staffDirectory,
       cmsCountsRow,
-      clientChatUnreadRow
+      clientChatUnreadRow,
+      scheduledAppointments,
+      internalExpenses,
+      rawStaffTasks,
+      opsLimits
     ] = await Promise.all([
       db.all('SELECT * FROM services_catalogue ORDER BY sort_order ASC'),
       db.all('SELECT * FROM transaction_routing_rules ORDER BY transaction_type ASC'),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT id, name, phone, group_name, balance, total_invested, status, age_verified, created_at FROM members ORDER BY id DESC')
+        ? db.all('SELECT id, name, phone, group_name, balance, total_invested, status, age_verified, national_id, email, created_at FROM members ORDER BY id DESC')
         : Promise.resolve([]),
       !isTechMarket
         ? db.all('SELECT * FROM accounts ORDER BY id DESC')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT * FROM account_applications ORDER BY id DESC LIMIT 150')
+        ? db.all(
+            'SELECT id, application_code, member_id, full_legal_name, primary_phone, email, national_id, address_location, occupation, alternative_contact, product_type, service_team, status, generated_account_number, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, preferred_channel, sms_opt_in, whatsapp_opt_in, review_feedback, review_reason, rejection_reason, signup_source, auth_provider, created_at, updated_at FROM account_applications ORDER BY id DESC LIMIT 120'
+          )
         : Promise.resolve([]),
       !isTechMarket
-        ? db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 200')
+        ? db.all('SELECT * FROM transaction_requests ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
       isMdAdmin || isFinance
-        ? db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 150')
+        ? db.all('SELECT * FROM finance_executions ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
       isMdAdmin || isFinance
-        ? db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 250')
+        ? db.all('SELECT * FROM ledger_entries ORDER BY id DESC LIMIT 150')
         : Promise.resolve([]),
-      isMdAdmin || isFinance || isOperations
-        ? db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 200')
+      isMdAdmin || isFinance || isOperations || isManager
+        ? db.all('SELECT * FROM receipts ORDER BY id DESC LIMIT 150')
         : Promise.resolve([]),
       isMdAdmin
-        ? db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 100')
+        ? db.all('SELECT * FROM reversals ORDER BY id DESC LIMIT 80')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT * FROM advisory_enquiries ORDER BY id DESC LIMIT 150')
+        ? db.all('SELECT * FROM advisory_enquiries ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT * FROM communications_consent ORDER BY id DESC LIMIT 200')
+        ? db.all('SELECT * FROM communications_consent ORDER BY id DESC LIMIT 150')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
         ? db.all('SELECT * FROM message_templates ORDER BY id ASC')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 80')
+        ? db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 60')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT * FROM message_deliveries ORDER BY id DESC LIMIT 200')
+        ? db.all('SELECT id, campaign_id, recipient_phone, recipient_name, channel, category, body, delivery_status, provider_ref, sent_at, created_at FROM message_deliveries ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
-      isMdAdmin
-        ? db.all('SELECT * FROM audit_events ORDER BY id DESC LIMIT 250')
+      isMdAdmin || isManager
+        ? db.all('SELECT id, actor_id, actor_name, actor_role, action, entity_type, entity_id, reason, created_at FROM audit_events ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
-      db.all('SELECT * FROM board_room_messages ORDER BY id DESC LIMIT 150'),
+      db.all('SELECT * FROM board_room_messages ORDER BY id DESC LIMIT 100'),
       isMdAdmin
         ? db.all(
-            "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, created_at FROM admin_users ORDER BY id ASC"
+            "SELECT id, email, name, COALESCE(role, 'admin') AS role, COALESCE(approval_limit, 0) AS approval_limit, COALESCE(is_active, 1) AS is_active, COALESCE(phone, '') AS phone, COALESCE(staff_code, '') AS staff_code, COALESCE(service_team, '') AS service_team, created_at FROM admin_users ORDER BY id ASC"
           )
-        : Promise.resolve([]),
+        : !isTechMarket
+          ? db.all(
+              "SELECT id, name, COALESCE(role, 'operations') AS role, COALESCE(staff_code, '') AS staff_code, COALESCE(service_team, '') AS service_team, COALESCE(is_active, 1) AS is_active FROM admin_users WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC"
+            )
+          : Promise.resolve([]),
       isTechMarket || isMdAdmin
         ? db.get<Record<string, any>>(`
             SELECT
@@ -6366,9 +6833,17 @@ app.get(
               (SELECT COUNT(*) FROM testimonials WHERE is_active = 1) AS testimonials_count
           `)
         : Promise.resolve(null),
-      isMdAdmin
+      isMdAdmin || isOperations
         ? db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM client_support_messages WHERE sender_type = 'member' AND is_read_by_admin = 0")
-        : Promise.resolve({ cnt: 0 })
+        : Promise.resolve({ cnt: 0 }),
+      isMdAdmin || isOperations || isManager
+        ? db.all('SELECT * FROM scheduled_appointments ORDER BY scheduled_for ASC, id DESC LIMIT 120')
+        : Promise.resolve([]),
+      isMdAdmin || isFinance || isManager
+        ? db.all('SELECT * FROM internal_expenses ORDER BY id DESC LIMIT 150')
+        : Promise.resolve([]),
+      db.all('SELECT * FROM staff_tasks ORDER BY id DESC LIMIT 150'),
+      getGovernanceLimits()
     ]);
 
     const boardRoomMessages = filterBoardRoomMessagesForStaff(
@@ -6378,14 +6853,35 @@ app.get(
       isMdAdmin
     );
 
+    const staffTasks = isMdAdmin || isManager
+      ? rawStaffTasks
+      : rawStaffTasks.filter(
+          (tk: any) =>
+            Number(tk.assigned_to_id || 0) === Number(session.user_id) ||
+            normalizeDepartmentKey(String(tk.assigned_department || '')) === dept
+        );
+
     const members = isMdAdmin
       ? rawMembers.map(sanitizeMember)
-      : rawMembers.map((m: any) => ({
-          id: m.id,
-          name: m.name,
-          phone: m.phone,
-          status: m.status
-        }));
+      : isManager
+        ? rawMembers.map((m: any) => ({
+            id: m.id,
+            name: m.name,
+            phone: m.phone,
+            email: m.email || '',
+            national_id: m.national_id || '',
+            balance: Number(m.balance || 0),
+            total_invested: Number(m.total_invested || 0),
+            group_name: m.group_name || '',
+            status: m.status,
+            created_at: m.created_at
+          }))
+        : rawMembers.map((m: any) => ({
+            id: m.id,
+            name: m.name,
+            phone: m.phone,
+            status: m.status
+          }));
 
     const financeAllowedStatuses = new Set([
       'APPROVED_AWAITING_FINANCE',
@@ -6398,7 +6894,7 @@ app.get(
       'RETURNED_FOR_CORRECTION',
       'REVERSED'
     ]);
-    const opsAllowedStatuses = new Set(['DRAFT', 'PENDING', 'SUBMITTED', 'RETURNED_FOR_CORRECTION']);
+    const opsAllowedStatuses = new Set(['DRAFT', 'PENDING', 'SUBMITTED', 'APPROVED_AWAITING_FINANCE', 'RETURNED_FOR_CORRECTION']);
 
     const scopedRawTx = rawTransactionRequests.filter((tr: any) => {
       const st = String(tr.status || '').toUpperCase();
@@ -6418,7 +6914,7 @@ app.get(
         .filter((tr: any) => Number(tr.created_by_id) === Number(session.user_id))
         .map((tr: any) => Number(tr.id))
     );
-    const receipts = isMdAdmin || isFinance
+    const receipts = isMdAdmin || isFinance || isManager
       ? rawReceipts
       : isOperations
         ? rawReceipts.filter((rc: any) => rc.request_id && opsOwnReqIds.has(Number(rc.request_id)))
@@ -6441,7 +6937,7 @@ app.get(
     }));
 
     const finMemberIds = new Set(transactionRequests.map((tr: any) => Number(tr.member_id || 0)).filter(Boolean));
-    const accounts = isMdAdmin
+    const accounts = isMdAdmin || isManager
       ? rawAccounts
       : isFinance
         ? rawAccounts
@@ -6455,7 +6951,7 @@ app.get(
               status: a.status,
               balance: a.balance
             }))
-        : isOperations || isManager
+        : isOperations
           ? rawAccounts.map((a: any) => ({
               id: a.id,
               account_number: a.account_number,
@@ -6474,7 +6970,8 @@ app.get(
           name: String(staffRow?.name || session.staff_name || session.identifier),
           role,
           approval_limit: 0,
-          staff_code: String(staffRow?.staff_code || '')
+          staff_code: String(staffRow?.staff_code || ''),
+          service_team: String(staffRow?.service_team || '')
         },
         kpis: {
           activeMembers: 0,
@@ -6521,6 +7018,10 @@ app.get(
         auditEvents: [],
         boardRoomMessages,
         staffUsers: [],
+        scheduledAppointments: [],
+        internalExpenses: [],
+        staffTasks,
+        opsLimits,
         clientChatUnreadCount: 0,
         onlineStaffUsers: getOnlineStaffList(),
         backupStatus: {
@@ -6560,12 +7061,12 @@ app.get(
       : accountApplications.filter((a) =>
           ['PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL'].includes(String(a.status))
         ).length;
-    const awaitingFinance = isMdAdmin || isFinance
+    const awaitingFinance = isMdAdmin || isFinance || isManager
       ? transactionRequests.filter((t) =>
           ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].includes(String(t.status))
         ).length
       : 0;
-    const txPosted = isMdAdmin || isFinance
+    const txPosted = isMdAdmin || isFinance || isManager
       ? transactionRequests.filter((t) => String(t.status) === 'EXECUTED_POSTED').length
       : 0;
     const exceptionsCount = transactionRequests.filter((t) =>
@@ -6619,7 +7120,8 @@ app.get(
         name: String(staffRow?.name || session.staff_name || session.identifier),
         role,
         approval_limit: Number(staffRow?.approval_limit || 0),
-        staff_code: String(staffRow?.staff_code || '')
+        staff_code: String(staffRow?.staff_code || ''),
+        service_team: String(staffRow?.service_team || '')
       },
       kpis: {
         activeMembers,
@@ -6666,6 +7168,10 @@ app.get(
       auditEvents,
       boardRoomMessages,
       staffUsers: staffDirectory,
+      scheduledAppointments,
+      internalExpenses,
+      staffTasks,
+      opsLimits,
       clientChatUnreadCount: Number(clientChatUnreadRow?.cnt || 0),
       onlineStaffUsers: getOnlineStaffList(),
       backupStatus: {
@@ -6690,6 +7196,8 @@ app.post(
     const role = STAFF_ROLES.has(rawRole) ? rawRole : 'operations';
     const approvalLimit = Math.max(0, Math.round(Number(b.approval_limit || 0) || 0));
     const phone = String(b.phone || '').trim().slice(0, 32);
+    const serviceTeam = role === 'operations' ? String(b.service_team || 'savings').trim().toLowerCase() : '';
+    const validTeam = (OPERATIONS_TEAM_KEYS as readonly string[]).includes(serviceTeam) ? serviceTeam : (role === 'operations' ? 'savings' : '');
     const password = String(b.password || '').trim();
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !name) {
@@ -6706,22 +7214,26 @@ app.post(
       return;
     }
     const staffCode = `STF-${role.slice(0, 3).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const sbProv = await provisionSupabaseAuthStaffUser({
-      email,
-      password,
-      name,
-      role,
-      staff_code: staffCode
-    });
-    if (!sbProv.ok) {
-      res.status(400).json({ error: sbProv.error || 'Could not create staff user in Auth.' });
-      return;
+    const hasSupabase = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+    let sbProv: { ok: boolean; emailConfirmed?: boolean; error?: string } = { ok: false, emailConfirmed: false };
+    if (hasSupabase) {
+      sbProv = await provisionSupabaseAuthStaffUser({
+        email,
+        password,
+        name,
+        role,
+        staff_code: staffCode
+      });
+      if (!sbProv.ok && /already registered|different password/i.test(String(sbProv.error || ''))) {
+        res.status(400).json({ error: sbProv.error });
+        return;
+      }
     }
     const passHash = hashPassword(password);
     const info = await db.run(
-      `INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-      [email, name, passHash, role, approvalLimit, phone, staffCode]
+      `INSERT INTO admin_users (email, name, password_hash, role, approval_limit, is_active, phone, staff_code, service_team)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      [email, name, passHash, role, approvalLimit, phone, staffCode, validTeam]
     );
     await logAuditEvent(
       { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: 'admin' },
@@ -6729,7 +7241,7 @@ app.post(
       'admin_users',
       info.lastInsertRowid,
       '',
-      { email, role, approval_limit: approvalLimit, staff_code: staffCode, supabase_auth: true }
+      { email, role, approval_limit: approvalLimit, staff_code: staffCode, service_team: validTeam, supabase_auth: Boolean(hasSupabase && sbProv.ok) }
     );
     res.status(201).json({
       id: info.lastInsertRowid,
@@ -6738,8 +7250,9 @@ app.post(
       role,
       approval_limit: approvalLimit,
       staff_code: staffCode,
-      supabaseAuthCreated: true,
-      emailConfirmationRequired: !sbProv.emailConfirmed
+      service_team: validTeam,
+      supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
+      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed)
     });
   })
 );
@@ -6781,6 +7294,10 @@ app.put(
     const nextLimit = Math.max(0, Math.round(Number(b.approval_limit ?? existing.approval_limit ?? 0) || 0));
     const nextActive = b.is_active === false || b.is_active === 0 || b.is_active === '0' ? 0 : 1;
     const nextPhone = String(b.phone ?? existing.phone ?? '').trim().slice(0, 32);
+    const rawTeam = String(b.service_team ?? existing.service_team ?? '').trim().toLowerCase();
+    const nextTeam = nextRole === 'operations'
+      ? ((OPERATIONS_TEAM_KEYS as readonly string[]).includes(rawTeam) ? rawTeam : 'savings')
+      : '';
 
     if (id === Number(req.authSession!.user_id) && (nextActive === 0 || !isMdOrAdmin(nextRole))) {
       res.status(400).json({ error: 'You cannot suspend or downgrade your own active MD/Admin account.' });
@@ -6829,8 +7346,8 @@ app.put(
 
     await db.transaction(async (tx) => {
       await tx.run(
-        'UPDATE admin_users SET email = ?, name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ? WHERE id = ?',
-        [nextEmail, nextName, nextRole, nextLimit, nextActive, nextPhone, id]
+        'UPDATE admin_users SET email = ?, name = ?, role = ?, approval_limit = ?, is_active = ?, phone = ?, service_team = ? WHERE id = ?',
+        [nextEmail, nextName, nextRole, nextLimit, nextActive, nextPhone, nextTeam, id]
       );
       if (newPass) {
         await tx.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [hashPassword(newPass), id]);
@@ -7000,12 +7517,13 @@ app.get(
 
 app.post(
   '/api/staff/account-applications',
-  requireStaffRole('operations', 'admin'),
+  requireStaffRole('operations', 'manager', 'admin'),
   asyncHandler(async (req, res) => {
     const b = req.body || {};
     const fullName = String(b.full_legal_name || '').trim().slice(0, 140);
     const primaryPhone = normalizePhone(String(b.primary_phone || ''));
     const productType = String(b.product_type || 'Secure Savings').trim();
+    const serviceTeam = deriveServiceTeam(productType, '', b.service_team);
     const submitNow = Boolean(b.submit);
     if (!fullName || !primaryPhone) {
       res.status(400).json({ error: 'Full legal name and primary phone number are required.' });
@@ -7038,8 +7556,8 @@ app.post(
 
     const info = await db.run(
       `INSERT INTO account_applications
-       (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, alternative_contact, address_location, national_id, occupation, product_type, kyc_id_captured, kyc_details_checked, kyc_doc_url, kyc_verified_by, kyc_verified_at, terms_accepted, comm_pref_recorded, sms_opt_in, whatsapp_opt_in, preferred_channel, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+       (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, alternative_contact, address_location, national_id, occupation, product_type, service_team, kyc_id_captured, kyc_details_checked, kyc_doc_url, kyc_verified_by, kyc_verified_at, terms_accepted, comm_pref_recorded, sms_opt_in, whatsapp_opt_in, preferred_channel, status, created_by_id, created_by_name, opening_balance, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       [
         appCode,
         linkedMemberId || null,
@@ -7051,6 +7569,7 @@ app.post(
         String(b.national_id || '').trim().slice(0, 48),
         String(b.occupation || '').trim().slice(0, 80),
         productType,
+        serviceTeam,
         kycId,
         kycDetails,
         sanitizeUrl(String(b.kyc_doc_url || ''), '', true),
@@ -7075,7 +7594,7 @@ app.post(
       'account_applications',
       info.lastInsertRowid,
       '',
-      { application_code: appCode, product_type: productType, opening_balance: 0 }
+      { application_code: appCode, product_type: productType, service_team: serviceTeam, opening_balance: 0 }
     );
     const created = await db.get('SELECT * FROM account_applications WHERE id = ?', [info.lastInsertRowid]);
     res.status(201).json({ application: created });
@@ -7084,7 +7603,7 @@ app.post(
 
 app.put(
   '/api/staff/account-applications/:id',
-  requireStaffRole('operations', 'admin'),
+  requireStaffRole('operations', 'manager', 'admin'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
@@ -7110,10 +7629,12 @@ app.put(
       res.status(400).json({ error: 'Complete all KYC and consent checklist items before submitting.' });
       return;
     }
+    const nextProductType = String(b.product_type ?? existing.product_type).trim();
+    const nextTeam = deriveServiceTeam(nextProductType, '', b.service_team ?? existing.service_team);
     const nextStatus = submitNow ? 'PENDING_MANAGER' : String(existing.status);
     await db.run(
       `UPDATE account_applications
-       SET full_legal_name = ?, primary_phone = ?, alternative_contact = ?, address_location = ?, national_id = ?, occupation = ?, product_type = ?, kyc_id_captured = ?, kyc_details_checked = ?, terms_accepted = ?, comm_pref_recorded = ?, sms_opt_in = ?, whatsapp_opt_in = ?, status = ?, updated_at = ?
+       SET full_legal_name = ?, primary_phone = ?, alternative_contact = ?, address_location = ?, national_id = ?, occupation = ?, product_type = ?, service_team = ?, kyc_id_captured = ?, kyc_details_checked = ?, terms_accepted = ?, comm_pref_recorded = ?, sms_opt_in = ?, whatsapp_opt_in = ?, status = ?, updated_at = ?
        WHERE id = ?`,
       [
         String(b.full_legal_name ?? existing.full_legal_name).trim(),
@@ -7122,7 +7643,8 @@ app.put(
         String(b.address_location ?? existing.address_location).trim(),
         String(b.national_id ?? existing.national_id).trim(),
         String(b.occupation ?? existing.occupation).trim(),
-        String(b.product_type ?? existing.product_type).trim(),
+        nextProductType,
+        nextTeam,
         kycId,
         kycDetails,
         termsAcc,
@@ -7169,8 +7691,9 @@ app.post(
     const decision = String(b.decision || '').trim().toLowerCase();
     const reason = String(b.reason || '').trim();
     const overrideReason = String(b.override_reason || '').trim();
+    const isSelfManager = normalizeDepartmentKey(session.role) === 'manager' && Number(existing.created_by_id) === Number(session.user_id);
 
-    if (Number(existing.created_by_id) === Number(session.user_id)) {
+    if (Number(existing.created_by_id) === Number(session.user_id) && !isSelfManager) {
       if (!isMdOrAdmin(session.role) || overrideReason.length < 8) {
         res.status(403).json({
           error: 'Separation of duties: You cannot review an account application you initiated.'
@@ -7430,7 +7953,15 @@ app.post(
           .slice(0, 8);
 
     const requestCode = `SG-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
-    const status = submitNow ? 'PENDING' : 'DRAFT';
+    const serviceTeam = deriveServiceTeam(serviceCode, transactionType, b.service_team);
+    const { finance_simple_tx_limit: simpleTxLimit } = await getGovernanceLimits();
+    const isSimpleDirect = submitNow && amountNum <= simpleTxLimit;
+    const status = !submitNow
+      ? 'DRAFT'
+      : isSimpleDirect
+        ? 'APPROVED_AWAITING_FINANCE'
+        : 'PENDING';
+    const routingTier = isSimpleDirect ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL_REQUIRED';
     const now = nowTimestampISO();
     const session = req.authSession!;
 
@@ -7439,8 +7970,8 @@ app.post(
 
     const info = await db.run(
       `INSERT INTO transaction_requests
-       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, service_team, routing_tier, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, manager_name, manager_decision_at, decision_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         requestCode,
         memberId,
@@ -7449,6 +7980,8 @@ app.post(
         accountId || null,
         accountNumber,
         serviceCode,
+        serviceTeam,
+        routingTier,
         transactionType,
         amountNum,
         String(b.purpose || '').trim().slice(0, 400),
@@ -7460,6 +7993,9 @@ app.post(
         Number(session.user_id),
         String(session.staff_name || session.identifier),
         String(session.role || 'operations'),
+        isSimpleDirect ? 'Simple Tx Policy (Operations → Finance)' : '',
+        isSimpleDirect ? now : '',
+        isSimpleDirect ? `Routed directly to Finance (<= UGX ${simpleTxLimit.toLocaleString('en-US')})` : '',
         now,
         now
       ]
@@ -7467,15 +8003,15 @@ app.post(
 
     await logAuditEvent(
       { id: session.user_id, name: session.staff_name, role: session.role },
-      submitNow ? 'TX_REQUEST_SUBMITTED' : 'TX_REQUEST_DRAFTED',
+      submitNow ? (isSimpleDirect ? 'TX_REQUEST_SIMPLE_DIRECT_FINANCE' : 'TX_REQUEST_SUBMITTED') : 'TX_REQUEST_DRAFTED',
       'transaction_requests',
       requestCode,
       '',
-      { transaction_type: transactionType, amount: amountNum, ledger_impact: 'NONE' }
+      { transaction_type: transactionType, amount: amountNum, service_team: serviceTeam, routing_tier: routingTier, ledger_impact: 'NONE' }
     );
 
     const row = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
-    res.status(201).json({ request: row, ledger_impact: 'NONE' });
+    res.status(201).json({ request: row, ledger_impact: 'NONE', routing_tier: routingTier });
   })
 );
 
@@ -7509,19 +8045,33 @@ app.put(
       return;
     }
     const submitNow = Boolean(b.submit);
-    const nextStatus = submitNow ? 'PENDING' : String(existing.status);
+    const { finance_simple_tx_limit: simpleTxLimit } = await getGovernanceLimits();
+    const isSimpleDirect = submitNow && amountNum <= simpleTxLimit;
+    const nextStatus = !submitNow
+      ? String(existing.status)
+      : isSimpleDirect
+        ? 'APPROVED_AWAITING_FINANCE'
+        : 'PENDING';
+    const nextTier = isSimpleDirect ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL_REQUIRED';
+    const nextTeam = deriveServiceTeam(existing.service_code, existing.transaction_type, b.service_team ?? existing.service_team);
+    const now = nowTimestampISO();
     await db.run(
       `UPDATE transaction_requests
-       SET amount = ?, purpose = ?, proposed_beneficiary = ?, proposed_channel = ?, intake_reference = ?, status = ?, requires_reapproval = 0, updated_at = ?
+       SET amount = ?, service_team = ?, routing_tier = ?, purpose = ?, proposed_beneficiary = ?, proposed_channel = ?, intake_reference = ?, status = ?, manager_name = CASE WHEN ? = 'SIMPLE_DIRECT_FINANCE' THEN 'Simple Tx Policy (Operations → Finance)' ELSE manager_name END, manager_decision_at = CASE WHEN ? = 'SIMPLE_DIRECT_FINANCE' THEN ? ELSE manager_decision_at END, requires_reapproval = 0, updated_at = ?
        WHERE id = ?`,
       [
         amountNum,
+        nextTeam,
+        nextTier,
         String(b.purpose ?? existing.purpose).trim().slice(0, 400),
         String(b.proposed_beneficiary ?? existing.proposed_beneficiary).trim().slice(0, 160),
         String(b.proposed_channel ?? existing.proposed_channel).trim().slice(0, 60),
         String(b.intake_reference ?? existing.intake_reference).trim().slice(0, 120),
         nextStatus,
-        nowTimestampISO(),
+        nextTier,
+        nextTier,
+        now,
+        now,
         id
       ]
     );
@@ -8021,12 +8571,15 @@ app.post(
         );
       }
 
-      const receiptNo = await generatePermanentReceiptNumber(tx);
+      const memberRec = await tx.get<{ national_id: string }>('SELECT national_id FROM members WHERE id = ?', [
+        reqRow.member_id
+      ]);
+      const receiptNo = await generatePermanentReceiptNumber(tx, reqRow.service_code, reqRow.transaction_type);
       receiptNumberStr = receiptNo;
       const rcpInfo = await tx.run(
         `INSERT INTO receipts
-         (receipt_number, request_id, execution_id, ledger_entry_id, member_id, member_name, member_phone, account_number, service_name, transaction_type, amount, payment_reference, channel, provider, issued_at, issued_by_name, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED_POSTED')`,
+         (receipt_number, request_id, execution_id, ledger_entry_id, member_id, member_name, member_phone, account_number, service_name, service_code, client_national_id, transaction_type, amount, balance_after, payment_reference, provider_tx_id, channel, provider, issued_at, issued_by_name, approved_by_name, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED_POSTED')`,
         [
           receiptNo,
           requestId,
@@ -8037,13 +8590,18 @@ app.post(
           String(reqRow.member_phone),
           accountRow ? String(accountRow.account_number) : String(reqRow.account_number || ''),
           serviceName,
+          resolveSigServiceCode(reqRow.service_code, reqRow.transaction_type),
+          String(memberRec?.national_id || ''),
           String(reqRow.transaction_type),
           actualAmount,
-          providerTxId || evidenceKey || reqRow.request_code,
+          balAfter,
+          String(reqRow.request_code || reqRow.intake_reference || receiptNo),
+          providerTxId || evidenceKey || '',
           actualChannel,
           provider || actualChannel,
           now,
-          String(session.staff_name || session.identifier)
+          String(session.staff_name || session.identifier),
+          String(reqRow.manager_name || 'Simple Tx Policy (Operations → Finance)')
         ]
       );
 
@@ -8130,10 +8688,13 @@ app.post(
 // 7. Receipts & Admin Controlled Reversals
 app.get(
   '/api/staff/receipts/:receiptNumber',
-  requireStaffRole('operations', 'finance', 'admin'),
+  requireStaffRole('operations', 'manager', 'finance', 'admin'),
   asyncHandler(async (req, res) => {
     const rNo = String(req.params.receiptNumber || '').trim();
-    const receipt = await db.get<Record<string, any>>('SELECT * FROM receipts WHERE receipt_number = ?', [rNo]);
+    const receipt = await db.get<Record<string, any>>(
+      'SELECT * FROM receipts WHERE UPPER(receipt_number) = UPPER(?) LIMIT 1',
+      [rNo]
+    );
     if (!receipt) {
       res.status(404).json({ error: 'Official receipt not found.' });
       return;
@@ -8149,13 +8710,28 @@ app.get(
         return;
       }
     }
-    const execution = receipt.execution_id
-      ? await db.get('SELECT * FROM finance_executions WHERE id = ?', [receipt.execution_id])
-      : null;
-    const ledger = !isOps && receipt.ledger_entry_id
-      ? await db.get('SELECT * FROM ledger_entries WHERE id = ?', [receipt.ledger_entry_id])
-      : null;
-    res.json({ receipt, execution, ledger });
+    const [execution, ledger, memberInfo] = await Promise.all([
+      receipt.execution_id ? db.get('SELECT * FROM finance_executions WHERE id = ?', [receipt.execution_id]) : Promise.resolve(null),
+      !isOps && receipt.ledger_entry_id
+        ? db.get('SELECT * FROM ledger_entries WHERE id = ?', [receipt.ledger_entry_id])
+        : Promise.resolve(null),
+      receipt.member_id
+        ? db.get<{ national_id: string; balance: number }>('SELECT national_id, balance FROM members WHERE id = ?', [receipt.member_id])
+        : Promise.resolve(null)
+    ]);
+    const enrichedReceipt = {
+      ...receipt,
+      client_national_id: String(receipt.client_national_id || memberInfo?.national_id || ''),
+      balance_after:
+        receipt.balance_after !== null && receipt.balance_after !== undefined
+          ? Number(receipt.balance_after)
+          : ledger && (ledger as any).balance_after !== undefined
+            ? Number((ledger as any).balance_after)
+            : Number(memberInfo?.balance || 0),
+      provider_tx_id: String(receipt.provider_tx_id || (execution as any)?.provider_tx_id || receipt.payment_reference || ''),
+      service_code: String(receipt.service_code || resolveSigServiceCode(receipt.service_name, receipt.transaction_type))
+    };
+    res.json({ receipt: enrichedReceipt, execution, ledger });
   })
 );
 
@@ -8278,6 +8854,692 @@ app.post(
     });
 
     res.json({ success: true, reversal: reversalRow, counterEntry: counterEntryRow });
+  })
+);
+
+// 7b. Operations Phone-Verified Client Support Lookup (Strict: Exact Phone -> Balance + Last Tx Only)
+app.get(
+  '/api/staff/ops/client-lookup',
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const rawPhone = String(req.query.phone || '').trim();
+    const normPhone = normalizePhone(rawPhone);
+    if (!rawPhone || normPhone.replace(/\D/g, '').length < 9) {
+      res.status(400).json({ error: 'Enter the exact registered phone number provided by the client.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>(
+      'SELECT id, name, phone, balance, status FROM members WHERE phone = ? OR phone = ? LIMIT 1',
+      [normPhone, rawPhone]
+    );
+    if (!member) {
+      res.status(404).json({
+        verified: false,
+        error: 'Wrong phone details — no support can be provided without a matching registered client phone number.'
+      });
+      return;
+    }
+
+    const [latestLedger, latestReceipt, latestTxReq] = await Promise.all([
+      db.get<Record<string, any>>(
+        'SELECT entry_code, transaction_type, direction, amount, posted_at, ledger_bucket FROM ledger_entries WHERE member_id = ? ORDER BY id DESC LIMIT 1',
+        [member.id]
+      ),
+      db.get<Record<string, any>>(
+        'SELECT receipt_number, transaction_type, amount, issued_at, service_name FROM receipts WHERE member_id = ? ORDER BY id DESC LIMIT 1',
+        [member.id]
+      ),
+      db.get<Record<string, any>>(
+        'SELECT request_code, transaction_type, amount, status, created_at, service_code FROM transaction_requests WHERE member_id = ? ORDER BY id DESC LIMIT 1',
+        [member.id]
+      )
+    ]);
+
+    let lastTransaction: Record<string, any> | null = null;
+    if (latestReceipt) {
+      lastTransaction = {
+        type: String(latestReceipt.transaction_type || '').replace(/_/g, ' '),
+        amount: Math.round(Number(latestReceipt.amount || 0)),
+        number: String(latestReceipt.receipt_number || ''),
+        service: String(latestReceipt.service_name || ''),
+        date: String(latestReceipt.issued_at || ''),
+        status: 'EXECUTED_POSTED'
+      };
+    } else if (latestLedger) {
+      lastTransaction = {
+        type: String(latestLedger.transaction_type || '').replace(/_/g, ' '),
+        amount: Math.round(Number(latestLedger.amount || 0)),
+        number: String(latestLedger.entry_code || ''),
+        service: String(latestLedger.ledger_bucket || ''),
+        date: String(latestLedger.posted_at || ''),
+        status: String(latestLedger.direction || '')
+      };
+    } else if (latestTxReq) {
+      lastTransaction = {
+        type: String(latestTxReq.transaction_type || '').replace(/_/g, ' '),
+        amount: Math.round(Number(latestTxReq.amount || 0)),
+        number: String(latestTxReq.request_code || ''),
+        service: String(latestTxReq.service_code || ''),
+        date: String(latestTxReq.created_at || ''),
+        status: String(latestTxReq.status || '')
+      };
+    }
+
+    res.json({
+      verified: true,
+      member: {
+        id: Number(member.id),
+        name: String(member.name || 'Client'),
+        phone: String(member.phone || ''),
+        status: String(member.status || 'active'),
+        balance: Math.round(Number(member.balance || 0))
+      },
+      member_id: Number(member.id),
+      member_name: String(member.name || 'Client'),
+      member_phone: String(member.phone || ''),
+      status: String(member.status || 'active'),
+      balance: Math.round(Number(member.balance || 0)),
+      last_transaction: lastTransaction
+    });
+  })
+);
+
+// 7c. Manager Full Client Details Search by Account Number (SHM-...)
+app.get(
+  '/api/staff/manager/client-by-account',
+  requireStaffRole('manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const rawAcc = String(req.query.account || req.query.account_number || '').trim();
+    if (rawAcc.length < 3) {
+      res.status(400).json({ error: 'Enter a valid SHIMOGY Account Number (e.g. SHM-SAV-000181).' });
+      return;
+    }
+    const account = await db.get<Record<string, any>>(
+      'SELECT * FROM accounts WHERE UPPER(account_number) = UPPER(?) LIMIT 1',
+      [rawAcc]
+    );
+    if (!account) {
+      res.status(404).json({ error: `No client account found with Account Number "${rawAcc}".` });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [account.member_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Linked member profile not found.' });
+      return;
+    }
+    const phone = String(member.phone || '');
+    const normPhone = normalizePhone(phone);
+    const [
+      accounts,
+      savings,
+      investments,
+      loans,
+      memberCycles,
+      transactionRequests,
+      receipts,
+      advisoryEnquiries,
+      appointments
+    ] = await Promise.all([
+      db.all('SELECT * FROM accounts WHERE member_id = ? ORDER BY id DESC', [member.id]),
+      db.all('SELECT * FROM savings WHERE member_id = ? OR member_phone = ? ORDER BY id DESC', [member.id, normPhone]),
+      db.all('SELECT * FROM investments WHERE member_id = ? OR member_phone = ? ORDER BY id DESC', [member.id, normPhone]),
+      db.all('SELECT * FROM loans WHERE member_id = ? OR member_phone = ? ORDER BY id DESC', [member.id, normPhone]),
+      db.all('SELECT * FROM member_cycles WHERE member_id = ? OR member_phone = ? ORDER BY id DESC', [member.id, normPhone]),
+      db.all('SELECT * FROM transaction_requests WHERE member_id = ? ORDER BY id DESC LIMIT 40', [member.id]),
+      db.all('SELECT * FROM receipts WHERE member_id = ? ORDER BY id DESC LIMIT 40', [member.id]),
+      db.all('SELECT * FROM advisory_enquiries WHERE applicant_phone = ? ORDER BY id DESC LIMIT 20', [normPhone]),
+      db.all('SELECT * FROM scheduled_appointments WHERE member_id = ? OR client_phone = ? ORDER BY id DESC LIMIT 20', [
+        member.id,
+        normPhone
+      ])
+    ]);
+    res.json({
+      matchedAccount: account,
+      member: sanitizeMember(member),
+      accounts,
+      savings,
+      investments,
+      loans,
+      cycles: memberCycles,
+      memberCycles,
+      transaction_requests: transactionRequests,
+      transactionRequests,
+      receipts,
+      advisoryEnquiries,
+      appointments
+    });
+  })
+);
+
+// 7d. MD/Admin Governance Limits (Finance Simple Tx Limit & Manager Expense Limit)
+app.put(
+  '/api/staff/limits',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const current = await getGovernanceLimits();
+    const nextSimple =
+      b.finance_simple_tx_limit !== undefined
+        ? Math.max(0, Math.round(Number(b.finance_simple_tx_limit)))
+        : current.finance_simple_tx_limit;
+    const nextExpense =
+      b.manager_expense_limit !== undefined
+        ? Math.max(0, Math.round(Number(b.manager_expense_limit)))
+        : current.manager_expense_limit;
+
+    await db.transaction(async (tx) => {
+      await tx.run(
+        "INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [String(nextSimple)]
+      );
+      await tx.run(
+        "INSERT INTO site_settings (key, value) VALUES ('manager_expense_limit', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [String(nextExpense)]
+      );
+    });
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'GOVERNANCE_LIMITS_UPDATED',
+      'site_settings',
+      'limits',
+      '',
+      { finance_simple_tx_limit: nextSimple, manager_expense_limit: nextExpense }
+    );
+    res.json({
+      success: true,
+      opsLimits: { finance_simple_tx_limit: nextSimple, manager_expense_limit: nextExpense }
+    });
+  })
+);
+
+// 7e. Scheduled Advisory & Consultation Appointments (Ops schedules; Manager/MD edits & confirms)
+app.get(
+  '/api/staff/appointments',
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (_req, res) => {
+    const appointments = await db.all('SELECT * FROM scheduled_appointments ORDER BY scheduled_for ASC, id DESC LIMIT 150');
+    res.json({ appointments });
+  })
+);
+
+app.post(
+  '/api/staff/appointments',
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const clientName = String(b.client_name || '').trim().slice(0, 140);
+    const clientPhone = normalizePhone(String(b.client_phone || ''));
+    const topic = String(b.topic || b.consultation_topic || '').trim().slice(0, 220);
+    const scheduledForRaw = String(b.scheduled_for || '').trim();
+    if (!clientName || !clientPhone || !topic || !scheduledForRaw) {
+      res.status(400).json({ error: 'Client name, phone, consultation topic, and scheduled date/time are required.' });
+      return;
+    }
+    const parsedTime = Date.parse(scheduledForRaw);
+    if (!Number.isFinite(parsedTime)) {
+      res.status(400).json({ error: 'Enter a valid scheduled date and time.' });
+      return;
+    }
+    const member = await db.get<{ id: number }>('SELECT id FROM members WHERE phone = ? LIMIT 1', [clientPhone]);
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const code = `APT-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const serviceTeam = deriveServiceTeam('advisory', 'advisory', b.service_team || 'advisory');
+    const info = await db.run(
+      `INSERT INTO scheduled_appointments
+       (appointment_code, member_id, client_name, client_phone, service_team, consultation_type, topic, scheduled_for, ops_notes, status, created_by_id, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', ?, ?, ?, ?)`,
+      [
+        code,
+        member ? Number(member.id) : null,
+        clientName,
+        clientPhone,
+        serviceTeam,
+        String(b.consultation_type || 'Advisory Consultation').trim().slice(0, 80),
+        topic,
+        new Date(parsedTime).toISOString(),
+        String(b.ops_notes || b.notes || '').trim().slice(0, 500),
+        Number(session.user_id),
+        String(session.staff_name || session.identifier),
+        now,
+        now
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'APPOINTMENT_SCHEDULED',
+      'scheduled_appointments',
+      code,
+      '',
+      { scheduled_for: new Date(parsedTime).toISOString(), service_team: serviceTeam }
+    );
+    const appointment = await db.get('SELECT * FROM scheduled_appointments WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ appointment });
+  })
+);
+
+app.put(
+  '/api/staff/appointments/:id',
+  requireStaffRole('operations', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid appointment ID.' });
+      return;
+    }
+    const session = req.authSession!;
+    const dept = normalizeDepartmentKey(session.role);
+    if (dept === 'operations') {
+      res.status(403).json({
+        error: 'Access denied: Operations cannot modify or confirm Manager adjustments on scheduled appointments.'
+      });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM scheduled_appointments WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Appointment not found.' });
+      return;
+    }
+    const b = req.body || {};
+    let nextScheduledFor = String(existing.scheduled_for);
+    if (b.scheduled_for) {
+      const parsed = Date.parse(String(b.scheduled_for));
+      if (!Number.isFinite(parsed)) {
+        res.status(400).json({ error: 'Invalid rescheduled date/time.' });
+        return;
+      }
+      nextScheduledFor = new Date(parsed).toISOString();
+    }
+    const allowedStatuses = new Set(['SCHEDULED', 'CONFIRMED', 'RESCHEDULED', 'COMPLETED', 'CANCELLED']);
+    const nextStatusRaw = String(b.status || (b.confirm ? 'CONFIRMED' : existing.status)).trim().toUpperCase();
+    const nextStatus = allowedStatuses.has(nextStatusRaw) ? nextStatusRaw : String(existing.status);
+    const now = nowTimestampISO();
+    const actorName = String(session.staff_name || session.identifier);
+    const confirmedAt = nextStatus === 'CONFIRMED' ? String(existing.confirmed_at || now) : String(existing.confirmed_at || '');
+    const confirmedBy = nextStatus === 'CONFIRMED' ? String(existing.confirmed_by_name || actorName) : String(existing.confirmed_by_name || '');
+
+    await db.run(
+      `UPDATE scheduled_appointments
+       SET scheduled_for = ?, topic = ?, service_team = ?, manager_notes = ?, status = ?, confirmed_by_name = ?, confirmed_at = ?, manager_edited_by = ?, manager_edited_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextScheduledFor,
+        String(b.topic ?? existing.topic).trim().slice(0, 220),
+        deriveServiceTeam('advisory', 'advisory', b.service_team ?? existing.service_team),
+        String(b.manager_notes ?? existing.manager_notes ?? '').trim().slice(0, 500),
+        nextStatus,
+        confirmedBy,
+        confirmedAt,
+        actorName,
+        now,
+        now,
+        id
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: actorName, role: session.role },
+      'APPOINTMENT_UPDATED_BY_MANAGER',
+      'scheduled_appointments',
+      String(existing.appointment_code),
+      String(b.manager_notes || ''),
+      { status: nextStatus, scheduled_for: nextScheduledFor }
+    );
+    const appointment = await db.get('SELECT * FROM scheduled_appointments WHERE id = ?', [id]);
+    res.json({ appointment });
+  })
+);
+
+// 7f. Finance Internal Accounts & Company Expenses
+app.get(
+  '/api/staff/internal-expenses',
+  requireStaffRole('finance', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (_req, res) => {
+    const [expenses, limits] = await Promise.all([
+      db.all('SELECT * FROM internal_expenses ORDER BY id DESC LIMIT 200'),
+      getGovernanceLimits()
+    ]);
+    res.json({ expenses, manager_expense_limit: limits.manager_expense_limit });
+  })
+);
+
+app.post(
+  '/api/staff/internal-expenses',
+  requireStaffRole('finance', 'manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const category = String(b.category || '').trim();
+    if (!(INTERNAL_EXPENSE_CATEGORIES as readonly string[]).includes(category)) {
+      res.status(400).json({
+        error: `Category must be one of: ${INTERNAL_EXPENSE_CATEGORIES.join(', ')}.`
+      });
+      return;
+    }
+    const scope = String(b.accounting_scope || b.account_scope || 'DEPARTMENT').trim().toUpperCase() === 'STAFF' ? 'STAFF' : 'DEPARTMENT';
+    const departmentName = String(b.department_name || b.department || '').trim().slice(0, 80);
+    const staffCode = String(b.staff_code || '').trim().slice(0, 48);
+    const staffName = String(b.staff_name || '').trim().slice(0, 120);
+    const amountNum = toNonNegativeNumber(b.amount);
+    const currencyRaw = String(b.currency || 'UGX').trim().toUpperCase();
+    const currency = ['UGX', 'USD', 'KES', 'EUR'].includes(currencyRaw) ? currencyRaw : 'UGX';
+    const expenseDate = String(b.expense_date || b.tx_date || todayISO()).trim().slice(0, 32);
+    const reason = String(b.reason || '').trim().slice(0, 500);
+
+    if (!amountNum || amountNum <= 0) {
+      res.status(400).json({ error: 'Positive amount is required.' });
+      return;
+    }
+    if (!reason || reason.length < 3) {
+      res.status(400).json({ error: 'A clear reason for the internal transaction is required.' });
+      return;
+    }
+    if (scope === 'STAFF' && !staffCode && !staffName) {
+      res.status(400).json({ error: 'Staff name or Staff Code is required when accounting to a staff member.' });
+      return;
+    }
+    if (scope === 'DEPARTMENT' && !departmentName) {
+      res.status(400).json({ error: 'Department is required when accounting to a department.' });
+      return;
+    }
+
+    const { manager_expense_limit: managerLimit } = await getGovernanceLimits();
+    const exceedsManagerLimit = currency === 'UGX' ? amountNum > managerLimit : true;
+    const status = exceedsManagerLimit ? 'PENDING_MD_APPROVAL' : 'PENDING_MANAGER';
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const code = `ACC-INT-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const staffIdNum = parsePositiveId(b.staff_id) || null;
+    const actorStr = String(session.staff_name || session.identifier);
+
+    const info = await db.run(
+      `INSERT INTO internal_expenses
+       (expense_code, category, accounting_scope, department, department_name, staff_id, staff_code, staff_name, amount, currency, expense_date, reason, creator_id, creator_name, created_by_id, created_by_name, status, requires_md_approval, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        code,
+        category,
+        scope,
+        departmentName || 'operations',
+        departmentName,
+        staffIdNum,
+        staffCode,
+        staffName,
+        amountNum,
+        currency,
+        expenseDate,
+        reason,
+        Number(session.user_id),
+        actorStr,
+        Number(session.user_id),
+        actorStr,
+        status,
+        exceedsManagerLimit ? 1 : 0,
+        now,
+        now
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'INTERNAL_EXPENSE_CREATED',
+      'internal_expenses',
+      code,
+      reason,
+      { category, amount: amountNum, currency, status, requires_md_approval: exceedsManagerLimit }
+    );
+    const expense = await db.get('SELECT * FROM internal_expenses WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ expense });
+  })
+);
+
+app.post(
+  '/api/staff/internal-expenses/:id/approve',
+  requireStaffRole('manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid internal expense ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM internal_expenses WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Internal expense record not found.' });
+      return;
+    }
+    if (!['PENDING_MANAGER', 'PENDING_MD_APPROVAL'].includes(String(existing.status))) {
+      res.status(409).json({ error: `Expense is already in status "${existing.status}".` });
+      return;
+    }
+    const b = req.body || {};
+    const decision = String(b.decision || 'approve').trim().toLowerCase();
+    const reason = String(b.reason || '').trim().slice(0, 400);
+    if (!['approve', 'reject'].includes(decision)) {
+      res.status(400).json({ error: 'Decision must be approve or reject.' });
+      return;
+    }
+
+    const session = req.authSession!;
+    const dept = normalizeDepartmentKey(session.role);
+    const { manager_expense_limit: managerLimit } = await getGovernanceLimits();
+    const needsMd = Number(existing.requires_md_approval || 0) === 1 || (String(existing.currency || 'UGX') === 'UGX' ? Number(existing.amount) > managerLimit : true);
+
+    if (dept === 'manager' && needsMd && decision === 'approve') {
+      res.status(403).json({
+        error: `Amount ${existing.currency} ${Number(existing.amount).toLocaleString('en-US')} exceeds Manager expense limit (UGX ${managerLimit.toLocaleString('en-US')}). MD / Board must approve first.`
+      });
+      return;
+    }
+
+    const nextStatus = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+    const now = nowTimestampISO();
+    const actorName = String(session.staff_name || session.identifier);
+    await db.run(
+      `UPDATE internal_expenses
+       SET status = ?, approver_id = ?, approver_name = ?, approver_role = ?, decision_reason = ?, approved_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextStatus,
+        Number(session.user_id),
+        actorName,
+        String(session.role),
+        reason || (decision === 'approve' ? 'Approved' : 'Rejected'),
+        now,
+        now,
+        id
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: actorName, role: session.role },
+      `INTERNAL_EXPENSE_${decision.toUpperCase()}`,
+      'internal_expenses',
+      String(existing.expense_code),
+      reason,
+      { amount: Number(existing.amount), currency: existing.currency }
+    );
+    const expense = await db.get('SELECT * FROM internal_expenses WHERE id = ?', [id]);
+    res.json({ expense });
+  })
+);
+
+app.post(
+  '/api/staff/internal-expenses/:id/post',
+  requireStaffRole('finance', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid internal expense ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM internal_expenses WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Internal expense record not found.' });
+      return;
+    }
+    if (String(existing.status) !== 'APPROVED') {
+      res.status(409).json({
+        error: `Cannot post "${existing.expense_code}" while status is "${existing.status}". Required approval must be completed first.`
+      });
+      return;
+    }
+    const now = nowTimestampISO();
+    await db.run("UPDATE internal_expenses SET status = 'POSTED', posted_at = ?, updated_at = ? WHERE id = ?", [
+      now,
+      now,
+      id
+    ]);
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'INTERNAL_EXPENSE_POSTED',
+      'internal_expenses',
+      String(existing.expense_code),
+      '',
+      { amount: Number(existing.amount), currency: existing.currency }
+    );
+    const expense = await db.get('SELECT * FROM internal_expenses WHERE id = ?', [id]);
+    res.json({ expense });
+  })
+);
+
+// 7g. Manager Staff Duties & Follow-Up Tasks
+app.get(
+  '/api/staff/tasks',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    const dept = normalizeDepartmentKey(session.role);
+    const rows = await db.all<Record<string, any>>('SELECT * FROM staff_tasks ORDER BY id DESC LIMIT 150');
+    const tasks =
+      dept === 'manager' || isMdOrAdmin(session.role)
+        ? rows
+        : rows.filter(
+            (r) =>
+              Number(r.assigned_to_id || 0) === Number(session.user_id) ||
+              normalizeDepartmentKey(String(r.assigned_department || '')) === dept
+          );
+    res.json({ tasks });
+  })
+);
+
+app.post(
+  '/api/staff/tasks',
+  requireStaffRole('manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 180);
+    if (!title) {
+      res.status(400).json({ error: 'Duty title is required.' });
+      return;
+    }
+    const assignedId = parsePositiveId(b.assigned_to_id) || null;
+    let assignedName = String(b.assigned_to_name || '').trim().slice(0, 120);
+    let assignedDept = String(b.assigned_department || '').trim().toLowerCase();
+    let assignedTeam = String(b.service_team || '').trim().toLowerCase();
+    if (assignedId) {
+      const staff = await db.get<{ name: string; role: string; service_team: string }>(
+        'SELECT name, role, service_team FROM admin_users WHERE id = ?',
+        [assignedId]
+      );
+      if (staff) {
+        assignedName = assignedName || String(staff.name);
+        assignedDept = assignedDept || normalizeDepartmentKey(String(staff.role));
+        assignedTeam = assignedTeam || String(staff.service_team || '');
+      }
+    }
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const code = `TSK-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const taskDetails = String(b.details || b.description || '').trim().slice(0, 600);
+    const taskAssignee = assignedName || 'Department Team';
+    const taskDept = assignedDept || 'operations';
+    const taskPrio = ['LOW', 'NORMAL', 'HIGH', 'URGENT'].includes(String(b.priority || 'NORMAL').toUpperCase())
+      ? String(b.priority || 'NORMAL').toUpperCase()
+      : 'NORMAL';
+    const actorTaskName = String(session.staff_name || session.identifier);
+    const info = await db.run(
+      `INSERT INTO staff_tasks
+       (task_code, title, description, details, department, assigned_department, service_team, assigned_staff_id, assigned_staff_name, assigned_to_id, assigned_to_name, assigned_by_id, assigned_by_name, created_by_id, created_by_name, priority, due_date, status, follow_up_notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)`,
+      [
+        code,
+        title,
+        taskDetails,
+        taskDetails,
+        taskDept,
+        taskDept,
+        assignedTeam,
+        assignedId,
+        taskAssignee,
+        assignedId,
+        taskAssignee,
+        Number(session.user_id),
+        actorTaskName,
+        Number(session.user_id),
+        actorTaskName,
+        taskPrio,
+        String(b.due_date || '').trim().slice(0, 32),
+        String(b.follow_up_notes || '').trim().slice(0, 500),
+        now,
+        now
+      ]
+    );
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'STAFF_TASK_ASSIGNED',
+      'staff_tasks',
+      code,
+      '',
+      { assigned_to_name: assignedName, assigned_department: assignedDept }
+    );
+    const task = await db.get('SELECT * FROM staff_tasks WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({ task });
+  })
+);
+
+app.put(
+  '/api/staff/tasks/:id',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid task ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM staff_tasks WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    const session = req.authSession!;
+    const dept = normalizeDepartmentKey(session.role);
+    const isManagerOrMd = dept === 'manager' || isMdOrAdmin(session.role);
+    const isAssignee =
+      Number(existing.assigned_to_id || 0) === Number(session.user_id) ||
+      normalizeDepartmentKey(String(existing.assigned_department || '')) === dept;
+    if (!isManagerOrMd && !isAssignee) {
+      res.status(403).json({ error: 'Access denied to update this task.' });
+      return;
+    }
+    const b = req.body || {};
+    const validStatuses = new Set(['OPEN', 'IN_PROGRESS', 'FOLLOW_UP', 'DONE']);
+    const nextStatusRaw = String(b.status ?? existing.status).trim().toUpperCase();
+    const nextStatus = validStatuses.has(nextStatusRaw) ? nextStatusRaw : String(existing.status);
+    const now = nowTimestampISO();
+
+    await db.run(
+      `UPDATE staff_tasks
+       SET title = ?, details = ?, status = ?, follow_up_notes = ?, due_date = ?, priority = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        isManagerOrMd ? String(b.title ?? existing.title).trim().slice(0, 180) : String(existing.title),
+        isManagerOrMd ? String(b.details ?? existing.details).trim().slice(0, 600) : String(existing.details),
+        nextStatus,
+        String(b.follow_up_notes ?? existing.follow_up_notes ?? '').trim().slice(0, 500),
+        isManagerOrMd ? String(b.due_date ?? existing.due_date).trim().slice(0, 32) : String(existing.due_date),
+        isManagerOrMd ? String(b.priority ?? existing.priority).trim().toUpperCase() : String(existing.priority),
+        now,
+        id
+      ]
+    );
+    const task = await db.get('SELECT * FROM staff_tasks WHERE id = ?', [id]);
+    res.json({ task });
   })
 );
 
@@ -9256,16 +10518,21 @@ app.delete(
   })
 );
 
-// MD/Admin Client Support Live Chat Inbox (strictly forbidden to other staff departments)
+// Operations & MD/Admin Client Support Live Chat Inbox (Operations balance strictly masked)
 app.get(
   '/api/staff/client-chat',
-  requireStaffRole('md_board', 'admin'),
-  asyncHandler(async (_req, res) => {
+  requireStaffRole('operations', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const isOps = normalizeDepartmentKey(req.authSession!.role) === 'operations';
     const [members, allMsgs] = await Promise.all([
-      db.all<{ id: number; name: string; phone: string; balance: number; status: string }>(
-        'SELECT id, name, phone, balance, status FROM members ORDER BY name ASC'
+      db.all<{ id: number; name: string; phone: string; balance?: number; status: string }>(
+        isOps
+          ? 'SELECT id, name, phone, status FROM members ORDER BY name ASC'
+          : 'SELECT id, name, phone, balance, status FROM members ORDER BY name ASC'
       ),
-      db.all<Record<string, any>>('SELECT * FROM client_support_messages ORDER BY id DESC LIMIT 1000')
+      db.all<Record<string, any>>(
+        'SELECT id, member_id, sender_type, message, is_read_by_admin, is_deleted, created_at FROM client_support_messages ORDER BY id DESC LIMIT 300'
+      )
     ]);
 
     const statsByMember = new Map<number, { unreadCount: number; lastMessage: string; lastSenderType: string; lastAt: string }>();
@@ -9290,7 +10557,8 @@ app.get(
         member_id: Number(m.id),
         member_name: String(m.name || ''),
         member_phone: String(m.phone || ''),
-        balance: Number(m.balance || 0),
+        balance: isOps ? null : Number(m.balance || 0),
+        balance_hidden: isOps,
         status: String(m.status || 'active'),
         unread_count: st ? st.unreadCount : 0,
         last_message: st ? st.lastMessage : '',
@@ -9314,21 +10582,25 @@ app.get(
 
 app.get(
   '/api/staff/client-chat/:memberId',
-  requireStaffRole('md_board', 'admin'),
+  requireStaffRole('operations', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const memberId = parsePositiveId(req.params.memberId);
     if (!memberId) {
       res.status(400).json({ error: 'Invalid client ID.' });
       return;
     }
-    const member = await db.get<{ id: number; name: string; phone: string; balance: number; status: string }>(
+    const isOps = normalizeDepartmentKey(req.authSession!.role) === 'operations';
+    const rawMember = await db.get<{ id: number; name: string; phone: string; balance: number; status: string }>(
       'SELECT id, name, phone, balance, status FROM members WHERE id = ?',
       [memberId]
     );
-    if (!member) {
+    if (!rawMember) {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const member = isOps
+      ? { id: rawMember.id, name: rawMember.name, phone: rawMember.phone, balance: null, balance_hidden: true, status: rawMember.status }
+      : rawMember;
     const messages = await db.all(
       'SELECT * FROM client_support_messages WHERE member_id = ? ORDER BY id ASC LIMIT 250',
       [memberId]
@@ -9339,7 +10611,7 @@ app.get(
 
 app.post(
   '/api/staff/client-chat/:memberId',
-  requireStaffRole('md_board', 'admin'),
+  requireStaffRole('operations', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const memberId = parsePositiveId(req.params.memberId);
     if (!memberId) {
@@ -9377,7 +10649,7 @@ app.post(
 
     const msgCode = `CSM-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const now = nowTimestampISO();
-    const senderName = String(session.staff_name || 'SHIMOGY Admin').slice(0, 120);
+    const senderName = String(session.staff_name || 'SHIMOGY Support').slice(0, 120);
 
     const info = await db.run(
       `INSERT INTO client_support_messages
@@ -9401,7 +10673,7 @@ app.post(
     broadcastToWsRoom('support:admin', payload);
 
     void sendPushToMember(member.id, member.phone, {
-      title: 'Message from SHIMOGY Admin',
+      title: `Message from ${senderName}`,
       body: message.slice(0, 180),
       url: './dashboard.html',
       tag: `shimogy-admin-chat-${member.id}`,
@@ -9414,7 +10686,7 @@ app.post(
 
 app.post(
   '/api/staff/client-chat/:memberId/read',
-  requireStaffRole('md_board', 'admin'),
+  requireStaffRole('operations', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const memberId = parsePositiveId(req.params.memberId);
     if (!memberId) {
@@ -9433,7 +10705,7 @@ app.post(
 
 app.put(
   '/api/staff/client-chat/:memberId/:msgId',
-  requireStaffRole('md_board', 'admin'),
+  requireStaffRole('operations', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const memberId = parsePositiveId(req.params.memberId);
     const msgId = parsePositiveId(req.params.msgId);
@@ -9450,7 +10722,12 @@ app.put(
       return;
     }
     if (String(existing.sender_type || '').toLowerCase() !== 'admin') {
-      res.status(403).json({ error: 'You can only edit SHIMOGY Admin messages.' });
+      res.status(403).json({ error: 'You can only edit SHIMOGY staff messages.' });
+      return;
+    }
+    const session = req.authSession!;
+    if (!isMdOrAdmin(session.role) && Number(existing.sender_id || 0) !== Number(session.user_id)) {
+      res.status(403).json({ error: 'You can only edit messages you sent.' });
       return;
     }
     if (Number(existing.is_deleted || 0) === 1) {
@@ -9477,7 +10754,7 @@ app.put(
 
 app.delete(
   '/api/staff/client-chat/:memberId/:msgId',
-  requireStaffRole('md_board', 'admin'),
+  requireStaffRole('operations', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const memberId = parsePositiveId(req.params.memberId);
     const msgId = parsePositiveId(req.params.msgId);
@@ -9494,7 +10771,11 @@ app.delete(
       return;
     }
     const session = req.authSession!;
-    const actorName = String(session.staff_name || session.identifier || 'SHIMOGY Admin').slice(0, 120);
+    if (!isMdOrAdmin(session.role) && Number(existing.sender_id || 0) !== Number(session.user_id)) {
+      res.status(403).json({ error: 'Operations officers can only delete their own messages.' });
+      return;
+    }
+    const actorName = String(session.staff_name || session.identifier || 'SHIMOGY Staff').slice(0, 120);
     const now = nowTimestampISO();
     await db.run(
       "UPDATE client_support_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
@@ -9508,10 +10789,10 @@ app.delete(
   })
 );
 
-// 11. Permission-Checked & Audit-Logged Reports Export and Backup Status
+// 11. Permission-Checked & Audit-Logged Reports Export (CSV, JSON, Word .doc, Excel .xls)
 app.get(
   '/api/staff/reports/export',
-  requireStaffRole('manager', 'finance', 'admin'),
+  requireStaffRole('operations', 'manager', 'finance', 'tech_market', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const reportType = String(req.query.type || 'ledger').trim().toLowerCase();
     const format = String(req.query.format || 'csv').trim().toLowerCase();
@@ -9519,16 +10800,24 @@ app.get(
     const isAdmin = isMdOrAdmin(session.role);
     const dept = normalizeDepartmentKey(session.role);
 
-    if (reportType === 'audit' && !isAdmin) {
-      res.status(403).json({ error: 'Only Managing Director or Admin may export system audit logs.' });
+    if (reportType === 'audit' && !isAdmin && dept !== 'manager') {
+      res.status(403).json({ error: 'Only Manager, Managing Director, or Admin may export system audit logs.' });
       return;
     }
     if (['ledger', 'receipts', 'executions'].includes(reportType) && !isAdmin && dept !== 'finance') {
       res.status(403).json({ error: 'Only Finance or MD/Admin may export ledger, receipt, or execution datasets.' });
       return;
     }
-    if (['transactions', 'enquiries', 'deliveries'].includes(reportType) && !isAdmin && dept !== 'manager') {
-      res.status(403).json({ error: 'Only Manager or MD/Admin may export transaction workflow, enquiry, or delivery reports.' });
+    if (reportType === 'internal_expenses' && !isAdmin && dept !== 'finance' && dept !== 'manager') {
+      res.status(403).json({ error: 'Only Finance, Manager, or MD/Admin may export internal accounts records.' });
+      return;
+    }
+    if (['transactions', 'enquiries', 'deliveries', 'appointments', 'tasks', 'ops_summary'].includes(reportType) && !isAdmin && dept !== 'manager' && dept !== 'operations') {
+      res.status(403).json({ error: 'Only Operations, Manager, or MD/Admin may export operational reports.' });
+      return;
+    }
+    if (['cms_summary', 'plans', 'cycles', 'updates', 'hero_slides', 'testimonials'].includes(reportType) && !isAdmin && dept !== 'tech_market') {
+      res.status(403).json({ error: 'Only Tech & Market or MD/Admin may export website/CMS marketing reports.' });
       return;
     }
 
@@ -9536,15 +10825,44 @@ app.get(
     if (reportType === 'ledger') {
       rows = await db.all('SELECT entry_code, member_id, account_number, ledger_bucket, transaction_type, direction, amount, balance_before, balance_after, is_reversal, posted_by_name, posted_at FROM ledger_entries ORDER BY id DESC');
     } else if (reportType === 'receipts') {
-      rows = await db.all('SELECT receipt_number, member_name, member_phone, account_number, service_name, transaction_type, amount, payment_reference, channel, provider, status, issued_by_name, issued_at FROM receipts ORDER BY id DESC');
+      rows = await db.all('SELECT receipt_number, service_code, member_name, member_phone, account_number, service_name, transaction_type, amount, balance_after, payment_reference, provider_tx_id, channel, provider, status, issued_by_name, approved_by_name, issued_at FROM receipts ORDER BY id DESC');
     } else if (reportType === 'executions') {
       rows = await db.all('SELECT request_code, finance_user_name, actual_channel, provider, provider_tx_id, actual_amount, actual_beneficiary, status, failure_reason, execution_timestamp FROM finance_executions ORDER BY id DESC');
+    } else if (reportType === 'internal_expenses') {
+      rows = await db.all('SELECT expense_code, category, accounting_scope, department_name, staff_code, staff_name, amount, currency, expense_date, reason, creator_name, approver_name, status, approved_at, posted_at FROM internal_expenses ORDER BY id DESC');
     } else if (reportType === 'transactions') {
-      rows = await db.all('SELECT request_code, member_name, member_phone, account_number, service_code, transaction_type, amount, status, created_by_name, manager_name, decision_reason, created_at FROM transaction_requests ORDER BY id DESC');
+      rows = await db.all('SELECT request_code, service_team, routing_tier, member_name, member_phone, account_number, service_code, transaction_type, amount, status, created_by_name, manager_name, decision_reason, created_at FROM transaction_requests ORDER BY id DESC');
     } else if (reportType === 'enquiries') {
       rows = await db.all('SELECT enquiry_code, service_type, reporting_category, applicant_name, applicant_phone, organization_name, status, assigned_staff_name, created_at FROM advisory_enquiries ORDER BY id DESC');
     } else if (reportType === 'deliveries') {
       rows = await db.all('SELECT category, channel, recipient_phone, recipient_name, delivery_status, failure_reason, related_receipt_number, sent_at FROM message_deliveries ORDER BY id DESC');
+    } else if (reportType === 'appointments') {
+      rows = await db.all('SELECT appointment_code, client_name, client_phone, service_team, consultation_type, topic, scheduled_for, status, created_by_name, confirmed_by_name, manager_notes, created_at FROM scheduled_appointments ORDER BY id DESC');
+    } else if (reportType === 'tasks') {
+      rows = await db.all('SELECT task_code, title, assigned_to_name, assigned_department, service_team, priority, due_date, status, follow_up_notes, created_by_name, updated_at FROM staff_tasks ORDER BY id DESC');
+    } else if (reportType === 'ops_summary') {
+      rows = await db.all('SELECT request_code, service_team, routing_tier, member_name, service_code, transaction_type, amount, status, created_by_name, manager_name, created_at FROM transaction_requests ORDER BY id DESC');
+    } else if (reportType === 'plans') {
+      rows = await db.all('SELECT id, name, price, expected_return, duration, risk, slots_left, status, badge FROM investment_plans ORDER BY id ASC');
+    } else if (reportType === 'cycles') {
+      rows = await db.all('SELECT id, name, contribution, payout_duration, status, created_at FROM public_cycles ORDER BY id ASC');
+    } else if (reportType === 'updates') {
+      rows = await db.all('SELECT id, title, category, published_date, status FROM updates ORDER BY published_date DESC, id DESC');
+    } else if (reportType === 'hero_slides') {
+      rows = await db.all('SELECT id, badge_text, title, cta_text, sort_order, is_active FROM hero_slides ORDER BY sort_order ASC, id ASC');
+    } else if (reportType === 'testimonials') {
+      rows = await db.all('SELECT id, client_name, role, location, quote, sort_order, is_active FROM testimonials ORDER BY sort_order ASC, id ASC');
+    } else if (reportType === 'cms_summary') {
+      const [plans, cycles, updates] = await Promise.all([
+        db.all<Record<string, any>>('SELECT name, price, duration, status FROM investment_plans ORDER BY id ASC'),
+        db.all<Record<string, any>>('SELECT name, contribution, payout_duration, status FROM public_cycles ORDER BY id ASC'),
+        db.all<Record<string, any>>('SELECT title, category, published_date, status FROM updates ORDER BY id DESC')
+      ]);
+      rows = [
+        ...plans.map((p) => ({ section: 'Investment Plan', name: p.name, metric_or_price: p.price, schedule_or_category: p.duration, status: p.status })),
+        ...cycles.map((c) => ({ section: 'Public Cycle', name: c.name, metric_or_price: c.contribution, schedule_or_category: c.payout_duration, status: c.status })),
+        ...updates.map((u) => ({ section: 'Company Update', name: u.title, metric_or_price: u.published_date, schedule_or_category: u.category, status: u.status || 'published' }))
+      ];
     } else if (reportType === 'audit') {
       rows = await db.all('SELECT event_code, actor_name, actor_role, action, entity_type, entity_id, reason, created_at FROM audit_events ORDER BY id DESC');
     } else {
@@ -9566,10 +10884,69 @@ app.get(
       return;
     }
 
-    const headers = rows.length ? Object.keys(rows[0]) : ['empty'];
+    const headers = rows.length ? Object.keys(rows[0]) : ['notice'];
+    const displayRows = rows.length ? rows : [{ notice: 'No records matched this report yet.' }];
+
+    if (format === 'word' || format === 'doc' || format === 'docx') {
+      const titleLabel = reportType.replace(/_/g, ' ').toUpperCase();
+      const theadHtml = headers.map((h) => `<th>${escapeHtmlStr(h.replace(/_/g, ' ').toUpperCase())}</th>`).join('');
+      const tbodyHtml = displayRows
+        .map(
+          (r) =>
+            `<tr>${headers.map((h) => `<td>${escapeHtmlStr(r[h] ?? '')}</td>`).join('')}</tr>`
+        )
+        .join('');
+      const wordDoc = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="utf-8"><title>SHIMOGY ${escapeHtmlStr(titleLabel)} REPORT</title>
+<style>
+  body { font-family: Calibri, Arial, sans-serif; color: #122146; font-size: 11pt; }
+  h1 { color: #0B1941; font-size: 16pt; margin-bottom: 4px; }
+  p.meta { color: #475569; font-size: 9.5pt; margin-top: 0; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th { background: #0B1941; color: #ffffff; padding: 6px 8px; border: 1px solid #0B1941; font-size: 9pt; text-align: left; }
+  td { padding: 5px 8px; border: 1px solid #cbd5e1; font-size: 9pt; vertical-align: top; }
+  tr:nth-child(even) td { background: #f8fafc; }
+</style></head>
+<body>
+  <h1>SHIMOGY INVESTMENT GROUP LIMITED — ${escapeHtmlStr(titleLabel)} REPORT</h1>
+  <p class="meta">Generated: ${escapeHtmlStr(nowTimestampISO())} | Prepared By: ${escapeHtmlStr(session.staff_name || session.identifier)} (${escapeHtmlStr(session.role)}) | Records: ${rows.length}</p>
+  <table><thead><tr>${theadHtml}</tr></thead><tbody>${tbodyHtml}</tbody></table>
+</body></html>`;
+      res.setHeader('Content-Type', 'application/msword; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="shimogy_${reportType}_${todayISO()}.doc"`);
+      res.send(wordDoc);
+      return;
+    }
+
+    if (format === 'excel' || format === 'xls' || format === 'xlsx') {
+      const titleLabel = reportType.replace(/_/g, ' ').toUpperCase();
+      const theadHtml = headers.map((h) => `<th style="background:#0B1941;color:#FFFFFF;font-weight:bold;">${escapeHtmlStr(h)}</th>`).join('');
+      const tbodyHtml = displayRows
+        .map(
+          (r) =>
+            `<tr>${headers.map((h) => `<td>${escapeHtmlStr(safeSpreadsheetText(r[h] ?? ''))}</td>`).join('')}</tr>`
+        )
+        .join('');
+      const excelDoc = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="utf-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>${escapeHtmlStr(reportType.slice(0, 28))}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
+<body>
+  <table>
+    <tr><td colspan="${headers.length}"><strong>SHIMOGY Investment Group Ltd — ${escapeHtmlStr(titleLabel)} (${escapeHtmlStr(todayISO())})</strong></td></tr>
+    <tr>${theadHtml}</tr>
+    ${tbodyHtml}
+  </table>
+</body></html>`;
+      res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="shimogy_${reportType}_${todayISO()}.xls"`);
+      res.send(excelDoc);
+      return;
+    }
+
     const lines = [
       headers.map(csvCell).join(','),
-      ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))
+      ...displayRows.map((r) => headers.map((h) => csvCell(r[h])).join(','))
     ];
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="shimogy_${reportType}_${todayISO()}.csv"`);
@@ -9625,6 +11002,9 @@ async function attachWsClient(ws: WebSocket, token: string): Promise<WsClientCtx
       rooms.add('support:admin');
     } else if (deptKey && ALLOWED_STAFF_CHAT_CHANNELS.has(deptKey)) {
       rooms.add(`staff:group:${deptKey}`);
+      if (deptKey === 'operations') {
+        rooms.add('support:admin');
+      }
     }
   } else if (roleLower === 'member') {
     rooms.add(`support:member:${Number(session.user_id)}`);
@@ -9684,6 +11064,31 @@ async function startServer() {
     }
   };
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+  app.use('/js', express.static(path.resolve(__dirname, 'public', 'js'), {
+    maxAge: IS_PROD ? '1h' : 0,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache, no-store, must-revalidate');
+    }
+  }));
+  app.use('/js', (_req, res) => {
+    res.status(404).type('text/plain').send('Script not found.');
+  });
+  app.use('/css', express.static(path.resolve(__dirname, 'public', 'css'), {
+    maxAge: IS_PROD ? '1h' : 0,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache, no-store, must-revalidate');
+    }
+  }));
+  app.use('/css', (_req, res) => {
+    res.status(404).type('text/plain').send('Stylesheet not found.');
+  });
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.resolve(__dirname, 'public', 'sw.js'));
+  });
+  app.get(['/admin', '/admin/'], (_req, res) => {
+    res.redirect(302, '/admin.html');
+  });
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -9830,7 +11235,7 @@ async function startServer() {
             },
             ws
           );
-        } else if (ctx.isAdmin) {
+        } else if (ctx.isAdmin || ctx.deptKey === 'operations') {
           const targetId = parsePositiveId(msg.memberId);
           if (targetId) {
             broadcastToWsRoom(

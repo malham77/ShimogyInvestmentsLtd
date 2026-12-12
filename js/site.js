@@ -283,11 +283,11 @@
       return '';
     },
 
-    ensureCsrfToken: function () {
+    ensureCsrfToken: function (forceRefresh) {
       var self = this;
-      var existing = this.getCookie('shimogy_csrf');
+      var existing = !forceRefresh ? this.getCookie('shimogy_csrf') : '';
       if (existing) return Promise.resolve(existing);
-      if (this._csrfPromise) return this._csrfPromise;
+      if (this._csrfPromise && !forceRefresh) return this._csrfPromise;
       var fn = (typeof window.shimogyFetch === 'function' ? window.shimogyFetch : window.fetch);
       this._csrfPromise = fn.call(window, '/api/csrf-token?_=' + Date.now(), {
         method: 'GET',
@@ -331,25 +331,61 @@
         opts.headers = headersObj;
         return fn.call(window, input, opts);
       }
+      function sendWithToken(tok, allowRetry) {
+        var reqHeaders = Object.assign({}, headersObj);
+        if (tok) reqHeaders['X-CSRF-Token'] = tok;
+        var reqOpts = Object.assign({}, opts, { headers: reqHeaders });
+        return fn.call(window, input, reqOpts).then(function (res) {
+          if (!allowRetry || !res || res.status !== 403 || typeof res.clone !== 'function') {
+            return res;
+          }
+          return res.clone().text().then(function (txt) {
+            if (!/csrf/i.test(txt || '')) return res;
+            return self.ensureCsrfToken(true).then(function (freshTok) {
+              if (!freshTok) return res;
+              var retryHeaders = Object.assign({}, headersObj);
+              retryHeaders['X-CSRF-Token'] = freshTok;
+              return fn.call(window, input, Object.assign({}, opts, { headers: retryHeaders }));
+            });
+          }).catch(function () {
+            return res;
+          });
+        });
+      }
       var cookieTok = this.getCookie('shimogy_csrf');
       if (cookieTok) {
-        headersObj['X-CSRF-Token'] = cookieTok;
-        opts.headers = headersObj;
-        return fn.call(window, input, opts);
+        return sendWithToken(cookieTok, true);
       }
-      return this.ensureCsrfToken().then(function (tok) {
-        if (tok) headersObj['X-CSRF-Token'] = tok;
-        opts.headers = headersObj;
-        return fn.call(window, input, opts);
+      return this.ensureCsrfToken(false).then(function (tok) {
+        return sendWithToken(tok, true);
       });
     },
 
     fetchSiteData: function () {
       if (!this.dataPromise) {
-        this.dataPromise = this.apiFetch('/api/site-data?_=' + Date.now(), { cache: 'no-store' })
+        var cacheKey = 'shimogy_site_data_v1';
+        var cacheTtlMs = 2 * 60 * 1000;
+        try {
+          var cachedRaw = sessionStorage.getItem(cacheKey);
+          if (cachedRaw) {
+            var parsed = JSON.parse(cachedRaw);
+            if (parsed && parsed.ts && Date.now() - Number(parsed.ts) < cacheTtlMs && parsed.data) {
+              this.dataPromise = Promise.resolve(parsed.data);
+              return this.dataPromise;
+            }
+          }
+        } catch (_e) {}
+
+        this.dataPromise = this.apiFetch('/api/site-data')
           .then(function (res) {
             if (!res.ok) throw new Error('Failed to load site data');
             return res.json();
+          })
+          .then(function (data) {
+            try {
+              sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data: data }));
+            } catch (_e) {}
+            return data;
           })
           .catch(function () {
             return { settings: {}, heroSlides: [], testimonials: [], plans: [], publicCycles: [], updates: [] };

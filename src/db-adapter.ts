@@ -9,18 +9,74 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-export const SUPABASE_URL = process.env.SUPABASE_URL || 'https://ihgfsvkcpgxklotjmokl.supabase.co';
-export const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_jvFnU7agmMpbWk3HVPDn5g_3YQn9_xC';
+export const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+export const SUPABASE_ANON_KEY = String(process.env.SUPABASE_ANON_KEY || '').trim();
+
+function hasPlaceholder(val: string): boolean {
+  return (
+    val.includes('[YOUR-DATABASE-PASSWORD]') ||
+    val.includes('CHANGE_ME') ||
+    val.includes('YOUR_')
+  );
+}
+
+function parsePoolerSpec(poolerRaw: string): { host: string; port: string; fullUrl: string } {
+  const clean = String(poolerRaw || '').trim();
+  if (!clean) return { host: '', port: '5432', fullUrl: '' };
+  if (/^postgres(?:ql)?:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      return {
+        host: parsed.hostname || '',
+        port: parsed.port || '5432',
+        fullUrl: !hasPlaceholder(clean) ? clean : ''
+      };
+    } catch {
+      return { host: '', port: '5432', fullUrl: '' };
+    }
+  }
+  const hostPort = clean.replace(/^\/+|\/+$/g, '').split(':');
+  return {
+    host: hostPort[0] || '',
+    port: hostPort[1] && /^\d+$/.test(hostPort[1]) ? hostPort[1] : '5432',
+    fullUrl: ''
+  };
+}
 
 export function resolvePostgresConnectionString(): string {
   const rawUrl = String(process.env.DATABASE_URL || '').trim();
   const dbPass = String(process.env.SUPABASE_DB_PASSWORD || '').trim();
-  if (rawUrl && !rawUrl.includes('[YOUR-DATABASE-PASSWORD]') && !rawUrl.includes('CHANGE_ME')) {
+  const poolerRaw = String(process.env.SUPABASE_POOLER_HOST || '').trim();
+  const hasRealPass = Boolean(dbPass && !hasPlaceholder(dbPass));
+  const encodedPass = hasRealPass ? encodeURIComponent(dbPass) : '';
+
+  if (rawUrl && !hasPlaceholder(rawUrl)) {
     return rawUrl;
   }
-  if (dbPass && !dbPass.includes('[YOUR-DATABASE-PASSWORD]')) {
-    const encoded = encodeURIComponent(dbPass);
-    return `postgresql://postgres.ihgfsvkcpgxklotjmokl:${encoded}@aws-1-eu-west-1.pooler.supabase.com:5432/postgres`;
+
+  const pooler = parsePoolerSpec(poolerRaw);
+  if (pooler.fullUrl && !hasRealPass) {
+    return pooler.fullUrl;
+  }
+  if (poolerRaw && poolerRaw.includes('[YOUR-DATABASE-PASSWORD]') && hasRealPass) {
+    return poolerRaw.replace(/\[YOUR-DATABASE-PASSWORD\]/g, encodedPass);
+  }
+
+  if (hasRealPass) {
+    const refMatch = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    if (refMatch && refMatch[1]) {
+      if (pooler.host) {
+        return `postgresql://postgres.${refMatch[1]}:${encodedPass}@${pooler.host}:${pooler.port}/postgres`;
+      }
+      if (rawUrl && rawUrl.includes('[YOUR-DATABASE-PASSWORD]')) {
+        return rawUrl.replace(/\[YOUR-DATABASE-PASSWORD\]/g, encodedPass);
+      }
+      return `postgresql://postgres:${encodedPass}@db.${refMatch[1]}.supabase.co:5432/postgres`;
+    }
+  }
+
+  if (rawUrl && rawUrl.includes('[YOUR-DATABASE-PASSWORD]') && hasRealPass) {
+    return rawUrl.replace(/\[YOUR-DATABASE-PASSWORD\]/g, encodedPass);
   }
   return '';
 }
@@ -915,6 +971,91 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
   used_at TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
+
+CREATE TABLE IF NOT EXISTS scheduled_appointments (
+  id BIGSERIAL PRIMARY KEY,
+  appointment_code TEXT UNIQUE NOT NULL,
+  enquiry_id BIGINT,
+  member_id BIGINT,
+  client_name TEXT NOT NULL,
+  client_phone TEXT NOT NULL,
+  service_team TEXT NOT NULL DEFAULT 'advisory',
+  consultation_type TEXT NOT NULL DEFAULT 'Advisory Consultation',
+  topic TEXT NOT NULL DEFAULT 'Advisory Consultation',
+  scheduled_for TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'SCHEDULED',
+  ops_notes TEXT NOT NULL DEFAULT '',
+  manager_notes TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  confirmed_by_id BIGINT,
+  confirmed_by_name TEXT NOT NULL DEFAULT '',
+  confirmed_at TEXT NOT NULL DEFAULT '',
+  manager_edited_by TEXT NOT NULL DEFAULT '',
+  manager_edited_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS internal_expenses (
+  id BIGSERIAL PRIMARY KEY,
+  expense_code TEXT UNIQUE NOT NULL,
+  category TEXT NOT NULL,
+  accounting_scope TEXT NOT NULL DEFAULT 'DEPARTMENT',
+  department TEXT NOT NULL DEFAULT 'operations',
+  department_name TEXT NOT NULL DEFAULT '',
+  staff_id BIGINT,
+  staff_code TEXT NOT NULL DEFAULT '',
+  staff_name TEXT NOT NULL DEFAULT '',
+  amount BIGINT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'UGX',
+  expense_date TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING_MANAGER',
+  requires_md_approval INTEGER NOT NULL DEFAULT 0,
+  creator_id BIGINT NOT NULL DEFAULT 0,
+  creator_name TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  approver_id BIGINT,
+  approver_name TEXT NOT NULL DEFAULT '',
+  approver_role TEXT NOT NULL DEFAULT '',
+  decision_reason TEXT NOT NULL DEFAULT '',
+  approved_at TEXT NOT NULL DEFAULT '',
+  posted_at TEXT NOT NULL DEFAULT '',
+  manager_approver_id BIGINT,
+  manager_approver_name TEXT NOT NULL DEFAULT '',
+  md_approver_id BIGINT,
+  md_approver_name TEXT NOT NULL DEFAULT '',
+  approval_notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS staff_tasks (
+  id BIGSERIAL PRIMARY KEY,
+  task_code TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT 'operations',
+  assigned_department TEXT NOT NULL DEFAULT 'operations',
+  service_team TEXT NOT NULL DEFAULT '',
+  assigned_staff_id BIGINT,
+  assigned_staff_name TEXT NOT NULL DEFAULT '',
+  assigned_to_id BIGINT,
+  assigned_to_name TEXT NOT NULL DEFAULT '',
+  assigned_by_id BIGINT NOT NULL DEFAULT 0,
+  assigned_by_name TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'NORMAL',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  follow_up_notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
 `;
 
 export const PG_RLS_SQL = `
@@ -959,6 +1100,9 @@ ALTER TABLE board_room_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_group_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE client_support_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scheduled_appointments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE internal_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE staff_tasks ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -971,7 +1115,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
   communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
-  staff_group_messages, client_support_messages, password_reset_tokens
+  staff_group_messages, client_support_messages, password_reset_tokens, scheduled_appointments, internal_expenses, staff_tasks
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -1229,6 +1373,15 @@ CREATE POLICY "Admin full client_support_messages" ON client_support_messages FO
 
 DROP POLICY IF EXISTS "Admin full password_reset_tokens" ON password_reset_tokens;
 CREATE POLICY "Admin full password_reset_tokens" ON password_reset_tokens FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full scheduled_appointments" ON scheduled_appointments;
+CREATE POLICY "Admin full scheduled_appointments" ON scheduled_appointments FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full internal_expenses" ON internal_expenses;
+CREATE POLICY "Admin full internal_expenses" ON internal_expenses FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full staff_tasks" ON staff_tasks;
+CREATE POLICY "Admin full staff_tasks" ON staff_tasks FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;
@@ -2334,6 +2487,9 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS staff_group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, channel TEXT NOT NULL DEFAULT 'general', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'operations', message TEXT NOT NULL DEFAULT '', reply_to_id INTEGER, reference_code TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS client_support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_code TEXT UNIQUE NOT NULL, member_id INTEGER NOT NULL, member_name TEXT NOT NULL DEFAULT '', member_phone TEXT NOT NULL DEFAULT '', sender_type TEXT NOT NULL DEFAULT 'member', sender_id INTEGER NOT NULL DEFAULT 0, sender_name TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', attachment_url TEXT NOT NULL DEFAULT '', is_read_by_admin INTEGER NOT NULL DEFAULT 0, is_read_by_member INTEGER NOT NULL DEFAULT 0, client_msg_id TEXT NOT NULL DEFAULT '', is_edited INTEGER NOT NULL DEFAULT 0, edited_at TEXT NOT NULL DEFAULT '', is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', deleted_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_type TEXT NOT NULL, user_id INTEGER NOT NULL, identifier TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, reset_token_hash TEXT NOT NULL DEFAULT '', delivery_channel TEXT NOT NULL DEFAULT 'code', issued_by TEXT NOT NULL DEFAULT 'self', attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS scheduled_appointments (id INTEGER PRIMARY KEY AUTOINCREMENT, appointment_code TEXT UNIQUE NOT NULL, enquiry_id INTEGER, member_id INTEGER, client_name TEXT NOT NULL, client_phone TEXT NOT NULL, service_team TEXT NOT NULL DEFAULT 'advisory', topic TEXT NOT NULL DEFAULT 'Advisory Consultation', scheduled_for TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'SCHEDULED', ops_notes TEXT NOT NULL DEFAULT '', manager_notes TEXT NOT NULL DEFAULT '', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', confirmed_by_id INTEGER, confirmed_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS internal_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, expense_code TEXT UNIQUE NOT NULL, category TEXT NOT NULL, department TEXT NOT NULL DEFAULT 'operations', staff_id INTEGER, staff_code TEXT NOT NULL DEFAULT '', staff_name TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL, currency TEXT NOT NULL DEFAULT 'UGX', expense_date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'PENDING_MANAGER', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', manager_approver_id INTEGER, manager_approver_name TEXT NOT NULL DEFAULT '', md_approver_id INTEGER, md_approver_name TEXT NOT NULL DEFAULT '', approval_notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS staff_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_code TEXT UNIQUE NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', department TEXT NOT NULL DEFAULT 'operations', service_team TEXT NOT NULL DEFAULT '', assigned_staff_id INTEGER, assigned_staff_name TEXT NOT NULL DEFAULT '', assigned_by_id INTEGER NOT NULL DEFAULT 0, assigned_by_name TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'OPEN', follow_up_notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
     `);
 
     this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
@@ -2341,18 +2497,28 @@ export class DatabaseManager {
     this.ensureSqliteColumn('admin_users', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureSqliteColumn('admin_users', 'phone', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('admin_users', 'staff_code', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('admin_users', 'service_team', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'pg_pass_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'password_updated_at', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'password_changed_by', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'national_id', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'joined_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('members', 'notes', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('service_requests', 'service_team', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('account_applications', 'service_team', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('account_applications', 'review_feedback', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('account_applications', 'email', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('account_applications', 'password_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('account_applications', 'pg_pass_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('account_applications', 'auth_provider', "TEXT NOT NULL DEFAULT 'staff'");
     this.ensureSqliteColumn('account_applications', 'signup_source', "TEXT NOT NULL DEFAULT 'staff_desk'");
+    this.ensureSqliteColumn('transaction_requests', 'service_team', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('transaction_requests', 'routing_tier', "TEXT NOT NULL DEFAULT 'MANAGER_APPROVAL_REQUIRED'");
+    this.ensureSqliteColumn('receipts', 'service_code', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('receipts', 'client_national_id', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('receipts', 'balance_after', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('receipts', 'approved_by_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('receipts', 'provider_tx_id', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('password_reset_tokens', 'reset_token_hash', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('investments', 'returns_date', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('loans', 'return_date', "TEXT NOT NULL DEFAULT ''");
@@ -2368,6 +2534,27 @@ export class DatabaseManager {
     this.ensureSqliteColumn('client_support_messages', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureSqliteColumn('client_support_messages', 'deleted_at', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('client_support_messages', 'deleted_by_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('scheduled_appointments', 'consultation_type', "TEXT NOT NULL DEFAULT 'Advisory Consultation'");
+    this.ensureSqliteColumn('scheduled_appointments', 'confirmed_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('scheduled_appointments', 'manager_edited_by', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('scheduled_appointments', 'manager_edited_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'accounting_scope', "TEXT NOT NULL DEFAULT 'DEPARTMENT'");
+    this.ensureSqliteColumn('internal_expenses', 'department_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'requires_md_approval', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('internal_expenses', 'creator_id', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('internal_expenses', 'creator_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'approver_id', 'INTEGER');
+    this.ensureSqliteColumn('internal_expenses', 'approver_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'approver_role', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'decision_reason', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'approved_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('internal_expenses', 'posted_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('staff_tasks', 'details', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('staff_tasks', 'assigned_department', "TEXT NOT NULL DEFAULT 'operations'");
+    this.ensureSqliteColumn('staff_tasks', 'assigned_to_id', 'INTEGER');
+    this.ensureSqliteColumn('staff_tasks', 'assigned_to_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('staff_tasks', 'created_by_id', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('staff_tasks', 'created_by_name', "TEXT NOT NULL DEFAULT ''");
 
     // Seed defaults into SQLite
     this.seedSqliteDefaults();
@@ -2434,7 +2621,9 @@ export class DatabaseManager {
       stats_hours: 'Mon - Sat, 8AM - 6PM',
       risk_disclosure: 'All investments carry operational and market risk. Projected returns are estimates based on business cycle performance and are not unconditionally guaranteed.',
       age_consent_policy: 'Account holders must be at least 18 years old. Savings accounts for minors under 18 require verified parent or legal guardian consent and supervision.',
-      quick_updates_ticker: 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.'
+      quick_updates_ticker: 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.',
+      finance_simple_tx_limit: '1000000',
+      manager_expense_limit: '1000000'
     };
     const upsertSetting = this.sqliteDb.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)');
     for (const [k, v] of Object.entries(defaultSettings)) {
@@ -2630,119 +2819,167 @@ export class DatabaseManager {
         console.warn('PostgreSQL idle pool client error:', err?.message || err);
       });
       await pool.query('SELECT 1');
+      let schemaUpToDate = false;
       try {
-        await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
-      } catch (_extErr) {}
-      await pool.query(PG_SCHEMA_SQL);
-      // Idempotent column migrations on existing Postgres deployments
-      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin'");
-      await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS approval_limit BIGINT NOT NULL DEFAULT 0');
-      await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1');
-      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS staff_code TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff'");
-      await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk'");
-      await pool.query("ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT ''");
-      await pool.query('ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1');
-      await pool.query("ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_type TEXT NOT NULL DEFAULT 'public'");
-      await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
-      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
-      await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
-      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
-      await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
-      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
-      await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
-      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
-      await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
-      await pool.query(PG_RLS_SQL);
-
-      const existingSettings = await pool.query('SELECT COUNT(*) AS c FROM site_settings');
-      if (Number(existingSettings.rows[0]?.c || 0) === 0) {
-        await this.migrateSqliteToPostgres(pool);
+        const verRes = await pool.query("SELECT value FROM site_settings WHERE key = 'shimogy_schema_version' LIMIT 1");
+        if (String(verRes.rows?.[0]?.value || '') === '2026_1') {
+          schemaUpToDate = true;
+        }
+      } catch (_verErr) {
+        schemaUpToDate = false;
       }
 
-      // Seed V2.0 reference tables into Postgres idempotently
-      const svcCount = await pool.query('SELECT COUNT(*) AS c FROM services_catalogue');
-      if (Number(svcCount.rows[0]?.c || 0) === 0) {
-        const localServices = this.sqliteDb.prepare('SELECT code, name, category, description, reporting_category, changes_balance, is_active, sort_order FROM services_catalogue').all() as any[];
-        for (const s of localServices) {
-          await pool.query(
-            'INSERT INTO services_catalogue (code, name, category, description, reporting_category, changes_balance, is_active, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING',
-            [s.code, s.name, s.category, s.description, s.reporting_category, s.changes_balance, s.is_active, s.sort_order]
-          );
-        }
-      }
-      const rtCount = await pool.query('SELECT COUNT(*) AS c FROM transaction_routing_rules');
-      if (Number(rtCount.rows[0]?.c || 0) === 0) {
-        const localRoutes = this.sqliteDb.prepare('SELECT transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref FROM transaction_routing_rules').all() as any[];
-        for (const r of localRoutes) {
-          await pool.query(
-            'INSERT INTO transaction_routing_rules (transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
-            [r.transaction_type, r.service_code, r.requires_manager_approval, r.requires_finance_execution, r.allow_teller_intake_ref]
-          );
-        }
-      }
-      const tplCount = await pool.query('SELECT COUNT(*) AS c FROM message_templates');
-      if (Number(tplCount.rows[0]?.c || 0) === 0) {
-        const localTpls = this.sqliteDb.prepare('SELECT template_code, version, title, category, channel, body, is_active FROM message_templates').all() as any[];
-        for (const t of localTpls) {
-          await pool.query(
-            'INSERT INTO message_templates (template_code, version, title, category, channel, body, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING',
-            [t.template_code, t.version, t.title, t.category, t.channel, t.body, t.is_active]
-          );
-        }
-      }
-      const accCount = await pool.query('SELECT COUNT(*) AS c FROM accounts');
-      if (Number(accCount.rows[0]?.c || 0) === 0) {
-        await pool.query(`
-          INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at)
-          SELECT 'SHM-SAV-' || LPAD(id::text, 6, '0'), id, phone, name, 'Secure Savings', 'ACTIVE', COALESCE(balance, 0), 'System', 'System', created_at
-          FROM members
-          ON CONFLICT DO NOTHING
-        `);
-      }
+      if (!schemaUpToDate) {
+        try {
+          await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+        } catch (_extErr) {}
+        await pool.query(PG_SCHEMA_SQL);
+        // Idempotent column migrations on existing Postgres deployments
+        await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin'");
+        await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS approval_limit BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1');
+        await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS staff_code TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff'");
+        await pool.query("ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk'");
+        await pool.query("ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS routing_tier TEXT NOT NULL DEFAULT 'MANAGER_APPROVAL_REQUIRED'");
+        await pool.query("ALTER TABLE receipts ADD COLUMN IF NOT EXISTS service_code TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE receipts ADD COLUMN IF NOT EXISTS client_national_id TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE receipts ADD COLUMN IF NOT EXISTS balance_after BIGINT NOT NULL DEFAULT 0");
+        await pool.query("ALTER TABLE receipts ADD COLUMN IF NOT EXISTS approved_by_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE receipts ADD COLUMN IF NOT EXISTS provider_tx_id TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_number INTEGER NOT NULL DEFAULT 1');
+        await pool.query("ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS cycle_type TEXT NOT NULL DEFAULT 'public'");
+        await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE staff_group_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_edited INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS edited_at TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE scheduled_appointments ADD COLUMN IF NOT EXISTS consultation_type TEXT NOT NULL DEFAULT 'Advisory Consultation'");
+        await pool.query("ALTER TABLE scheduled_appointments ADD COLUMN IF NOT EXISTS confirmed_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE scheduled_appointments ADD COLUMN IF NOT EXISTS manager_edited_by TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE scheduled_appointments ADD COLUMN IF NOT EXISTS manager_edited_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS accounting_scope TEXT NOT NULL DEFAULT 'DEPARTMENT'");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS department_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS requires_md_approval INTEGER NOT NULL DEFAULT 0");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS creator_id BIGINT NOT NULL DEFAULT 0");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS creator_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS approver_id BIGINT");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS approver_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS approver_role TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS decision_reason TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS approved_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE internal_expenses ADD COLUMN IF NOT EXISTS posted_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS details TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS assigned_department TEXT NOT NULL DEFAULT 'operations'");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS assigned_to_id BIGINT");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS assigned_to_name TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS created_by_id BIGINT NOT NULL DEFAULT 0");
+        await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS created_by_name TEXT NOT NULL DEFAULT ''");
+        await pool.query(PG_RLS_SQL);
+        await pool.query("INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', '1000000'), ('manager_expense_limit', '1000000') ON CONFLICT (key) DO NOTHING");
 
-      // Idempotently replace generic placeholder social links in live Postgres site_settings
-      const officialSocials: [string, string, string][] = [
-        ['social_facebook', 'https://www.facebook.com/share/r/1CR2Q4xdwC/', 'https://www.facebook.com'],
-        ['social_tiktok', 'https://tiktok.com/@shimogygroup.com', 'https://www.tiktok.com'],
-        ['social_youtube', 'https://youtube.com/@shimogygroup', 'https://www.youtube.com'],
-        ['social_instagram', 'https://www.instagram.com/shimogygroup', 'https://www.instagram.com']
-      ];
-      for (const [k, nextVal, legacyVal] of officialSocials) {
+        const existingSettings = await pool.query('SELECT COUNT(*) AS c FROM site_settings');
+        if (Number(existingSettings.rows[0]?.c || 0) === 0) {
+          await this.migrateSqliteToPostgres(pool);
+        }
+
+        // Seed V2.0 reference tables into Postgres idempotently
+        const svcCount = await pool.query('SELECT COUNT(*) AS c FROM services_catalogue');
+        if (Number(svcCount.rows[0]?.c || 0) === 0) {
+          const localServices = this.sqliteDb.prepare('SELECT code, name, category, description, reporting_category, changes_balance, is_active, sort_order FROM services_catalogue').all() as any[];
+          for (const s of localServices) {
+            await pool.query(
+              'INSERT INTO services_catalogue (code, name, category, description, reporting_category, changes_balance, is_active, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING',
+              [s.code, s.name, s.category, s.description, s.reporting_category, s.changes_balance, s.is_active, s.sort_order]
+            );
+          }
+        }
+        const rtCount = await pool.query('SELECT COUNT(*) AS c FROM transaction_routing_rules');
+        if (Number(rtCount.rows[0]?.c || 0) === 0) {
+          const localRoutes = this.sqliteDb.prepare('SELECT transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref FROM transaction_routing_rules').all() as any[];
+          for (const r of localRoutes) {
+            await pool.query(
+              'INSERT INTO transaction_routing_rules (transaction_type, service_code, requires_manager_approval, requires_finance_execution, allow_teller_intake_ref) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+              [r.transaction_type, r.service_code, r.requires_manager_approval, r.requires_finance_execution, r.allow_teller_intake_ref]
+            );
+          }
+        }
+        const tplCount = await pool.query('SELECT COUNT(*) AS c FROM message_templates');
+        if (Number(tplCount.rows[0]?.c || 0) === 0) {
+          const localTpls = this.sqliteDb.prepare('SELECT template_code, version, title, category, channel, body, is_active FROM message_templates').all() as any[];
+          for (const t of localTpls) {
+            await pool.query(
+              'INSERT INTO message_templates (template_code, version, title, category, channel, body, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING',
+              [t.template_code, t.version, t.title, t.category, t.channel, t.body, t.is_active]
+            );
+          }
+        }
+        const accCount = await pool.query('SELECT COUNT(*) AS c FROM accounts');
+        if (Number(accCount.rows[0]?.c || 0) === 0) {
+          await pool.query(`
+            INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at)
+            SELECT 'SHM-SAV-' || LPAD(id::text, 6, '0'), id, phone, name, 'Secure Savings', 'ACTIVE', COALESCE(balance, 0), 'System', 'System', created_at
+            FROM members
+            ON CONFLICT DO NOTHING
+          `);
+        }
+
+        // Idempotently replace generic placeholder social links in live Postgres site_settings
+        const officialSocials: [string, string, string][] = [
+          ['social_facebook', 'https://www.facebook.com/share/r/1CR2Q4xdwC/', 'https://www.facebook.com'],
+          ['social_tiktok', 'https://tiktok.com/@shimogygroup.com', 'https://www.tiktok.com'],
+          ['social_youtube', 'https://youtube.com/@shimogygroup', 'https://www.youtube.com'],
+          ['social_instagram', 'https://www.instagram.com/shimogygroup', 'https://www.instagram.com']
+        ];
+        for (const [k, nextVal, legacyVal] of officialSocials) {
+          await pool.query(
+            `INSERT INTO site_settings (key, value) VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+             WHERE site_settings.value = '' OR site_settings.value = $3`,
+            [k, nextVal, legacyVal]
+          );
+        }
+
+        // Migrate legacy folder paths, old logo paths & heavy PNG extension in live PostgreSQL rows
+        const pgLegacyDir = ['assets', ['ai', 'studio'].join('')].join('/');
+        const pgLegacySlash = `/${pgLegacyDir}/`;
+        const pgLegacyBare = `${pgLegacyDir}/`;
+        const pgLegacyLike = `%${pgLegacyBare}%`;
+        await pool.query("UPDATE site_settings SET value = '/assets/shimogy/shimogy_app_logo.jpg' WHERE key = 'logo_url' AND (value LIKE '%logo2_be71428a%' OR value LIKE '%logobg_263a028d%' OR value LIKE '%logo_0d5f0bde%' OR value LIKE '%logobg_e003f953%' OR value = '')");
+        await pool.query('UPDATE site_settings SET value = REPLACE(REPLACE(value, $1, $2), $3, $4) WHERE value LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+        await pool.query('UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+        await pool.query('UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, $1, $2), $3, $4) WHERE photo_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+        await pool.query("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
+        await pool.query("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
+        await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
+
         await pool.query(
-          `INSERT INTO site_settings (key, value) VALUES ($1, $2)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-           WHERE site_settings.value = '' OR site_settings.value = $3`,
-          [k, nextVal, legacyVal]
+          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
       }
-
-      // Migrate legacy folder paths, old logo paths & heavy PNG extension in live PostgreSQL rows
-      const pgLegacyDir = ['assets', ['ai', 'studio'].join('')].join('/');
-      const pgLegacySlash = `/${pgLegacyDir}/`;
-      const pgLegacyBare = `${pgLegacyDir}/`;
-      const pgLegacyLike = `%${pgLegacyBare}%`;
-      await pool.query("UPDATE site_settings SET value = '/assets/shimogy/shimogy_app_logo.jpg' WHERE key = 'logo_url' AND (value LIKE '%logo2_be71428a%' OR value LIKE '%logobg_263a028d%' OR value LIKE '%logo_0d5f0bde%' OR value LIKE '%logobg_e003f953%' OR value = '')");
-      await pool.query('UPDATE site_settings SET value = REPLACE(REPLACE(value, $1, $2), $3, $4) WHERE value LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
-      await pool.query('UPDATE hero_slides SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
-      await pool.query('UPDATE testimonials SET photo_url = REPLACE(REPLACE(photo_url, $1, $2), $3, $4) WHERE photo_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
-      await pool.query("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
-      await pool.query("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, $1, '/assets/shimogy/'), $2, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE $3 OR image_url LIKE '%grocery_3e5981e4.PNG%'", [pgLegacySlash, pgLegacyBare, pgLegacyLike]);
-      await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
       this.pgPool = pool;
       this.mode = 'postgres';
@@ -2876,18 +3113,28 @@ export class DatabaseManager {
       '',
       PG_SCHEMA_SQL.trim(),
       '',
+      "ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff';",
       "ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk';",
+      "ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS routing_tier TEXT NOT NULL DEFAULT 'MANAGER_APPROVAL_REQUIRED';",
+      "ALTER TABLE receipts ADD COLUMN IF NOT EXISTS service_code TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE receipts ADD COLUMN IF NOT EXISTS client_national_id TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE receipts ADD COLUMN IF NOT EXISTS balance_after BIGINT NOT NULL DEFAULT 0;",
+      "ALTER TABLE receipts ADD COLUMN IF NOT EXISTS approved_by_name TEXT NOT NULL DEFAULT '';",
+      "ALTER TABLE receipts ADD COLUMN IF NOT EXISTS provider_tx_id TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT '';",
       "ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';",
@@ -2911,7 +3158,7 @@ export class DatabaseManager {
     const exportTables: { name: string; cols: string[]; hasId: boolean; orderBy?: string }[] = [
       { name: 'site_settings', cols: ['key', 'value'], hasId: false, orderBy: 'key ASC' },
       ...(includeAuthHashes && includePrivateData
-        ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'role', 'approval_limit', 'is_active', 'phone', 'staff_code', 'created_at'], hasId: true }]
+        ? [{ name: 'admin_users', cols: ['id', 'email', 'name', 'password_hash', 'role', 'approval_limit', 'is_active', 'phone', 'staff_code', 'service_team', 'created_at'], hasId: true }]
         : []),
       { name: 'hero_slides', cols: ['id', 'badge_text', 'title', 'subtitle', 'cta_text', 'cta_link', 'image_url', 'image_alt', 'sort_order', 'is_active'], hasId: true },
       { name: 'testimonials', cols: ['id', 'client_name', 'role', 'location', 'quote', 'photo_url', 'photo_alt', 'sort_order', 'is_active'], hasId: true },
@@ -2930,13 +3177,16 @@ export class DatabaseManager {
               hasId: true
             },
             { name: 'accounts', cols: ['id', 'account_number', 'member_id', 'member_phone', 'member_name', 'product_type', 'status', 'balance', 'opened_by', 'approved_by', 'activated_at', 'created_at'], hasId: true },
-            { name: 'account_applications', cols: ['id', 'application_code', 'member_id', 'duplicate_match_id', 'full_legal_name', 'primary_phone', 'alternative_contact', 'address_location', 'national_id', 'occupation', 'product_type', 'kyc_id_captured', 'kyc_details_checked', 'kyc_doc_url', 'kyc_verified_by', 'kyc_verified_at', 'terms_accepted', 'comm_pref_recorded', 'sms_opt_in', 'whatsapp_opt_in', 'preferred_channel', 'status', 'created_by_id', 'created_by_name', 'reviewed_by_id', 'reviewed_by_name', 'review_reason', 'generated_account_number', 'opening_balance', 'created_at', 'updated_at'], hasId: true },
-            { name: 'transaction_requests', cols: ['id', 'request_code', 'member_id', 'member_name', 'member_phone', 'account_id', 'account_number', 'service_code', 'transaction_type', 'amount', 'purpose', 'proposed_beneficiary', 'proposed_channel', 'intake_reference', 'supporting_docs_json', 'status', 'created_by_id', 'created_by_name', 'created_by_role', 'manager_id', 'manager_name', 'manager_decision_at', 'decision_reason', 'requires_reapproval', 'created_at', 'updated_at'], hasId: true },
+            { name: 'account_applications', cols: ['id', 'application_code', 'member_id', 'duplicate_match_id', 'full_legal_name', 'primary_phone', 'alternative_contact', 'address_location', 'national_id', 'occupation', 'product_type', 'service_team', 'kyc_id_captured', 'kyc_details_checked', 'kyc_doc_url', 'kyc_verified_by', 'kyc_verified_at', 'terms_accepted', 'comm_pref_recorded', 'sms_opt_in', 'whatsapp_opt_in', 'preferred_channel', 'status', 'created_by_id', 'created_by_name', 'reviewed_by_id', 'reviewed_by_name', 'review_reason', 'generated_account_number', 'opening_balance', 'created_at', 'updated_at'], hasId: true },
+            { name: 'transaction_requests', cols: ['id', 'request_code', 'member_id', 'member_name', 'member_phone', 'account_id', 'account_number', 'service_code', 'service_team', 'routing_tier', 'transaction_type', 'amount', 'purpose', 'proposed_beneficiary', 'proposed_channel', 'intake_reference', 'supporting_docs_json', 'status', 'created_by_id', 'created_by_name', 'created_by_role', 'manager_id', 'manager_name', 'manager_decision_at', 'decision_reason', 'requires_reapproval', 'created_at', 'updated_at'], hasId: true },
             { name: 'finance_executions', cols: ['id', 'request_id', 'request_code', 'finance_user_id', 'finance_user_name', 'actual_channel', 'provider', 'provider_tx_id', 'actual_amount', 'actual_beneficiary', 'execution_timestamp', 'evidence_key', 'evidence_url', 'notes', 'idempotency_key', 'status', 'failure_reason', 'created_at', 'updated_at'], hasId: true },
             { name: 'ledger_entries', cols: ['id', 'entry_code', 'request_id', 'execution_id', 'member_id', 'account_id', 'account_number', 'ledger_bucket', 'transaction_type', 'direction', 'amount', 'principal_part', 'interest_part', 'fee_part', 'penalty_part', 'balance_before', 'balance_after', 'is_reversal', 'reversed_entry_id', 'posted_by_id', 'posted_by_name', 'posted_at'], hasId: true },
-            { name: 'receipts', cols: ['id', 'receipt_number', 'request_id', 'execution_id', 'ledger_entry_id', 'member_id', 'member_name', 'member_phone', 'account_number', 'service_name', 'transaction_type', 'amount', 'payment_reference', 'channel', 'provider', 'issued_at', 'issued_by_name', 'status'], hasId: true },
+            { name: 'receipts', cols: ['id', 'receipt_number', 'service_code', 'request_id', 'execution_id', 'ledger_entry_id', 'member_id', 'member_name', 'member_phone', 'client_national_id', 'account_number', 'service_name', 'transaction_type', 'amount', 'balance_after', 'payment_reference', 'provider_tx_id', 'channel', 'provider', 'issued_at', 'issued_by_name', 'approved_by_name', 'status'], hasId: true },
             { name: 'reversals', cols: ['id', 'reversal_code', 'original_request_id', 'original_receipt_number', 'original_ledger_entry_id', 'counter_ledger_entry_id', 'amount', 'reason', 'requested_by_id', 'requested_by_name', 'approved_by_id', 'approved_by_name', 'status', 'created_at'], hasId: true },
             { name: 'advisory_enquiries', cols: ['id', 'enquiry_code', 'service_type', 'reporting_category', 'applicant_name', 'applicant_phone', 'applicant_email', 'organization_name', 'summary', 'details_json', 'assigned_staff_id', 'assigned_staff_name', 'status', 'fee_request_id', 'notes', 'created_at', 'updated_at'], hasId: true },
+            { name: 'scheduled_appointments', cols: ['id', 'appointment_code', 'enquiry_id', 'member_id', 'client_name', 'client_phone', 'service_team', 'topic', 'scheduled_for', 'status', 'ops_notes', 'manager_notes', 'created_by_id', 'created_by_name', 'confirmed_by_id', 'confirmed_by_name', 'created_at', 'updated_at'], hasId: true },
+            { name: 'internal_expenses', cols: ['id', 'expense_code', 'category', 'department', 'staff_id', 'staff_code', 'staff_name', 'amount', 'currency', 'expense_date', 'reason', 'status', 'created_by_id', 'created_by_name', 'manager_approver_id', 'manager_approver_name', 'md_approver_id', 'md_approver_name', 'approval_notes', 'created_at', 'updated_at'], hasId: true },
+            { name: 'staff_tasks', cols: ['id', 'task_code', 'title', 'description', 'department', 'service_team', 'assigned_staff_id', 'assigned_staff_name', 'assigned_by_id', 'assigned_by_name', 'due_date', 'priority', 'status', 'follow_up_notes', 'created_at', 'updated_at'], hasId: true },
             { name: 'communications_consent', cols: ['id', 'phone', 'member_id', 'member_name', 'sms_opt_in', 'whatsapp_opt_in', 'promotional_opt_in', 'preferred_channel', 'opted_out', 'updated_at'], hasId: true },
             { name: 'message_templates', cols: ['id', 'template_code', 'version', 'title', 'category', 'channel', 'body', 'is_active', 'created_at'], hasId: true },
             { name: 'message_campaigns', cols: ['id', 'campaign_code', 'title', 'category', 'channel', 'template_id', 'body', 'segment_filter_json', 'recipient_count', 'status', 'created_by_id', 'created_by_name', 'approved_by_id', 'approved_by_name', 'scheduled_at', 'executed_at', 'rate_limit_per_min', 'test_sent_at', 'created_at'], hasId: true },
@@ -2947,7 +3197,7 @@ export class DatabaseManager {
             { name: 'savings', cols: ['id', 'member_id', 'member_phone', 'member_name', 'account_type', 'balance', 'open_date', 'status', 'created_at'], hasId: true },
             { name: 'loans', cols: ['id', 'member_id', 'member_phone', 'member_name', 'amount', 'purpose', 'duration', 'interest_rate', 'status', 'request_date', 'return_date', 'created_at'], hasId: true },
             { name: 'member_cycles', cols: ['id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'contribution', 'payout_duration', 'number_of_members', 'cycle_number', 'cycle_type', 'join_date', 'status', 'created_at'], hasId: true },
-            { name: 'service_requests', cols: ['id', 'request_type', 'applicant_name', 'applicant_phone', 'details_json', 'age_confirmed', 'guardian_name', 'status', 'created_at'], hasId: true },
+            { name: 'service_requests', cols: ['id', 'request_type', 'service_team', 'applicant_name', 'applicant_phone', 'details_json', 'age_confirmed', 'guardian_name', 'status', 'created_at'], hasId: true },
             { name: 'deletion_requests', cols: ['id', 'full_name', 'phone', 'email', 'reason', 'status', 'requested_at', 'processed_at'], hasId: true },
             { name: 'cycle_exit_requests', cols: ['id', 'member_cycle_id', 'member_id', 'member_phone', 'member_name', 'cycle_name', 'cycle_type', 'action_type', 'reason', 'status', 'created_at', 'processed_at'], hasId: true },
             { name: 'client_notifications', cols: ['id', 'member_id', 'member_phone', 'notif_type', 'cycle_name', 'title', 'message', 'is_read', 'created_at'], hasId: true },

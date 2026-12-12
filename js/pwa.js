@@ -576,11 +576,20 @@
     });
   }
 
-  function pollPublicUpdates() {
+  var lastPublicPollAt = 0;
+
+  function pollPublicUpdates(force) {
+    var now = Date.now();
+    if (!force && now - lastPublicPollAt < 60000) {
+      return Promise.resolve(null);
+    }
+    lastPublicPollAt = now;
     var apiFetch = (window.ShimogySite && window.ShimogySite.apiFetch) || window.fetch.bind(window);
-    return apiFetch('/api/site-data?_=' + Date.now(), { cache: 'no-store' })
+    return apiFetch('/api/site-data/meta')
       .then(function (res) {
         if (!res || !res.ok) return null;
+        var ct = (res.headers && res.headers.get('content-type')) || '';
+        if (ct.indexOf('application/json') === -1) return null;
         return res.json();
       })
       .then(function (data) {
@@ -697,28 +706,28 @@
 
     window.addEventListener('online', function () {
       syncOfflineIndicator();
-      pollPublicUpdates();
+      pollPublicUpdates(false);
     });
     window.addEventListener('offline', syncOfflineIndicator);
 
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
-        pollPublicUpdates();
+        pollPublicUpdates(false);
       }
     });
 
     if (broadcastChannel) {
       broadcastChannel.addEventListener('message', function () {
-        pollPublicUpdates();
+        pollPublicUpdates(true);
       });
     }
 
     if (!pollTimer) {
       pollTimer = setInterval(function () {
         if (document.visibilityState === 'visible') {
-          pollPublicUpdates();
+          pollPublicUpdates(false);
         }
-      }, 28000);
+      }, 300000);
     }
   }
 

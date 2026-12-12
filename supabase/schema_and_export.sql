@@ -1,6 +1,6 @@
 -- ============================================================================
 -- SHIMOGY Investment Group Ltd - Managed PostgreSQL Schema & Data Export
--- Generated: 2026-12-09T11:55:06.948Z
+-- Generated: 2026-12-10T17:01:44.400Z
 -- Instructions: Paste and run this file in your PostgreSQL SQL Editor.
 -- ============================================================================
 
@@ -631,18 +631,113 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+CREATE TABLE IF NOT EXISTS scheduled_appointments (
+  id BIGSERIAL PRIMARY KEY,
+  appointment_code TEXT UNIQUE NOT NULL,
+  enquiry_id BIGINT,
+  member_id BIGINT,
+  client_name TEXT NOT NULL,
+  client_phone TEXT NOT NULL,
+  service_team TEXT NOT NULL DEFAULT 'advisory',
+  consultation_type TEXT NOT NULL DEFAULT 'Advisory Consultation',
+  topic TEXT NOT NULL DEFAULT 'Advisory Consultation',
+  scheduled_for TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'SCHEDULED',
+  ops_notes TEXT NOT NULL DEFAULT '',
+  manager_notes TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  confirmed_by_id BIGINT,
+  confirmed_by_name TEXT NOT NULL DEFAULT '',
+  confirmed_at TEXT NOT NULL DEFAULT '',
+  manager_edited_by TEXT NOT NULL DEFAULT '',
+  manager_edited_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS internal_expenses (
+  id BIGSERIAL PRIMARY KEY,
+  expense_code TEXT UNIQUE NOT NULL,
+  category TEXT NOT NULL,
+  accounting_scope TEXT NOT NULL DEFAULT 'DEPARTMENT',
+  department TEXT NOT NULL DEFAULT 'operations',
+  department_name TEXT NOT NULL DEFAULT '',
+  staff_id BIGINT,
+  staff_code TEXT NOT NULL DEFAULT '',
+  staff_name TEXT NOT NULL DEFAULT '',
+  amount BIGINT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'UGX',
+  expense_date TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING_MANAGER',
+  requires_md_approval INTEGER NOT NULL DEFAULT 0,
+  creator_id BIGINT NOT NULL DEFAULT 0,
+  creator_name TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  approver_id BIGINT,
+  approver_name TEXT NOT NULL DEFAULT '',
+  approver_role TEXT NOT NULL DEFAULT '',
+  decision_reason TEXT NOT NULL DEFAULT '',
+  approved_at TEXT NOT NULL DEFAULT '',
+  posted_at TEXT NOT NULL DEFAULT '',
+  manager_approver_id BIGINT,
+  manager_approver_name TEXT NOT NULL DEFAULT '',
+  md_approver_id BIGINT,
+  md_approver_name TEXT NOT NULL DEFAULT '',
+  approval_notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS staff_tasks (
+  id BIGSERIAL PRIMARY KEY,
+  task_code TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT 'operations',
+  assigned_department TEXT NOT NULL DEFAULT 'operations',
+  service_team TEXT NOT NULL DEFAULT '',
+  assigned_staff_id BIGINT,
+  assigned_staff_name TEXT NOT NULL DEFAULT '',
+  assigned_to_id BIGINT,
+  assigned_to_name TEXT NOT NULL DEFAULT '',
+  assigned_by_id BIGINT NOT NULL DEFAULT 0,
+  assigned_by_name TEXT NOT NULL DEFAULT '',
+  created_by_id BIGINT NOT NULL DEFAULT 0,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'NORMAL',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  follow_up_notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_updated_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_changed_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS national_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS joined_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE members ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';
+ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS review_feedback TEXT NOT NULL DEFAULT '';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS pg_pass_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'staff';
 ALTER TABLE account_applications ADD COLUMN IF NOT EXISTS signup_source TEXT NOT NULL DEFAULT 'staff_desk';
+ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS service_team TEXT NOT NULL DEFAULT '';
+ALTER TABLE transaction_requests ADD COLUMN IF NOT EXISTS routing_tier TEXT NOT NULL DEFAULT 'MANAGER_APPROVAL_REQUIRED';
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS service_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS client_national_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS balance_after BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS approved_by_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS provider_tx_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS reset_token_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS returns_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE loans ADD COLUMN IF NOT EXISTS return_date TEXT NOT NULL DEFAULT '';
@@ -661,7 +756,7 @@ ALTER TABLE client_support_messages ADD COLUMN IF NOT EXISTS deleted_by_name TEX
 
 -- Exported Table Rows
 
--- site_settings (25 rows)
+-- site_settings (27 rows)
 INSERT INTO site_settings (key, value) VALUES ('about_mission', 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('about_story', 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('about_vision', 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.') ON CONFLICT DO NOTHING;
@@ -669,7 +764,9 @@ INSERT INTO site_settings (key, value) VALUES ('address', 'Kawempe Tula, Kampala
 INSERT INTO site_settings (key, value) VALUES ('age_consent_policy', 'Account holders must be at least 18 years old. Savings accounts for minors under 18 require verified parent or legal guardian consent and supervision.') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('company_name', 'SHIMOGY Investment Group Ltd') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('email', 'shimogygroup@gmail.com') ON CONFLICT DO NOTHING;
+INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', '1000000') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('logo_url', '/assets/shimogy/shimogy_app_logo.jpg') ON CONFLICT DO NOTHING;
+INSERT INTO site_settings (key, value) VALUES ('manager_expense_limit', '1000000') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('phone_primary', '+256 752 259 416') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('phone_secondary', '+256 746 788 042') ON CONFLICT DO NOTHING;
 INSERT INTO site_settings (key, value) VALUES ('quick_updates_ticker', 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.') ON CONFLICT DO NOTHING;
@@ -701,19 +798,19 @@ INSERT INTO testimonials (id, client_name, role, location, quote, photo_url, pho
 SELECT setval(pg_get_serial_sequence('testimonials', 'id'), COALESCE((SELECT MAX(id) FROM testimonials), 1));
 
 -- investment_plans (6 rows)
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (1, 'Men''s Hair Salon', 200000, 250000, '30 Days', 'Low', 1, 'Participate in an active Kampala grooming and barbershop enterprise with consistent daily customer flow.', '/assets/shimogy/saloon_90076cb0.jpg', 'Modern men''s hair salon interior with barber stations and mirrors', 5, 'available', 'New', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (2, 'Poultry Farm', 500000, 700000, '60 Days', 'Low', 1, 'Structured agricultural cycle supporting managed poultry production and regional supply.', '/assets/shimogy/poultry_4e5861c3.jpg', 'Managed poultry farm housing healthy laying hens in Uganda', 3, 'available', 'Popular', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (3, 'Restaurant Enterprise', 500000, 700000, '45 Days', 'Medium', 2, 'Working capital allocation for established catering and dining operations in Kampala.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Prepared dining tables at an outdoor restaurant venue', 4, 'available', 'Trending', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (4, 'Grocery Store', 800000, 1200000, '60 Days', 'Medium', 2, 'Inventory expansion for high-turnover fresh produce and household grocery retail.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Fresh produce and grocery retail store display shelves', 2, 'available', 'Featured', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (5, 'Transport Business', 1000000, 1500000, '90 Days', 'High', 3, 'Commercial passenger and logistics vehicle operations along high-demand Kampala corridors.', '/assets/shimogy/transport_459a1a5e.jpg', 'Commercial passenger transport vehicles operating in Kampala', 1, 'available', 'Trending', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO investment_plans (id, name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge, created_at) VALUES (6, 'Modern Construction', 2500000, 3500000, '120 Days', 'Low', 1, 'Materials supply and project financing for vetted residential and commercial construction contracts.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Project partnership agreement for commercial development', 2, 'available', '', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('investment_plans', 'id'), COALESCE((SELECT MAX(id) FROM investment_plans), 1));
 
 -- public_cycles (4 rows)
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
-INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-12-09 11:55:06') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (1, 'Group 1 - Kawempe Savers', 3000, 'Weekly', 'Accessible entry-level weekly contribution cycle designed for steady community saving.', '/assets/shimogy/partnership_65dac3a6.jpg', 'Kawempe Savers community savings cycle partnership', 'Active', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (2, 'Group 2 - Weekly Builders', 5000, 'Weekly', 'Weekly group savings cycle helping clients accumulate capital for personal projects.', '/assets/shimogy/graph_ddbd7244.jpg', 'Weekly Builders financial planning and savings progress chart', 'Active', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (3, 'Group 3 - Bwaise United', 10000, 'Weekly', 'Mid-tier rotational savings circle tailored for small business owners and traders.', '/assets/shimogy/grocery_3e5981e4.jpg', 'Bwaise United small business traders savings group', 'Active', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
+INSERT INTO public_cycles (id, name, contribution, payout_duration, description, image_url, image_alt, status, created_at) VALUES (4, 'Group 4 - Kampala Trust', 50000, 'Monthly', 'Monthly structured contribution cycle for larger target payouts and business expansion.', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Kampala Trust monthly savings circle', 'Active', '2026-12-10 15:37:37') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('public_cycles', 'id'), COALESCE((SELECT MAX(id) FROM public_cycles), 1));
 
 -- updates (4 rows)
@@ -786,6 +883,9 @@ ALTER TABLE board_room_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_group_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE client_support_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scheduled_appointments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE internal_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE staff_tasks ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -798,7 +898,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
   communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
-  staff_group_messages, client_support_messages, password_reset_tokens
+  staff_group_messages, client_support_messages, password_reset_tokens, scheduled_appointments, internal_expenses, staff_tasks
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -1056,6 +1156,15 @@ CREATE POLICY "Admin full client_support_messages" ON client_support_messages FO
 
 DROP POLICY IF EXISTS "Admin full password_reset_tokens" ON password_reset_tokens;
 CREATE POLICY "Admin full password_reset_tokens" ON password_reset_tokens FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full scheduled_appointments" ON scheduled_appointments;
+CREATE POLICY "Admin full scheduled_appointments" ON scheduled_appointments FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full internal_expenses" ON internal_expenses;
+CREATE POLICY "Admin full internal_expenses" ON internal_expenses FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
+
+DROP POLICY IF EXISTS "Admin full staff_tasks" ON staff_tasks;
+CREATE POLICY "Admin full staff_tasks" ON staff_tasks FOR ALL TO authenticated USING (public.is_shimogy_admin()) WITH CHECK (public.is_shimogy_admin());
 
 -- Authenticated Client Self-Service Policies (strictly scoped to logged-in client)
 DROP POLICY IF EXISTS "Client read own member" ON members;

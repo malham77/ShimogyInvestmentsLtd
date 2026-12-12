@@ -680,7 +680,11 @@
       campaigns: [],
       deliveries: [],
       auditEvents: [],
-      boardRoomMessages: []
+      boardRoomMessages: [],
+      scheduledAppointments: [],
+      internalExpenses: [],
+      staffTasks: [],
+      opsLimits: { finance_simple_tx_limit: 1000000, manager_expense_limit: 1000000 }
     };
   }
 
@@ -704,6 +708,12 @@
     if (!Array.isArray(db.deliveries)) db.deliveries = [];
     if (!Array.isArray(db.auditEvents)) db.auditEvents = [];
     if (!Array.isArray(db.boardRoomMessages)) db.boardRoomMessages = [];
+    if (!Array.isArray(db.scheduledAppointments)) db.scheduledAppointments = [];
+    if (!Array.isArray(db.internalExpenses)) db.internalExpenses = [];
+    if (!Array.isArray(db.staffTasks)) db.staffTasks = [];
+    if (!db.opsLimits || typeof db.opsLimits !== 'object') {
+      db.opsLimits = { finance_simple_tx_limit: 1000000, manager_expense_limit: 1000000 };
+    }
     if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
     if (db.settings && typeof db.settings.logo_url === 'string') {
       db.settings.logo_url = migrateAssetPathStr(db.settings.logo_url);
@@ -1757,6 +1767,8 @@
         var isStMd = stDept === 'md_board';
         var isStTech = stDept === 'tech_market';
         var isStFin = stDept === 'finance';
+        var isStOps = stDept === 'operations';
+        var isStMgr = stDept === 'manager';
         var rcpByReq = {};
         (db.receipts || []).forEach(function (rc) { if (rc.request_id) rcpByReq[rc.request_id] = rc.receipt_number; });
         var enrichedTxReqs = isStTech ? [] : (db.transactionRequests || []).map(function (t) {
@@ -1767,11 +1779,31 @@
         var awaitingFinCnt = enrichedTxReqs.filter(function (t) { return ['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(t.status) !== -1; }).length;
         var postedTxCnt = enrichedTxReqs.filter(function (t) { return t.status === 'EXECUTED_POSTED'; }).length;
         var newEnqCnt = (isStTech || isStFin) ? 0 : (db.advisoryEnquiries || []).filter(function (e) { return String(e.status || 'NEW').toUpperCase() === 'NEW'; }).length;
+        var limCfg = db.opsLimits || { finance_simple_tx_limit: 1000000, manager_expense_limit: 1000000 };
+        var scTasks = (isStMd || isStMgr)
+          ? (db.staffTasks || [])
+          : (db.staffTasks || []).filter(function (tk) { return Number(tk.assigned_to_id) === Number(curStaff.id) || normalizeDeptKey(tk.assigned_department) === stDept; });
+        var scAccounts = isStMd
+          ? (db.accounts || [])
+          : (isStFin
+              ? (db.accounts || []).map(function (a) {
+                  return { id: a.id, account_number: a.account_number, member_id: a.member_id, member_name: a.member_name, product_type: a.product_type, status: a.status, balance: a.balance };
+                })
+              : ((isStOps || isStMgr)
+                  ? (db.accounts || []).map(function (a) {
+                      return { id: a.id, account_number: a.account_number, member_id: a.member_id, member_name: a.member_name, product_type: a.product_type, status: a.status };
+                    })
+                  : []));
+        var scMembers = isStMd
+          ? db.members.map(sanitizeMember)
+          : ((isStOps || isStMgr)
+              ? db.members.map(function (m) { return { id: m.id, name: m.name, phone: m.phone, status: m.status }; })
+              : []);
         return jsonResp(200, {
-          staffUser: { id: curStaff.id, email: curStaff.email, name: curStaff.name, role: sRoleNow, approval_limit: curStaff.approval_limit || 0, staff_code: curStaff.staff_code || '' },
+          staffUser: { id: curStaff.id, email: curStaff.email, name: curStaff.name, role: sRoleNow, service_team: curStaff.service_team || '', approval_limit: curStaff.approval_limit || 0, staff_code: curStaff.staff_code || '' },
           kpis: {
             activeMembers: (isStTech || isStFin) ? 0 : db.members.filter(function (m) { return String(m.status || 'active').toLowerCase() === 'active'; }).length,
-            totalSavingsLedger: isStTech ? 0 : (db.accounts || []).reduce(function (s, a) { return s + Number(a.balance || 0); }, 0),
+            totalSavingsLedger: isStMd ? (db.accounts || []).reduce(function (s, a) { return s + Number(a.balance || 0); }, 0) : 0,
             totalLoanPortfolio: 0,
             totalInvestmentsLedger: 0,
             totalCyclesLedger: 0,
@@ -1780,8 +1812,8 @@
             pendingApprovals: pendingTxCnt + pendingAcctCnt,
             awaitingFinance: awaitingFinCnt,
             exceptionsCount: enrichedTxReqs.filter(function (t) { return t.status === 'FAILED' || t.status === 'RETURNED_FOR_CORRECTION'; }).length,
-            executedToday: 0,
-            auditEventsCount: (isStMd || stDept === 'manager') ? (db.auditEvents || []).length : 0,
+            executedToday: (isStMd || isStFin) ? (db.financeExecutions || []).filter(function (f) { return f.status === 'EXECUTED_POSTED' && String(f.execution_timestamp || '').indexOf(todayISO()) === 0; }).length : 0,
+            auditEventsCount: (isStMd || isStMgr) ? (db.auditEvents || []).length : 0,
             receiptsCount: isStTech ? 0 : (db.receipts || []).length,
             smsDeliveryRate: 100,
             tx_submitted: pendingTxCnt,
@@ -1805,23 +1837,27 @@
           },
           servicesCatalogue: db.servicesCatalogue || [],
           routingRules: db.routingRules || [],
-          members: (isStTech || isStFin) ? [] : db.members.map(sanitizeMember),
-          accounts: isStTech ? [] : (db.accounts || []),
+          members: scMembers,
+          accounts: scAccounts,
           accountApplications: (isStTech || isStFin) ? [] : (db.accountApplications || []),
           transactionRequests: enrichedTxReqs,
-          financeExecutions: (isStMd || isStFin || stDept === 'manager') ? (db.financeExecutions || []) : [],
-          ledgerEntries: isStTech ? [] : (db.ledgerEntries || []),
-          receipts: isStTech ? [] : (db.receipts || []),
+          financeExecutions: (isStMd || isStFin || isStMgr) ? (db.financeExecutions || []) : [],
+          ledgerEntries: (isStMd || isStFin) ? (db.ledgerEntries || []) : [],
+          receipts: (isStMd || isStFin || isStOps) ? (db.receipts || []) : [],
           reversals: (isStMd || isStFin) ? (db.reversals || []) : [],
           advisoryEnquiries: (isStTech || isStFin) ? [] : (db.advisoryEnquiries || []),
           commConsent: (isStTech || isStFin) ? [] : (db.commConsent || []),
           templates: (isStTech || isStFin) ? [] : (db.templates || []),
           campaigns: (isStTech || isStFin) ? [] : (db.campaigns || []),
           deliveries: (isStTech || isStFin) ? [] : (db.deliveries || []),
-          auditEvents: (isStMd || stDept === 'manager') ? (db.auditEvents || []) : [],
+          auditEvents: (isStMd || isStMgr) ? (db.auditEvents || []) : [],
           boardRoomMessages: db.boardRoomMessages || [],
-          staffUsers: db.admins.map(function (a) { return { id: a.id, name: a.name, role: a.role || 'admin', is_active: a.is_active === 0 ? 0 : 1, staff_code: a.staff_code || '' }; }),
-          clientChatUnreadCount: isStMd ? (db.clientSupportMessages || []).filter(function (m) { return m.sender_type === 'member' && !m.is_read_by_admin; }).length : 0,
+          scheduledAppointments: (isStMd || isStOps || isStMgr) ? (db.scheduledAppointments || []) : [],
+          internalExpenses: (isStMd || isStFin || isStMgr) ? (db.internalExpenses || []) : [],
+          staffTasks: scTasks,
+          opsLimits: limCfg,
+          staffUsers: db.admins.map(function (a) { return { id: a.id, email: a.email, name: a.name, role: a.role || 'admin', service_team: a.service_team || '', is_active: a.is_active === 0 ? 0 : 1, staff_code: a.staff_code || '' }; }),
+          clientChatUnreadCount: (isStMd || isStOps) ? (db.clientSupportMessages || []).filter(function (m) { return m.sender_type === 'member' && !m.is_read_by_admin && Number(m.is_deleted || 0) === 0; }).length : 0,
           onlineStaffUsers: [{ id: curStaff.id, name: curStaff.name, role: sRoleNow, dept: stDept }],
           backupStatus: { databaseMode: 'standalone', lastVerifiedAt: nowISO(), smsGatewayConfigured: false, whatsappConfigured: false }
         });
@@ -1927,30 +1963,309 @@
       if (pathOnly === '/api/staff/accounts/duplicate-check' && method === 'GET') {
         return jsonResp(200, { matches: db.members.slice(0, 5).map(sanitizeMember) });
       }
+      if (pathOnly === '/api/staff/account-applications' && method === 'POST') {
+        var aaDept = normalizeDeptKey(sRoleNow);
+        if (aaDept !== 'operations' && aaDept !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Role "' + sRoleNow + '" cannot initiate account applications.' });
+        }
+        var fullNameApp = String(body.full_legal_name || '').trim();
+        var priPhoneApp = normalizePhone(body.primary_phone || '');
+        if (!fullNameApp || !priPhoneApp) return jsonResp(400, { error: 'Full legal name and primary phone are required.' });
+        var subNowApp = Boolean(body.submit);
+        if (subNowApp && (!body.kyc_id_captured || !body.kyc_details_checked || !body.terms_accepted || !body.comm_pref_recorded)) {
+          return jsonResp(400, { error: 'Complete all KYC, terms acceptance, and communication preference checks.' });
+        }
+        var appObj = {
+          id: nextId(db),
+          application_code: 'ACC-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4),
+          member_id: body.member_id || null,
+          duplicate_match_id: body.member_id || null,
+          full_legal_name: fullNameApp,
+          primary_phone: priPhoneApp,
+          alternative_contact: String(body.alternative_contact || ''),
+          address_location: String(body.address_location || ''),
+          national_id: String(body.national_id || ''),
+          occupation: String(body.occupation || ''),
+          product_type: String(body.product_type || 'Secure Savings'),
+          service_team: String(body.service_team || 'savings'),
+          kyc_id_captured: body.kyc_id_captured ? 1 : 0,
+          kyc_details_checked: body.kyc_details_checked ? 1 : 0,
+          terms_accepted: body.terms_accepted ? 1 : 0,
+          comm_pref_recorded: body.comm_pref_recorded ? 1 : 0,
+          sms_opt_in: body.sms_opt_in === false ? 0 : 1,
+          whatsapp_opt_in: body.whatsapp_opt_in ? 1 : 0,
+          preferred_channel: String(body.preferred_channel || 'SMS').toUpperCase(),
+          status: subNowApp ? 'PENDING_MANAGER' : 'DRAFT',
+          created_by_id: curStaff.id,
+          created_by_name: curStaff.name,
+          opening_balance: 0,
+          created_at: nowISO(),
+          updated_at: nowISO()
+        };
+        db.accountApplications.unshift(appObj);
+        saveDb(db);
+        return jsonResp(201, { application: appObj });
+      }
+      var mAccRevLoc = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)\/review$/);
+      if (mAccRevLoc && method === 'POST') {
+        if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Only Manager or MD & Board can review account applications.' });
+        }
+        var revApp = (db.accountApplications || []).find(function (a) { return Number(a.id) === Number(mAccRevLoc[1]); });
+        if (!revApp) return jsonResp(404, { error: 'Application not found.' });
+        var decApp = String(body.decision || '').toLowerCase();
+        var rsnApp = String(body.reason || '').trim();
+        if ((decApp === 'return' || decApp === 'reject') && rsnApp.length < 4) {
+          return jsonResp(400, { error: 'Decision reason is mandatory for return/reject.' });
+        }
+        var pfxMap = { 'Secure Savings': 'SAV', 'Current Account': 'SAV', 'Fixed Deposit': 'SAV', Savings: 'SAV', 'Smart Loans': 'LON', Loans: 'LON', 'Smart Investment Opportunities': 'INV', Investment: 'INV', 'Saving Cycles': 'CYC' };
+        revApp.status = decApp === 'approve' ? 'APPROVED_PENDING_SETUP' : (decApp === 'return' ? 'RETURNED_FOR_CORRECTION' : 'REJECTED');
+        revApp.reviewed_by_id = curStaff.id;
+        revApp.reviewed_by_name = curStaff.name;
+        revApp.review_reason = rsnApp || 'Approved by Manager';
+        revApp.review_feedback = String(body.review_feedback || rsnApp || '');
+        if (decApp === 'approve' && !revApp.generated_account_number) {
+          revApp.generated_account_number = 'SHM-' + (pfxMap[revApp.product_type] || 'SAV') + '-' + String(Math.floor(100000 + Math.random() * 899999));
+        }
+        revApp.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { application: revApp });
+      }
+      var mAccActLoc = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)\/activate$/);
+      if (mAccActLoc && method === 'POST') {
+        var actApp = (db.accountApplications || []).find(function (a) { return Number(a.id) === Number(mAccActLoc[1]); });
+        if (!actApp || actApp.status !== 'APPROVED_PENDING_SETUP') {
+          return jsonResp(409, { error: 'Application must be Manager-approved before activation.' });
+        }
+        var actMemId = actApp.member_id;
+        if (!actMemId) {
+          var newMemRow = {
+            id: nextId(db),
+            name: actApp.full_legal_name,
+            phone: actApp.primary_phone,
+            email: actApp.email || '',
+            national_id: actApp.national_id || '',
+            group_name: actApp.address_location || '',
+            passHash: actApp.passHash || hashLocalPassword(randomHex(8)),
+            status: 'active',
+            balance: 0,
+            joined_date: todayISO()
+          };
+          db.members.unshift(newMemRow);
+          actMemId = newMemRow.id;
+        }
+        var newAccRec = {
+          id: nextId(db),
+          account_number: actApp.generated_account_number,
+          member_id: actMemId,
+          member_phone: actApp.primary_phone,
+          member_name: actApp.full_legal_name,
+          product_type: actApp.product_type,
+          status: 'ACTIVE',
+          balance: 0,
+          opened_by: actApp.created_by_name,
+          approved_by: actApp.reviewed_by_name,
+          activated_at: nowISO(),
+          created_at: nowISO()
+        };
+        db.accounts.unshift(newAccRec);
+        actApp.member_id = actMemId;
+        actApp.status = 'ACTIVE';
+        actApp.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { success: true, account: newAccRec });
+      }
       if (pathOnly === '/api/staff/transaction-requests' && method === 'POST') {
+        var txInitDept = normalizeDeptKey(sRoleNow);
+        if (txInitDept !== 'operations' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Role "' + sRoleNow + '" cannot initiate transaction requests.' });
+        }
         var trId = nextId(db);
+        var txAmtVal = Math.round(Number(body.amount || 0));
+        if (!txAmtVal || txAmtVal <= 0) return jsonResp(400, { error: 'Member and positive UGX amount are required.' });
+        var limSimple = Number((db.opsLimits && db.opsLimits.finance_simple_tx_limit) || 1000000);
+        var isSimpleTx = txAmtVal <= limSimple;
+        var txStatus = body.submit === false ? 'DRAFT' : (isSimpleTx ? 'APPROVED_AWAITING_FINANCE' : 'PENDING');
+        var txTier = isSimpleTx ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL';
         var trObj = {
           id: trId,
           request_code: 'SG-' + new Date().getUTCFullYear() + '-' + String(trId).padStart(5, '0'),
           member_id: Number(body.member_id || 1),
           member_name: String(body.member_name || 'Member'),
           member_phone: String(body.member_phone || ''),
+          account_id: body.account_id || null,
           account_number: String(body.account_number || ''),
-          service_code: String(body.service_code || 'smart_loans'),
-          transaction_type: String(body.transaction_type || 'loan_disbursement'),
-          amount: Math.round(Number(body.amount || 0)),
+          service_code: String(body.service_code || 'smart_loans').toLowerCase(),
+          service_team: String(body.service_team || 'smart_loans').toLowerCase(),
+          transaction_type: String(body.transaction_type || 'loan_disbursement').toLowerCase(),
+          amount: txAmtVal,
+          routing_tier: txTier,
           purpose: String(body.purpose || ''),
           proposed_beneficiary: String(body.proposed_beneficiary || ''),
           proposed_channel: String(body.proposed_channel || 'Mobile Money'),
-          status: body.submit === false ? 'DRAFT' : 'PENDING',
+          intake_reference: String(body.intake_reference || ''),
+          status: txStatus,
           created_by_id: curStaff.id,
           created_by_name: curStaff.name,
+          created_by_role: sRoleNow,
           created_at: nowISO(),
           updated_at: nowISO()
         };
         db.transactionRequests.unshift(trObj);
         saveDb(db);
-        return jsonResp(201, { request: trObj, ledger_impact: 'NONE' });
+        return jsonResp(201, { request: trObj, routing_tier: txTier, ledger_impact: 'NONE' });
+      }
+      var mTxDecLoc = pathOnly.match(/^\/api\/staff\/transaction-requests\/(\d+)\/decision$/);
+      if (mTxDecLoc && method === 'POST') {
+        if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Only Manager or MD & Board can decide transaction requests.' });
+        }
+        var txRowLoc = (db.transactionRequests || []).find(function (t) { return Number(t.id) === Number(mTxDecLoc[1]); });
+        if (!txRowLoc) return jsonResp(404, { error: 'Request not found.' });
+        var txDecStr = String(body.decision || '').toLowerCase();
+        var txRsnStr = String(body.reason || '').trim();
+        if ((txDecStr === 'return' || txDecStr === 'reject') && txRsnStr.length < 4) {
+          return jsonResp(400, { error: 'Mandatory decision reason required.' });
+        }
+        txRowLoc.status = txDecStr === 'approve' ? 'APPROVED_AWAITING_FINANCE' : (txDecStr === 'return' ? 'RETURNED_FOR_CORRECTION' : 'REJECTED');
+        txRowLoc.manager_id = curStaff.id;
+        txRowLoc.manager_name = curStaff.name;
+        txRowLoc.manager_decision_at = nowISO();
+        txRowLoc.decision_reason = txRsnStr || 'Approved for Finance';
+        txRowLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { request: txRowLoc, receipt_issued: false, ledger_impact: 'NONE' });
+      }
+      if (pathOnly === '/api/staff/finance-executions' && method === 'POST') {
+        if (normalizeDeptKey(sRoleNow) !== 'finance' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Only Finance or MD & Board can execute approved disbursements/receipts.' });
+        }
+        var fxReqId = Number(body.request_id || 0);
+        var fxReq = (db.transactionRequests || []).find(function (t) { return Number(t.id) === fxReqId; });
+        if (!fxReq) return jsonResp(404, { error: 'Request not found.' });
+        if (['APPROVED_AWAITING_FINANCE', 'APPROVED_PENDING_EXECUTION', 'IN_PROGRESS', 'EXECUTION_IN_PROGRESS'].indexOf(fxReq.status) === -1) {
+          return jsonResp(403, { error: 'Finance cannot execute unapproved request (' + fxReq.status + ').' });
+        }
+        var fxAct = String(body.action || 'confirm').toLowerCase();
+        if (fxAct === 'fail') {
+          fxReq.status = 'FAILED';
+          fxReq.updated_at = nowISO();
+          saveDb(db);
+          return jsonResp(200, { success: true, status: 'FAILED', ledger_posted: false, receipt_issued: false });
+        }
+        var fxAmt = Math.round(Number(body.actual_amount || 0));
+        var fxBen = String(body.actual_beneficiary || fxReq.proposed_beneficiary || '').trim();
+        if (!fxAmt || fxAmt !== Number(fxReq.amount) || fxBen.toLowerCase() !== String(fxReq.proposed_beneficiary || fxReq.member_name).toLowerCase()) {
+          fxReq.status = 'RETURNED_FOR_CORRECTION';
+          fxReq.requires_reapproval = 1;
+          fxReq.updated_at = nowISO();
+          saveDb(db);
+          return jsonResp(409, { error: 'Amount or beneficiary mismatch with Manager approval. Returned for re-approval.', returnedForReapproval: true });
+        }
+        var fxCh = String(body.actual_channel || fxReq.proposed_channel || 'Mobile Money');
+        var fxRef = String(body.provider_tx_id || '').trim();
+        if (fxCh.toLowerCase() === 'cash' && !body.evidence_key && !body.evidence_url) {
+          return jsonResp(400, { error: 'Cash execution requires a signed voucher / evidence key.' });
+        }
+        if (fxCh.toLowerCase() !== 'cash' && fxRef.length < 4) {
+          return jsonResp(400, { error: fxCh + ' requires actual provider transaction reference.' });
+        }
+        var sigMapLoc = {
+          smart_investments: '0201', investment: '0201',
+          secure_savings: '0202', savings: '0202',
+          smart_loans: '0203', loans: '0203',
+          saving_cycles: '0204', cycles: '0204',
+          advisory: '0205', business_consultation: '0205', business_partnership: '0205'
+        };
+        var srvCodeSigLoc = sigMapLoc[String(fxReq.service_code || '').toLowerCase()] || '0202';
+        var dtNowLoc = new Date();
+        var mmyyLoc = String(dtNowLoc.getUTCMonth() + 1).padStart(2, '0') + String(dtNowLoc.getUTCFullYear()).slice(-2);
+        var seqLoc = (db.receipts || []).length + 1;
+        var rcpNoLoc = 'SIG-' + srvCodeSigLoc + '-' + mmyyLoc + '-' + String(seqLoc).padStart(4, '0');
+        var mObjLoc = db.members.find(function (m) { return Number(m.id) === Number(fxReq.member_id); });
+        var curBalLoc = Number((mObjLoc && mObjLoc.balance) || 0);
+        var isCredLoc = String(fxReq.transaction_type || '').toLowerCase().indexOf('deposit') !== -1 || String(fxReq.transaction_type || '').toLowerCase().indexOf('repayment') !== -1;
+        var nxtBalLoc = (mObjLoc && String(fxReq.service_code || '') === 'secure_savings')
+          ? (isCredLoc ? curBalLoc + fxAmt : Math.max(0, curBalLoc - fxAmt))
+          : curBalLoc;
+        if (mObjLoc && String(fxReq.service_code || '') === 'secure_savings') {
+          mObjLoc.balance = nxtBalLoc;
+        }
+        db.financeExecutions.unshift({
+          id: nextId(db),
+          request_id: fxReqId,
+          request_code: fxReq.request_code,
+          finance_user_id: curStaff.id,
+          finance_user_name: curStaff.name,
+          actual_channel: fxCh,
+          provider: String(body.provider || fxCh),
+          provider_tx_id: fxRef || String(body.evidence_key || ''),
+          actual_amount: fxAmt,
+          actual_beneficiary: fxBen,
+          execution_timestamp: nowISO(),
+          status: 'EXECUTED_POSTED',
+          created_at: nowISO()
+        });
+        var newRcpRec = {
+          id: nextId(db),
+          receipt_number: rcpNoLoc,
+          request_id: fxReqId,
+          member_id: fxReq.member_id,
+          member_name: fxReq.member_name,
+          member_phone: fxReq.member_phone,
+          account_number: fxReq.account_number || '',
+          service_name: fxReq.service_code,
+          service_code: srvCodeSigLoc,
+          client_national_id: (mObjLoc && mObjLoc.national_id) || '',
+          transaction_type: fxReq.transaction_type,
+          amount: fxAmt,
+          balance_after: nxtBalLoc,
+          payment_reference: fxRef || String(body.evidence_key || ''),
+          provider_tx_id: fxRef || rcpNoLoc,
+          channel: fxCh,
+          provider: String(body.provider || fxCh),
+          issued_at: nowISO(),
+          issued_by_name: curStaff.name,
+          approved_by_name: fxReq.manager_name || 'Auto-Routed (Simple Tx)',
+          status: 'EXECUTED_POSTED'
+        };
+        db.receipts.unshift(newRcpRec);
+        fxReq.status = 'EXECUTED_POSTED';
+        fxReq.receipt_number = rcpNoLoc;
+        fxReq.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { success: true, receipt: newRcpRec, notificationDelivery: { smsStatus: 'SENT', whatsappStatus: 'SKIPPED' } });
+      }
+      var mEnqLoc = pathOnly.match(/^\/api\/staff\/enquiries\/(\d+)$/);
+      if (mEnqLoc && method === 'PUT') {
+        var enqLoc = (db.advisoryEnquiries || []).find(function (e) { return Number(e.id) === Number(mEnqLoc[1]); });
+        if (!enqLoc) return jsonResp(404, { error: 'Enquiry not found.' });
+        if (body.status) enqLoc.status = String(body.status);
+        if (body.assigned_staff_name !== undefined) enqLoc.assigned_staff_name = String(body.assigned_staff_name);
+        if (body.notes !== undefined) enqLoc.notes = String(body.notes);
+        enqLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { enquiry: enqLoc, balance_impact: 0 });
+      }
+      if (pathOnly === '/api/staff/comms/send-single' && method === 'POST') {
+        db.deliveries.unshift({
+          id: nextId(db),
+          category: String(body.category || 'payment_demand'),
+          channel: String(body.channel || 'SMS').toUpperCase(),
+          recipient_phone: normalizePhone(body.recipient_phone || ''),
+          recipient_name: String(body.recipient_name || 'Member'),
+          message_body: String(body.body || ''),
+          sender_name: curStaff.name,
+          provider_message_id: 'GW-SMS-' + Date.now().toString(36).toUpperCase(),
+          delivery_status: 'SENT',
+          sent_at: nowISO(),
+          created_at: nowISO()
+        });
+        saveDb(db);
+        return jsonResp(200, { success: true, smsStatus: 'SENT' });
+      }
+      if (pathOnly === '/api/staff/backups/verify' && method === 'POST') {
+        return jsonResp(200, { success: true, databaseMode: 'standalone', verifiedAt: nowISO() });
       }
       if (pathOnly === '/api/staff/group-chat' && method === 'GET') {
         var qGc = decodeURIComponent(String((url.split('channel=')[1] || '').split('&')[0]) || 'general').trim().toLowerCase();
@@ -2026,7 +2341,9 @@
         return jsonResp(200, { success: true, message: gcMsgRow });
       }
       if (pathOnly === '/api/staff/client-chat' && method === 'GET') {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: Client Live Chat is restricted to MD & Admin.' });
+        var ccDeptLoc = normalizeDeptKey(sRoleNow);
+        if (!isMdOrAdminRole(sRoleNow) && ccDeptLoc !== 'operations') return jsonResp(403, { error: 'Access denied: Client Live Chat is restricted to Operations and MD & Admin.' });
+        var hideBalLoc = !isMdOrAdminRole(sRoleNow) && ccDeptLoc === 'operations';
         var allCsm = db.clientSupportMessages || [];
         var threads = db.members.map(function (m) {
           var memMsgs = allCsm.filter(function (c) { return Number(c.member_id) === Number(m.id); });
@@ -2035,7 +2352,8 @@
             member_id: m.id,
             member_name: m.name,
             member_phone: m.phone,
-            balance: m.balance || 0,
+            balance: hideBalLoc ? null : (m.balance || 0),
+            balance_hidden: hideBalLoc,
             status: m.status || 'active',
             unread_count: memMsgs.filter(function (c) { return c.sender_type === 'member' && !c.is_read_by_admin && Number(c.is_deleted || 0) === 0; }).length,
             last_message: lastM ? (Number(lastM.is_deleted || 0) === 1 ? 'This message was deleted' : lastM.message) : '',
@@ -2043,11 +2361,12 @@
             last_at: lastM ? lastM.created_at : ''
           };
         });
-        return jsonResp(200, { threads: threads, totalUnread: threads.reduce(function (a, t) { return a + t.unread_count; }, 0) });
+        return jsonResp(200, { threads: threads, balance_hidden: hideBalLoc, totalUnread: threads.reduce(function (a, t) { return a + t.unread_count; }, 0) });
       }
       var mCcReadLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/read$/);
       if (mCcReadLoc && method === 'POST') {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        var ccReadDeptLoc = normalizeDeptKey(sRoleNow);
+        if (!isMdOrAdminRole(sRoleNow) && ccReadDeptLoc !== 'operations') return jsonResp(403, { error: 'Access denied.' });
         (db.clientSupportMessages || []).forEach(function (c) {
           if (Number(c.member_id) === Number(mCcReadLoc[1]) && c.sender_type === 'member') c.is_read_by_admin = 1;
         });
@@ -2056,7 +2375,8 @@
       }
       var mCcMsgLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)\/(\d+)$/);
       if (mCcMsgLoc && (method === 'PUT' || method === 'DELETE')) {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        var ccMutDeptLoc = normalizeDeptKey(sRoleNow);
+        if (!isMdOrAdminRole(sRoleNow) && ccMutDeptLoc !== 'operations') return jsonResp(403, { error: 'Access denied.' });
         var cLocMemId = Number(mCcMsgLoc[1]);
         var cLocMsgId = Number(mCcMsgLoc[2]);
         var cLocRow = (db.clientSupportMessages || []).find(function (c) {
@@ -2065,7 +2385,7 @@
         if (!cLocRow) return jsonResp(404, { error: 'Message not found.' });
         if (method === 'PUT') {
           if (String(cLocRow.sender_type || '').toLowerCase() !== 'admin') {
-            return jsonResp(403, { error: 'You can only edit SHIMOGY Admin messages.' });
+            return jsonResp(403, { error: 'You can only edit SHIMOGY Staff/Admin messages.' });
           }
           if (Number(cLocRow.is_deleted || 0) === 1) return jsonResp(400, { error: 'Deleted messages cannot be edited.' });
           var admEdTxt = String(body.message || '').trim().slice(0, 2000);
@@ -2075,6 +2395,9 @@
           cLocRow.edited_at = nowISO();
           saveDb(db);
           return jsonResp(200, { message: cLocRow });
+        }
+        if (!isMdOrAdminRole(sRoleNow) && Number(cLocRow.sender_id) !== Number(curStaff.id)) {
+          return jsonResp(403, { error: 'Operations can only delete their own messages.' });
         }
         cLocRow.message = 'This message was deleted';
         cLocRow.attachment_url = '';
@@ -2086,13 +2409,18 @@
       }
       var mCcLoc = pathOnly.match(/^\/api\/staff\/client-chat\/(\d+)$/);
       if (mCcLoc) {
-        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied: MD & Admin only.' });
+        var ccOpenDeptLoc = normalizeDeptKey(sRoleNow);
+        if (!isMdOrAdminRole(sRoleNow) && ccOpenDeptLoc !== 'operations') return jsonResp(403, { error: 'Access denied.' });
+        var hideBalOpenLoc = !isMdOrAdminRole(sRoleNow) && ccOpenDeptLoc === 'operations';
         var targetMId = Number(mCcLoc[1]);
         var tMem = db.members.find(function (m) { return m.id === targetMId; });
         if (!tMem) return jsonResp(404, { error: 'Client not found.' });
         if (method === 'GET') {
+          var sanMem = sanitizeMember(tMem);
+          if (hideBalOpenLoc && sanMem) sanMem.balance = null;
           return jsonResp(200, {
-            member: sanitizeMember(tMem),
+            member: sanMem,
+            balance_hidden: hideBalOpenLoc,
             messages: (db.clientSupportMessages || []).filter(function (c) { return Number(c.member_id) === targetMId; })
           });
         }
@@ -2135,6 +2463,7 @@
           email: suEmail,
           name: suName,
           role: ['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(suRole) ? suRole : 'operations',
+          service_team: String(body.service_team || ''),
           approval_limit: Math.max(0, Math.round(Number(body.approval_limit || 0) || 0)),
           is_active: 1,
           phone: String(body.phone || '').trim(),
@@ -2144,7 +2473,7 @@
         };
         db.admins.push(suCreated);
         saveDb(db);
-        return jsonResp(201, { id: suCreated.id, email: suCreated.email, name: suCreated.name, role: suCreated.role, staff_code: suCreated.staff_code });
+        return jsonResp(201, { id: suCreated.id, email: suCreated.email, name: suCreated.name, role: suCreated.role, service_team: suCreated.service_team, staff_code: suCreated.staff_code });
       }
       var mSuLoc = pathOnly.match(/^\/api\/staff\/users\/(\d+)$/);
       if (mSuLoc) {
@@ -2164,6 +2493,7 @@
           suRowLoc.email = nextSuEm;
           if (body.name) suRowLoc.name = String(body.name).trim();
           suRowLoc.role = ['admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market'].includes(nextSuRl) ? nextSuRl : suRowLoc.role;
+          if (body.service_team !== undefined) suRowLoc.service_team = String(body.service_team || '');
           if (body.approval_limit !== undefined) suRowLoc.approval_limit = Math.max(0, Math.round(Number(body.approval_limit) || 0));
           suRowLoc.is_active = nextSuAc;
           if (body.phone !== undefined) suRowLoc.phone = String(body.phone || '').trim();
@@ -2192,21 +2522,57 @@
           expFmt = String(expP.get('format') || 'csv').toLowerCase();
         } catch (_e) {}
         var expDept = normalizeDeptKey(sRoleNow);
-        if (expType === 'audit' && expDept !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
-          return jsonResp(403, { error: 'Access denied: Audit Trail downloads are restricted to Manager or MD & Board.' });
+        var expIsMd = isMdOrAdminRole(sRoleNow);
+        var allowedByRoleLoc = {
+          operations: ['transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks'],
+          manager: ['transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks', 'audit', 'internal_expenses'],
+          finance: ['ledger', 'receipts', 'executions', 'internal_expenses', 'transactions', 'tx'],
+          tech_market: ['cms_summary', 'plans', 'cycles', 'updates', 'hero_slides', 'testimonials']
+        };
+        if (!expIsMd) {
+          var allowedListLoc = allowedByRoleLoc[expDept] || [];
+          if (allowedListLoc.indexOf(expType) === -1) {
+            return jsonResp(403, { error: 'Access denied: your department cannot export "' + expType + '".' });
+          }
         }
         var rowsMap = {
           audit: db.auditEvents || [],
           tx: db.transactionRequests || [],
+          transactions: db.transactionRequests || [],
           accounts: db.accounts || [],
+          account_applications: db.accountApplications || [],
+          appointments: db.scheduledAppointments || [],
+          internal_expenses: db.internalExpenses || [],
+          tasks: db.staffTasks || [],
           enquiries: db.advisoryEnquiries || [],
-          receipts: db.receipts || []
+          deliveries: db.deliveries || [],
+          receipts: db.receipts || [],
+          ledger: db.ledgerEntries || [],
+          executions: db.financeExecutions || [],
+          plans: db.plans || [],
+          cycles: db.publicCycles || [],
+          updates: db.updates || [],
+          hero_slides: db.heroSlides || [],
+          testimonials: db.testimonials || [],
+          cms_summary: db.plans || []
         };
         var expRows = rowsMap[expType] || [];
         if (expFmt === 'json') {
           return jsonResp(200, { exported_at: nowISO(), type: expType, count: expRows.length, rows: expRows });
         }
+        var escH = function (v) {
+          return String(v === undefined || v === null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        };
         var keys = expRows.length ? Object.keys(expRows[0]) : ['empty'];
+        if (expFmt === 'word' || expFmt === 'excel') {
+          var thH = '<tr>' + keys.map(function (k) { return '<th>' + escH(k) + '</th>'; }).join('') + '</tr>';
+          var tbH = expRows.map(function (r) {
+            return '<tr>' + keys.map(function (k) { return '<td>' + escH(r[k]) + '</td>'; }).join('') + '</tr>';
+          }).join('');
+          var docStr = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:Calibri,Arial,sans-serif;padding:20px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left;font-size:12px;}th{background:#0B1941;color:#fff;}</style></head><body><h2>SHIMOGY Investment Group Ltd — ' + escH(expType.toUpperCase()) + ' Report</h2><table><thead>' + thH + '</thead><tbody>' + tbH + '</tbody></table></body></html>';
+          var extStr = expFmt === 'word' ? 'doc' : 'xls';
+          return jsonResp(200, { filename: 'shimogy_' + expType + '_' + todayISO() + '.' + extStr, csv: docStr, count: expRows.length });
+        }
         var lines = [keys.join(',')].concat(expRows.map(function (r) {
           return keys.map(function (k) {
             var s = String(r[k] === undefined || r[k] === null ? '' : r[k]);
@@ -2215,6 +2581,213 @@
           }).join(',');
         }));
         return jsonResp(200, { filename: 'shimogy-' + expType + '-' + todayISO() + '.csv', csv: lines.join('\n'), count: expRows.length });
+      }
+      if (pathOnly === '/api/staff/ops/client-lookup' && method === 'GET') {
+        var lkDeptLoc = normalizeDeptKey(sRoleNow);
+        if (lkDeptLoc !== 'operations' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Operations client lookup only.' });
+        var rawPhLoc = '';
+        try { rawPhLoc = new URLSearchParams(url.split('?')[1] || '').get('phone') || ''; } catch (_e) {}
+        var cleanPhLoc = normalizePhone(rawPhLoc);
+        if (!cleanPhLoc || cleanPhLoc.length < 9) {
+          return jsonResp(404, { error: 'Wrong details — enter an exact registered client phone number. No support granted.' });
+        }
+        var mLk = db.members.find(function (m) { return normalizePhone(m.phone) === cleanPhLoc; });
+        if (!mLk) return jsonResp(404, { error: 'Wrong details — client phone number does not match any SHIMOGY account. No support granted.' });
+        var ltLk = (db.transactionRequests || []).find(function (t) { return normalizePhone(t.member_phone) === cleanPhLoc; }) || null;
+        return jsonResp(200, {
+          member: { id: mLk.id, name: mLk.name, phone: mLk.phone, balance: mLk.balance || 0 },
+          last_transaction: ltLk ? {
+            type: ltLk.transaction_type,
+            amount: ltLk.amount,
+            number: ltLk.request_code || ltLk.account_number || '',
+            service: ltLk.service_code,
+            date: ltLk.updated_at || ltLk.created_at,
+            status: ltLk.status
+          } : null
+        });
+      }
+      if (pathOnly === '/api/staff/manager/client-by-account' && method === 'GET') {
+        if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Manager or MD & Board only.' });
+        var accQLoc = '';
+        try { accQLoc = String(new URLSearchParams(url.split('?')[1] || '').get('account_number') || '').trim().toUpperCase(); } catch (_e) {}
+        if (!accQLoc) return jsonResp(400, { error: 'Account number is required.' });
+        var accHit = (db.accounts || []).find(function (a) { return String(a.account_number || '').trim().toUpperCase() === accQLoc; });
+        if (!accHit || !accHit.member_id) return jsonResp(404, { error: 'Account number not found.' });
+        var hitMid = Number(accHit.member_id);
+        return jsonResp(200, {
+          member: sanitizeMember(db.members.find(function (m) { return Number(m.id) === hitMid; }) || null),
+          accounts: (db.accounts || []).filter(function (a) { return Number(a.member_id) === hitMid; }),
+          investments: (db.investments || []).filter(function (i) { return Number(i.member_id) === hitMid; }),
+          savings: (db.savings || []).filter(function (s) { return Number(s.member_id) === hitMid; }),
+          loans: (db.loans || []).filter(function (l) { return Number(l.member_id) === hitMid; }),
+          cycles: (db.memberCycles || []).filter(function (c) { return Number(c.member_id) === hitMid; }),
+          receipts: (db.receipts || []).filter(function (r) { return Number(r.member_id) === hitMid; }),
+          transaction_requests: (db.transactionRequests || []).filter(function (t) { return Number(t.member_id) === hitMid; })
+        });
+      }
+      if (pathOnly === '/api/staff/appointments' && method === 'POST') {
+        var aptDeptLoc = normalizeDeptKey(sRoleNow);
+        if (aptDeptLoc !== 'operations' && aptDeptLoc !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied.' });
+        var newAptLoc = {
+          id: nextId(db),
+          appointment_code: 'APT-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4),
+          client_name: String(body.client_name || '').trim(),
+          client_phone: normalizePhone(body.client_phone || ''),
+          consultation_type: String(body.consultation_type || 'Advisory'),
+          topic: String(body.topic || '').trim(),
+          scheduled_for: String(body.scheduled_for || ''),
+          ops_notes: String(body.ops_notes || body.notes || ''),
+          status: 'SCHEDULED',
+          created_by_id: curStaff.id,
+          created_by_name: curStaff.name,
+          created_at: nowISO(),
+          updated_at: nowISO()
+        };
+        db.scheduledAppointments.push(newAptLoc);
+        saveDb(db);
+        return jsonResp(201, { appointment: newAptLoc });
+      }
+      var mAptPutLoc = pathOnly.match(/^\/api\/staff\/appointments\/(\d+)$/);
+      if (mAptPutLoc && method === 'PUT') {
+        if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Only Manager or MD & Board can modify or confirm scheduled appointments.' });
+        }
+        var aptRowLoc = (db.scheduledAppointments || []).find(function (a) { return Number(a.id) === Number(mAptPutLoc[1]); });
+        if (!aptRowLoc) return jsonResp(404, { error: 'Appointment not found.' });
+        if (body.scheduled_for) aptRowLoc.scheduled_for = String(body.scheduled_for);
+        aptRowLoc.status = String(body.status || 'CONFIRMED').toUpperCase();
+        if (body.topic !== undefined) aptRowLoc.topic = String(body.topic);
+        aptRowLoc.manager_notes = String(body.manager_notes || '');
+        aptRowLoc.confirmed_by_id = curStaff.id;
+        aptRowLoc.confirmed_by_name = curStaff.name;
+        aptRowLoc.confirmed_at = aptRowLoc.status === 'CONFIRMED' ? nowISO() : (aptRowLoc.confirmed_at || '');
+        aptRowLoc.manager_edited_by = curStaff.name;
+        aptRowLoc.manager_edited_at = nowISO();
+        aptRowLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { appointment: aptRowLoc });
+      }
+      if (pathOnly === '/api/staff/internal-expenses' && method === 'POST') {
+        var ieDeptLoc = normalizeDeptKey(sRoleNow);
+        if (ieDeptLoc !== 'finance' && ieDeptLoc !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Access denied.' });
+        var ieAmtLoc = Math.round(Number(body.amount || 0));
+        var ieCurrLoc = String(body.currency || 'UGX').toUpperCase();
+        if (!ieAmtLoc || ieAmtLoc <= 0) return jsonResp(400, { error: 'Positive amount is required.' });
+        var limMgrExp = Number((db.opsLimits && db.opsLimits.manager_expense_limit) || 1000000);
+        var needMdLoc = ieCurrLoc !== 'UGX' || ieAmtLoc > limMgrExp;
+        var ieScopeLoc = String(body.accounting_scope || body.account_scope || 'DEPARTMENT').toUpperCase();
+        var ieDeptNmLoc = String(body.department_name || body.department || '');
+        var ieDateLoc = String(body.expense_date || body.tx_date || todayISO());
+        var expRowLoc = {
+          id: nextId(db),
+          expense_code: 'EXP-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4),
+          category: String(body.category || 'Allowance'),
+          accounting_scope: ieScopeLoc,
+          department: ieDeptNmLoc || 'operations',
+          department_name: ieDeptNmLoc,
+          staff_id: body.staff_id || null,
+          staff_code: String(body.staff_code || ''),
+          staff_name: String(body.staff_name || ''),
+          amount: ieAmtLoc,
+          currency: ieCurrLoc,
+          expense_date: ieDateLoc,
+          reason: String(body.reason || '').trim(),
+          creator_id: curStaff.id,
+          creator_name: curStaff.name,
+          created_by_id: curStaff.id,
+          created_by_name: curStaff.name,
+          requires_md_approval: needMdLoc ? 1 : 0,
+          status: needMdLoc ? 'PENDING_MD_APPROVAL' : 'PENDING_MANAGER',
+          created_at: nowISO(),
+          updated_at: nowISO()
+        };
+        db.internalExpenses.unshift(expRowLoc);
+        saveDb(db);
+        return jsonResp(201, { expense: expRowLoc });
+      }
+      var mExpAppLoc = pathOnly.match(/^\/api\/staff\/internal-expenses\/(\d+)\/approve$/);
+      if (mExpAppLoc && method === 'POST') {
+        var eDeptLoc = normalizeDeptKey(sRoleNow);
+        var eIsMdLoc = isMdOrAdminRole(sRoleNow);
+        if (eDeptLoc !== 'manager' && !eIsMdLoc) return jsonResp(403, { error: 'Only Manager or MD & Board can approve internal expenses.' });
+        var expRecLoc = (db.internalExpenses || []).find(function (x) { return Number(x.id) === Number(mExpAppLoc[1]); });
+        if (!expRecLoc) return jsonResp(404, { error: 'Internal expense not found.' });
+        if ((Number(expRecLoc.requires_md_approval) === 1 || String(expRecLoc.currency || 'UGX').toUpperCase() !== 'UGX') && !eIsMdLoc) {
+          return jsonResp(403, { error: 'Value exceeds Manager approval limit (or uses foreign currency) — MD / Board must approve first.' });
+        }
+        var expDecLoc = String(body.decision || 'approve').toLowerCase();
+        expRecLoc.status = expDecLoc === 'reject' ? 'REJECTED' : 'APPROVED';
+        expRecLoc.approver_id = curStaff.id;
+        expRecLoc.approver_name = curStaff.name;
+        expRecLoc.decision_reason = String(body.reason || body.notes || '');
+        expRecLoc.approved_at = nowISO();
+        expRecLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { expense: expRecLoc });
+      }
+      var mExpPostLoc = pathOnly.match(/^\/api\/staff\/internal-expenses\/(\d+)\/post$/);
+      if (mExpPostLoc && method === 'POST') {
+        var epDeptLoc = normalizeDeptKey(sRoleNow);
+        if (epDeptLoc !== 'finance' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Only Finance or MD & Board can post internal expenses.' });
+        var expPostRecLoc = (db.internalExpenses || []).find(function (x) { return Number(x.id) === Number(mExpPostLoc[1]); });
+        if (!expPostRecLoc) return jsonResp(404, { error: 'Internal expense not found.' });
+        if (expPostRecLoc.status !== 'APPROVED') return jsonResp(409, { error: 'Must be approved before posting.' });
+        expPostRecLoc.status = 'POSTED';
+        expPostRecLoc.posted_at = nowISO();
+        expPostRecLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { expense: expPostRecLoc });
+      }
+      if (pathOnly === '/api/staff/tasks' && method === 'POST') {
+        if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Manager or MD & Board only.' });
+        var tDetLoc = String(body.details || body.description || '').trim();
+        var tDeptLoc = String(body.assigned_department || body.department || 'operations').toLowerCase();
+        var tAsnIdLoc = body.assigned_to_id || body.assigned_staff_id || null;
+        var tAsnNmLoc = String(body.assigned_to_name || body.assigned_staff_name || 'Department Team');
+        var tskLoc = {
+          id: nextId(db),
+          task_code: 'TSK-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4),
+          title: String(body.title || '').trim(),
+          description: tDetLoc,
+          details: tDetLoc,
+          department: tDeptLoc,
+          assigned_department: tDeptLoc,
+          assigned_staff_id: tAsnIdLoc,
+          assigned_staff_name: tAsnNmLoc,
+          assigned_to_id: tAsnIdLoc,
+          assigned_to_name: tAsnNmLoc,
+          priority: String(body.priority || 'NORMAL').toUpperCase(),
+          due_date: String(body.due_date || ''),
+          status: 'OPEN',
+          assigned_by_id: curStaff.id,
+          assigned_by_name: curStaff.name,
+          created_by_id: curStaff.id,
+          created_by_name: curStaff.name,
+          created_at: nowISO(),
+          updated_at: nowISO()
+        };
+        db.staffTasks.unshift(tskLoc);
+        saveDb(db);
+        return jsonResp(201, { task: tskLoc });
+      }
+      var mTskLoc = pathOnly.match(/^\/api\/staff\/tasks\/(\d+)$/);
+      if (mTskLoc && method === 'PUT') {
+        var tskRowLoc = (db.staffTasks || []).find(function (t) { return Number(t.id) === Number(mTskLoc[1]); });
+        if (!tskRowLoc) return jsonResp(404, { error: 'Task not found.' });
+        tskRowLoc.status = String(body.status || 'IN_PROGRESS').toUpperCase();
+        if (body.follow_up_notes !== undefined) tskRowLoc.follow_up_notes = String(body.follow_up_notes || '');
+        tskRowLoc.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { task: tskRowLoc });
+      }
+      if (pathOnly === '/api/staff/limits' && method === 'PUT') {
+        if (!isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Only MD & Board / Admin can adjust governance limits.' });
+        db.opsLimits = {
+          finance_simple_tx_limit: Math.max(0, Math.round(Number(body.finance_simple_tx_limit || 1000000))),
+          manager_expense_limit: Math.max(0, Math.round(Number(body.manager_expense_limit || 1000000)))
+        };
+        saveDb(db);
+        return jsonResp(200, { success: true });
       }
       return jsonResp(200, { success: true });
     }
@@ -2414,9 +2987,20 @@
       var isOvMd = ovDept === 'md_board';
       var isOvTech = ovDept === 'tech_market';
       var isOvOpsMgr = ovDept === 'operations' || ovDept === 'manager';
+      var filteredSettingsLoc = {};
+      var blockedTechKeysLoc = {
+        company_name: 1, short_name: 1, slogan: 1, registration_info: 1,
+        phone_primary: 1, phone_secondary: 1, whatsapp_number: 1, email: 1,
+        address: 1, working_hours: 1, social_facebook: 1, social_tiktok: 1,
+        social_youtube: 1, social_instagram: 1, logo_url: 1
+      };
+      Object.keys(db.settings || {}).forEach(function (k) {
+        if (isOvTech && !isOvMd && blockedTechKeysLoc[k]) return;
+        filteredSettingsLoc[k] = db.settings[k];
+      });
       return jsonResp(200, {
         databaseMode: 'standalone',
-        settings: db.settings,
+        settings: filteredSettingsLoc,
         members: isOvMd ? db.members.map(sanitizeMember) : [],
         investments: isOvMd ? db.investments : [],
         savings: isOvMd ? db.savings : [],
@@ -2435,8 +3019,17 @@
     }
 
     if (pathOnly === '/api/admin/settings' && method === 'PUT') {
+      var TECH_CMS_ONLY_KEYS_LOC = {
+        about_mission: 1, about_vision: 1, about_story: 1, stats_members: 1,
+        stats_capital: 1, stats_years: 1, stats_hours: 1, risk_disclosure: 1,
+        age_consent_policy: 1, quick_updates_ticker: 1
+      };
+      var isTechPutLoc = normalizeDeptKey(aSess.role || '') === 'tech_market';
+      if (isTechPutLoc && Object.keys(body).some(function (k) { return ALLOWED_SETTING_KEYS[k] && !TECH_CMS_ONLY_KEYS_LOC[k]; })) {
+        return jsonResp(403, { error: 'Company contact details and social links can only be modified by MD / Admin.' });
+      }
       Object.keys(body).forEach(function (k) {
-        if (!ALLOWED_SETTING_KEYS[k]) return;
+        if (isTechPutLoc ? !TECH_CMS_ONLY_KEYS_LOC[k] : !ALLOWED_SETTING_KEYS[k]) return;
         var valStr = String(body[k] === undefined || body[k] === null ? '' : body[k]);
         if (k === 'logo_url') {
           db.settings[k] = sanitizeUrl(valStr, 'assets/shimogy/shimogy_app_logo.jpg', true);
@@ -3428,8 +4021,8 @@
       return fetchWithRetry(input, init, 0)
         .then(function (outcome) {
           var res = outcome.res;
-          if (!outcome.isJson || res.status === 404 || res.status === 405 || res.status >= 502) {
-            if (!outcome.isJson && (res.status === 404 || res.status === 405)) {
+          if (!outcome.isJson) {
+            if (res.status === 404 || res.status === 405) {
               staticHostDetected = true;
               try { window.__SHIMOGY_STATIC_HOST = true; } catch (_e) {}
             }

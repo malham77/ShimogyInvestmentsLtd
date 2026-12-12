@@ -569,6 +569,22 @@
     window.addEventListener('DOMContentLoaded', function () {
       'use strict';
       var site = window.ShimogySite;
+      if (!site || typeof site.fetchSiteData !== 'function') {
+        try {
+          if (!sessionStorage.getItem('shimogy_sw_recover')) {
+            sessionStorage.setItem('shimogy_sw_recover', '1');
+            var clearP = typeof caches !== 'undefined'
+              ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }).catch(function () {})
+              : Promise.resolve();
+            var swP = ('serviceWorker' in navigator)
+              ? navigator.serviceWorker.getRegistrations().then(function (regs) { return Promise.all((regs || []).map(function (r) { return r.update().catch(function () {}); })); }).catch(function () {})
+              : Promise.resolve();
+            Promise.all([clearP, swP]).finally(function () { window.location.reload(); });
+          }
+        } catch (_e) {}
+        return;
+      }
+      try { sessionStorage.removeItem('shimogy_sw_recover'); } catch (_e) {}
       var activeIndex = 0;
       var totalSlides = 0;
       var slideTimer = null;

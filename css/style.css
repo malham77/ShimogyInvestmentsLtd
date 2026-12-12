@@ -3849,28 +3849,6 @@ html.dark .pwa-install-btn:hover {
   }
 }
 
-@media print {
-  body.printing-receipt * {
-    visibility: hidden !important;
-  }
-  body.printing-receipt #receiptModal,
-  body.printing-receipt #receiptModal *,
-  body.printing-receipt #clientReceiptModal,
-  body.printing-receipt #clientReceiptModal * {
-    visibility: visible !important;
-  }
-  body.printing-receipt #receiptModal,
-  body.printing-receipt #clientReceiptModal {
-    position: fixed !important;
-    inset: 0 !important;
-    background: #FFFFFF !important;
-    padding: 16px !important;
-  }
-  body.printing-receipt .receipt-no-print {
-    display: none !important;
-  }
-}
-
 /* ================================================================
    V3 ORGANIZED WORKSPACE SUB-TABS, TOOLBARS, 5-DEPT RBAC & BOARD ROOM
    ================================================================ */
@@ -4897,7 +4875,248 @@ html.dark .wa-msg-row.mine .wa-msg-bubble {
   }
 }
 
+/* ================================================================
+   V3.1 PHYSICAL OFFICIAL RECEIPT (PDF-ONLY), OPS VIDEO/COUNTDOWN,
+        TECH & MARKET SOCIAL PLATFORM BUTTONS
+   ================================================================ */
+.official-receipt-sheet {
+  background: #ffffff;
+  color: #0b1941;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 20px 22px;
+  font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
+}
 
+.receipt-top-brand {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
 
+.receipt-brand-logo-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 
+.receipt-brand-logo {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
 
+.receipt-brand-contacts {
+  text-align: right;
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: #1e293b;
+}
+
+.receipt-brand-contacts strong {
+  display: block;
+  font-size: 0.84rem;
+  color: #0b1941;
+}
+
+.receipt-pill-banner {
+  background: #0b1941;
+  color: #ffffff;
+  text-align: center;
+  font-weight: 800;
+  font-size: 0.96rem;
+  letter-spacing: 0.14em;
+  padding: 8px 18px;
+  border-radius: 999px;
+  margin: 8px auto 16px;
+  max-width: 340px;
+}
+
+.receipt-line-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin-bottom: 12px;
+}
+
+.receipt-line-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.83rem;
+}
+
+.receipt-line-row.full {
+  grid-column: 1 / -1;
+}
+
+.receipt-line-label {
+  font-weight: 700;
+  color: #0b1941;
+  white-space: nowrap;
+}
+
+.receipt-line-value {
+  flex: 1;
+  border-bottom: 1px solid #475569;
+  padding: 0 4px 2px;
+  font-weight: 600;
+  color: #0f172a;
+  min-height: 18px;
+}
+
+.receipt-service-checks {
+  margin: 10px 0 14px;
+  font-size: 0.82rem;
+}
+
+.receipt-check-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+
+.receipt-check-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #0f172a;
+  font-weight: 500;
+}
+
+.receipt-check-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid #0b1941;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  color: #0b1941;
+  background: #ffffff;
+}
+
+.receipt-check-box.checked {
+  background: #0b1941;
+  color: #ffffff;
+}
+
+.receipt-items-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 14px;
+  font-size: 0.8rem;
+}
+
+.receipt-items-table th {
+  background: #0b1941;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: left;
+  padding: 7px 8px;
+  border: 1px solid #0b1941;
+}
+
+.receipt-items-table td {
+  padding: 7px 8px;
+  border: 1px solid #94a3b8;
+  color: #0f172a;
+}
+
+.receipt-items-table tr.receipt-total-row td:first-child {
+  background: #0b1941;
+  color: #ffffff;
+  font-weight: 800;
+  text-align: center;
+}
+
+.receipt-items-table tr.receipt-total-row td {
+  font-weight: 700;
+}
+
+.receipt-pay-methods {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.wa-video-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid #15803d;
+  background: #16a34a;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.wa-video-btn:hover {
+  background: #15803d;
+}
+
+.team-filter-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.apt-countdown {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(15, 76, 129, 0.1);
+  color: var(--blue-primary);
+}
+
+.apt-countdown.overdue {
+  background: rgba(185, 28, 28, 0.12);
+  color: #b91c1c;
+}
+
+.tm-social-btn-grid {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tm-social-platform-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+@media (max-width: 640px) {
+  .receipt-line-grid {
+    grid-template-columns: 1fr;
+  }
+  .receipt-brand-contacts {
+    text-align: left;
+  }
+}

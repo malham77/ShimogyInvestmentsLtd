@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '3.0.1';
-var CACHE_VERSION = 'shimogy-pwa-v5';
+var APP_VERSION = '3.3.0';
+var CACHE_VERSION = 'shimogy-pwa-v8';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -15,13 +15,21 @@ var SHELL_ASSETS = [
   './updates.html',
   './about.html',
   './dashboard.html',
+  './admin.html',
+  './privacy.html',
+  './terms.html',
+  './refund.html',
+  './cookies.html',
   './css/style.css',
+  './js/firebase-bridge.js',
   './js/supabase-bridge.js',
   './js/standalone-db.js',
   './js/chart.umd.min.js',
+  './js/jspdf.umd.min.js',
   './js/site.js',
   './js/pwa.js',
   './js/dashboard.js',
+  './js/admin.js',
   './manifest.webmanifest',
   './pwa-192x192.png?v=3',
   './pwa-512x512.png?v=3',
@@ -30,6 +38,28 @@ var SHELL_ASSETS = [
   './apple-touch-icon.png?v=3',
   './assets/shimogy/shimogy_app_logo.jpg'
 ];
+
+function isValidAssetResponse(pathname, res) {
+  if (!res || !res.ok) return false;
+  var ct = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+  var cleanPath = String(pathname || '').split('?')[0].toLowerCase();
+  if (/\.m?js$/.test(cleanPath)) {
+    return (ct.indexOf('javascript') !== -1 || ct.indexOf('ecmascript') !== -1) && ct.indexOf('text/html') === -1;
+  }
+  if (/\.css$/.test(cleanPath)) {
+    return ct.indexOf('text/css') !== -1 && ct.indexOf('text/html') === -1;
+  }
+  if (/\.(?:json|webmanifest)$/.test(cleanPath)) {
+    return (ct.indexOf('json') !== -1 || ct.indexOf('manifest') !== -1) && ct.indexOf('text/html') === -1;
+  }
+  if (/\.(?:png|jpe?g|webp|gif|svg|ico)$/.test(cleanPath)) {
+    return ct.indexOf('image/') === 0;
+  }
+  if (cleanPath === '/' || /\.html$/.test(cleanPath)) {
+    return ct.indexOf('text/html') !== -1;
+  }
+  return ct.indexOf('text/html') === -1;
+}
 
 self.addEventListener('message', function (event) {
   if (event && event.data && event.data.type === 'SKIP_WAITING') {
@@ -42,7 +72,14 @@ self.addEventListener('install', function (event) {
     caches.open(CACHE_VERSION).then(function (cache) {
       return Promise.allSettled(
         SHELL_ASSETS.map(function (asset) {
-          return cache.add(new Request(asset, { cache: 'reload' })).catch(function () {
+          var req = new Request(asset, { cache: 'reload' });
+          return fetch(req).then(function (res) {
+            var assetPath = new URL(asset, self.location.origin).pathname;
+            if (isValidAssetResponse(assetPath, res)) {
+              return cache.put(req, res.clone());
+            }
+            return null;
+          }).catch(function () {
             return null;
           });
         })
@@ -76,8 +113,8 @@ self.addEventListener('activate', function (event) {
             client.postMessage({
               type: 'SHIMOGY_APP_UPDATED',
               version: APP_VERSION,
-              title: 'SHIMOGY App Update Available (v3.0)',
-              message: 'SHIMOGY v3.0 is ready with our updated SIG logo, organized portal graphs, and new service controls. Tap Refresh to apply.'
+              title: 'SHIMOGY App Update Available (v3.2)',
+              message: 'SHIMOGY v3.2 is ready with improved navigation caching and portal stability. Tap Refresh to apply.'
             });
           } catch (_e) {}
         });
@@ -85,8 +122,8 @@ self.addEventListener('activate', function (event) {
 
       var notifyDevice = Promise.resolve();
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && self.registration && typeof self.registration.showNotification === 'function') {
-        notifyDevice = self.registration.showNotification('SHIMOGY App Update Ready (v3.0)', {
-          body: 'Tap to open SHIMOGY v3.0 with the updated SIG logo and enhanced Client Portal tools.',
+        notifyDevice = self.registration.showNotification('SHIMOGY App Update Ready (v3.2)', {
+          body: 'Tap to open SHIMOGY v3.2 with updated portal controls and navigation.',
           icon: './assets/shimogy/shimogy_app_logo.jpg',
           badge: './pwa-badge-96x96.png?v=3',
           tag: 'shimogy-app-update-v3',
@@ -99,6 +136,16 @@ self.addEventListener('activate', function (event) {
     })
   );
 });
+
+function resolveCachedPageAsset(pathname) {
+  var p = String(pathname || '/').replace(/\/+$/, '') || '/';
+  if (p === '/' || p === '/index' || p === '/index.html') return './index.html';
+  if (/^\/(admin|investments|cycles|savings|loans|consultation|partnership|updates|about|dashboard|privacy|terms|refund|cookies)(?:\.html)?$/i.test(p)) {
+    var base = p.replace(/\.html$/i, '').toLowerCase();
+    return '.' + base + '.html';
+  }
+  return '';
+}
 
 self.addEventListener('fetch', function (event) {
   var req = event.request;
@@ -118,8 +165,21 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // Never cache private member/admin API responses
-  if (url.pathname.indexOf('/api/member/') === 0 || url.pathname.indexOf('/api/admin/') === 0 || url.pathname.indexOf('/api/pwa/') === 0) {
+  // Bypass Vite dev server internals & module imports
+  if (
+    url.pathname.indexOf('/@vite/') === 0 ||
+    url.pathname.indexOf('/@fs/') === 0 ||
+    url.pathname.indexOf('/@id/') === 0 ||
+    url.pathname.indexOf('/node_modules/') === 0 ||
+    url.pathname.indexOf('/src/') === 0 ||
+    url.searchParams.has('t') ||
+    url.searchParams.has('import')
+  ) {
+    return;
+  }
+
+  // Bypass all dynamic/authenticated API routes (except public site-data & cached media)
+  if (url.pathname.indexOf('/api/') === 0 && url.pathname !== '/api/site-data' && url.pathname.indexOf('/api/media/') !== 0) {
     return;
   }
 
@@ -128,10 +188,13 @@ self.addEventListener('fetch', function (event) {
     event.respondWith(
       fetch(req).then(function (res) {
         if (res && res.ok) {
-          var clone = res.clone();
-          caches.open(CACHE_VERSION).then(function (cache) {
-            cache.put('./api/site-data-cache', clone).catch(function () {});
-          });
+          var ct = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+          if (ct.indexOf('application/json') !== -1) {
+            var clone = res.clone();
+            caches.open(CACHE_VERSION).then(function (cache) {
+              cache.put('./api/site-data-cache', clone).catch(function () {});
+            });
+          }
         }
         return res;
       }).catch(function () {
@@ -146,11 +209,13 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // Navigation requests (HTML pages): network-first, falling back to cache
+  // Navigation requests (HTML pages): network-first, falling back strictly to matching page cache (never index.html for subpages)
   if (req.mode === 'navigate' || (req.headers.get('accept') || '').indexOf('text/html') !== -1) {
+    var mappedAsset = resolveCachedPageAsset(url.pathname);
     event.respondWith(
       fetch(req).then(function (res) {
-        if (res && res.ok) {
+        var ct = (res && res.headers && res.headers.get('content-type')) || '';
+        if (res && res.ok && ct.indexOf('text/html') !== -1) {
           var copy = res.clone();
           caches.open(CACHE_VERSION).then(function (cache) {
             cache.put(req, copy).catch(function () {});
@@ -159,18 +224,63 @@ self.addEventListener('fetch', function (event) {
         return res;
       }).catch(function () {
         return caches.match(req).then(function (cached) {
-          return cached || caches.match('./index.html');
+          if (cached) return cached;
+          if (mappedAsset) return caches.match(mappedAsset);
+          if (url.pathname === '/' || url.pathname === '/index.html') {
+            return caches.match('./index.html');
+          }
+          return null;
+        }).then(function (resolved) {
+          if (resolved) return resolved;
+          return new Response(
+            '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>Connection Interrupted | SHIMOGY</title></head><body style="font-family:sans-serif;padding:40px;text-align:center;background:#F8FAFC;color:#0F172A;"><h1>Unable to Load Page</h1><p>Please verify your connection and retry opening this SHIMOGY page.</p><p><button onclick="location.reload()" style="padding:10px 18px;border-radius:8px;border:0;background:#1A237E;color:#fff;cursor:pointer;">Retry</button></p></body></html>',
+            { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
         });
       })
     );
     return;
   }
 
-  // Static assets (CSS, JS, images, manifest): stale-while-revalidate
+  // JS and CSS assets: network-first with strict MIME validation (never cache or return HTML for scripts/styles)
+  if (/\.(?:m?js|css)$/i.test(url.pathname)) {
+    event.respondWith(
+      fetch(req).then(function (res) {
+        if (isValidAssetResponse(url.pathname, res)) {
+          var copy = res.clone();
+          caches.open(CACHE_VERSION).then(function (cache) {
+            cache.put(req, copy).catch(function () {});
+          });
+          return res;
+        }
+        return caches.match(req).then(function (cached) {
+          if (cached && isValidAssetResponse(url.pathname, cached)) {
+            return cached;
+          }
+          return res;
+        });
+      }).catch(function () {
+        return caches.match(req).then(function (cached) {
+          if (cached && isValidAssetResponse(url.pathname, cached)) {
+            return cached;
+          }
+          caches.open(CACHE_VERSION).then(function (cache) { cache.delete(req).catch(function () {}); });
+          return new Response('', { status: 503, statusText: 'Offline' });
+        });
+      })
+    );
+    return;
+  }
+
+  // Other static assets (images, manifest): stale-while-revalidate with MIME validation
   event.respondWith(
     caches.match(req).then(function (cached) {
+      var validCached = cached && isValidAssetResponse(url.pathname, cached) ? cached : null;
+      if (cached && !validCached) {
+        caches.open(CACHE_VERSION).then(function (cache) { cache.delete(req).catch(function () {}); });
+      }
       var networkPromise = fetch(req).then(function (res) {
-        if (res && res.ok) {
+        if (isValidAssetResponse(url.pathname, res)) {
           var copy = res.clone();
           caches.open(CACHE_VERSION).then(function (cache) {
             cache.put(req, copy).catch(function () {});
@@ -178,9 +288,9 @@ self.addEventListener('fetch', function (event) {
         }
         return res;
       }).catch(function () {
-        return cached;
+        return validCached;
       });
-      return cached || networkPromise;
+      return validCached || networkPromise;
     })
   );
 });

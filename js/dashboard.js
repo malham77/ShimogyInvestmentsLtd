@@ -4,7 +4,10 @@
 
   var site = window.ShimogySite;
   var TOKEN_KEY = 'shimogy_member_token';
+  var REFRESH_TOKEN_KEY = 'shimogy_member_refresh_token';
   var memoryToken = '';
+  var memoryRefreshToken = '';
+  var refreshInFlightPromise = null;
   var currentMember = null;
   var pieChartInstance = null;
   var barChartInstance = null;
@@ -26,6 +29,7 @@
   var clientEditingMsgId = null;
   var clientRealtimeUnsub = null;
   var clientPollInFlight = false;
+  var activeClientReceipt = null;
 
   function syncClientAlertControls() {
     var statusEl = document.getElementById('clientAlertStatusText');
@@ -72,7 +76,7 @@
       if (document.visibilityState === 'visible' && getToken()) {
         loadMemberProfile();
       }
-    }, 25000);
+    }, 120000);
   }
 
   function stopPortalPolling() {
@@ -98,6 +102,55 @@
       if (token) localStorage.setItem(TOKEN_KEY, token);
       else localStorage.removeItem(TOKEN_KEY);
     } catch (_e) {}
+  }
+
+  function getRefreshToken() {
+    if (memoryRefreshToken) return memoryRefreshToken;
+    try {
+      memoryRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY) || '';
+      return memoryRefreshToken;
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function setRefreshToken(rt) {
+    memoryRefreshToken = rt || '';
+    try {
+      if (rt) localStorage.setItem(REFRESH_TOKEN_KEY, rt);
+      else localStorage.removeItem(REFRESH_TOKEN_KEY);
+    } catch (_e) {}
+  }
+
+  function tryRefreshMemberSession() {
+    if (refreshInFlightPromise) return refreshInFlightPromise;
+    var rt = getRefreshToken();
+    if (!rt) return Promise.resolve('');
+    refreshInFlightPromise = site.apiFetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: getToken() ? ('Bearer ' + getToken()) : ''
+      },
+      body: JSON.stringify({ refresh_token: rt, accountType: 'member' })
+    })
+      .then(function (r) {
+        if (!r.ok) return null;
+        return r.json().catch(function () { return null; });
+      })
+      .then(function (data) {
+        if (!data || !data.token) return '';
+        setToken(data.token);
+        if (data.refresh_token) setRefreshToken(data.refresh_token);
+        return data.token;
+      })
+      .catch(function () {
+        return '';
+      })
+      .finally(function () {
+        refreshInFlightPromise = null;
+      });
+    return refreshInFlightPromise;
   }
 
   function statusClass(status) {
@@ -467,7 +520,7 @@
         clientPollInFlight = true;
         Promise.resolve(loadClientSupportChat()).finally(function () { clientPollInFlight = false; });
       }
-    }, 2000);
+    }, 6000);
   }
 
   function connectClientWebSocket() {
@@ -957,32 +1010,331 @@
     }
   }
 
+  function classifyClientReceiptServiceCheck(rec) {
+    var sCode = String((rec && rec.service_code) || '').toUpperCase();
+    var txType = String((rec && rec.transaction_type) || '').toUpperCase();
+    var sName = String((rec && rec.service_name) || '').toLowerCase();
+    if (sCode === '0203' || txType.indexOf('LOAN') !== -1 || sName.indexOf('loan') !== -1) return 'loan_repayment';
+    if (sCode === '0202' || sName.indexOf('saving') !== -1 && sName.indexOf('cycle') === -1) return 'saving_deposit';
+    if (sCode === '0201' || sName.indexOf('invest') !== -1) return 'investment_deposit';
+    if (sCode === '0204' || sName.indexOf('cycle') !== -1) return 'cycle_contributions';
+    return 'others';
+  }
+
+  function classifyClientReceiptPaymentMethod(rec) {
+    var ch = String((rec && rec.channel) || '').toUpperCase();
+    if (ch.indexOf('CASH') !== -1) return 'cash';
+    if (ch.indexOf('BANK') !== -1) return 'bank';
+    return 'momo';
+  }
+
+  function loadClientLogoDataUrlForPdf(cb) {
+    var done = false;
+    var finish = function (val) {
+      if (done) return;
+      done = true;
+      cb(val || '');
+    };
+    try {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        try {
+          var c = document.createElement('canvas');
+          c.width = img.naturalWidth || 240;
+          c.height = img.naturalHeight || 240;
+          var ctx = c.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0);
+          finish(c.toDataURL('image/jpeg', 0.92));
+        } catch (_e) { finish(''); }
+      };
+      img.onerror = function () { finish(''); };
+      img.src = site.assetUrl('assets/shimogy/shimogy_app_logo.jpg');
+      setTimeout(function () { finish(''); }, 1200);
+    } catch (_err) { finish(''); }
+  }
+
+  function generateClientReceiptPdf(rec) {
+    if (!rec) return;
+    var jspdfNs = window.jspdf;
+    if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
+      return;
+    }
+    var holderName = rec.member_name || (currentMember && currentMember.name) || '--';
+    var holderPhone = rec.member_phone || (currentMember && currentMember.phone) || '--';
+    var holderAcc = rec.account_number || holderPhone || '--';
+    var holderNid = rec.client_national_id || (currentMember && currentMember.national_id) || '--';
+    var dateOnly = String(rec.issued_at || '').replace('T', ' ').slice(0, 10) || '--';
+    var balText = rec.balance_after !== undefined && rec.balance_after !== null
+      ? Number(rec.balance_after).toLocaleString('en-US')
+      : (currentMember && currentMember.balance !== undefined ? Number(currentMember.balance).toLocaleString('en-US') : '--');
+    var amtFmt = Number(rec.amount || 0).toLocaleString('en-US');
+    var refVal = rec.payment_reference || '--';
+    var txIdVal = rec.provider_tx_id || rec.receipt_number || '--';
+
+    loadClientLogoDataUrlForPdf(function (logoDataUrl) {
+      var doc = new jspdfNs.jsPDF({ unit: 'pt', format: 'a4' });
+      var x = 44;
+      var w = 507;
+      var navy = [11, 25, 65];
+      var red = [196, 30, 58];
+      doc.setDrawColor(180, 192, 210);
+      doc.setLineWidth(1);
+      doc.rect(28, 28, 539, 760);
+
+      if (logoDataUrl) {
+        doc.addImage(logoDataUrl, 'JPEG', x, 42, 130, 95);
+      } else {
+        doc.setFillColor(navy[0], navy[1], navy[2]);
+        doc.rect(x, 42, 130, 95, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(14);
+        doc.text('SHIMOGY', x + 28, 86);
+        doc.setFontSize(8);
+        doc.text('INVESTMENT GROUP', x + 22, 102);
+      }
+
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('+256752259416', 360, 62);
+      doc.text('+256746788042', 360, 77);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text('shimogygroup@gmail.com', 360, 94);
+      doc.text('www.shimogygroup.com', 360, 110);
+      doc.text('Kampala, Uganda', 360, 126);
+
+      doc.setFillColor(navy[0], navy[1], navy[2]);
+      doc.roundedRect(140, 152, 315, 26, 13, 13, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('OFFICIAL RECEIPT', 297.5, 169, { align: 'center' });
+
+      doc.setTextColor(15, 23, 42);
+      var drawLineField = function (lbl, val, fx, fy, lineW) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.text(lbl, fx, fy);
+        var lw = doc.getTextWidth(lbl) + 8;
+        doc.setFont('helvetica', 'normal');
+        doc.text(String(val || '--').slice(0, 62), fx + lw, fy);
+        doc.setDrawColor(100, 116, 139);
+        doc.line(fx + lw, fy + 3, fx + lineW, fy + 3);
+      };
+
+      drawLineField('RECEIPT NO.:', rec.receipt_number || '--', x, 208, 315);
+      drawLineField('DATE:', dateOnly, x + 335, 208, 172);
+      drawLineField('NAME:', holderName, x, 234, w);
+      drawLineField('ACCOUNT NO.:', holderAcc, x, 260, w);
+      drawLineField('CONTACTS:', holderPhone, x, 286, 280);
+      drawLineField('ID NO.:', holderNid, x + 298, 286, 209);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text('SERVICE TYPE:', x, 316);
+      var srvKey = classifyClientReceiptServiceCheck(rec);
+      var srvOpts = [
+        { key: 'saving_deposit', label: 'Saving Deposit' },
+        { key: 'loan_repayment', label: 'Loan Repayment' },
+        { key: 'investment_deposit', label: 'Investment Deposit' },
+        { key: 'cycle_contributions', label: 'Cycle Contributions' },
+        { key: 'others', label: 'Others' }
+      ];
+      var cy = 334;
+      srvOpts.forEach(function (opt) {
+        var checked = opt.key === srvKey;
+        doc.setDrawColor(navy[0], navy[1], navy[2]);
+        doc.rect(x + 6, cy - 8, 9, 9);
+        if (checked) {
+          doc.setFillColor(red[0], red[1], red[2]);
+          doc.rect(x + 8, cy - 6, 5, 5, 'F');
+        }
+        doc.setFont('helvetica', checked ? 'bold' : 'normal');
+        doc.setFontSize(9.5);
+        doc.text(opt.label, x + 22, cy);
+        cy += 16;
+      });
+
+      var ty = 424;
+      var cols = [72, 165, 92, 92, 86];
+      var hdrs = ['DATE', 'SERVICE / ACCOUNT NO.', 'AMOUNT (UGX)', 'BALANCE (UGX)', 'PAID BY'];
+      doc.setFillColor(navy[0], navy[1], navy[2]);
+      doc.rect(x, ty, w, 24, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      var cx = x;
+      hdrs.forEach(function (h, i) {
+        doc.text(h, cx + 6, ty + 15);
+        cx += cols[i];
+      });
+
+      var rowY = ty + 24;
+      var rowH = 24;
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      for (var r = 0; r < 4; r++) {
+        doc.setDrawColor(148, 163, 184);
+        var rx = x;
+        cols.forEach(function (cw) {
+          doc.rect(rx, rowY, cw, rowH);
+          rx += cw;
+        });
+        if (r === 0) {
+          doc.text(dateOnly, x + 6, rowY + 15);
+          doc.text(String((rec.service_name || rec.service_code || '') + ' / ' + holderAcc).slice(0, 30), x + cols[0] + 6, rowY + 15);
+          doc.setFont('helvetica', 'bold');
+          doc.text(amtFmt, x + cols[0] + cols[1] + 6, rowY + 15);
+          doc.setFont('helvetica', 'normal');
+          doc.text(balText, x + cols[0] + cols[1] + cols[2] + 6, rowY + 15);
+          doc.text(String(holderName).slice(0, 16), x + cols[0] + cols[1] + cols[2] + cols[3] + 6, rowY + 15);
+        }
+        rowY += rowH;
+      }
+
+      doc.setFillColor(navy[0], navy[1], navy[2]);
+      doc.rect(x, rowY, cols[0], rowH, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.text('TOTAL', x + 18, rowY + 15);
+      doc.setTextColor(15, 23, 42);
+      doc.setDrawColor(148, 163, 184);
+      var tx2 = x + cols[0];
+      for (var j = 1; j < cols.length; j++) {
+        doc.rect(tx2, rowY, cols[j], rowH);
+        tx2 += cols[j];
+      }
+      doc.text(amtFmt + ' UGX', x + cols[0] + cols[1] + 6, rowY + 15);
+      doc.text(balText, x + cols[0] + cols[1] + cols[2] + 6, rowY + 15);
+      doc.text(String(rec.status || 'ISSUED'), x + cols[0] + cols[1] + cols[2] + cols[3] + 6, rowY + 15);
+
+      var fy2 = rowY + 52;
+      drawLineField('REFERENCE NO.:', refVal, x, fy2, w);
+      drawLineField('TRANSACTION ID:', txIdVal, x, fy2 + 26, w);
+
+      var payKey = classifyClientReceiptPaymentMethod(rec);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text('PAYMENT METHOD:', x, fy2 + 58);
+      var pmOpts = [
+        { key: 'cash', label: 'Cash', px: x + 130 },
+        { key: 'momo', label: 'Mobile Money', px: x + 230 },
+        { key: 'bank', label: 'Bank', px: x + 370 }
+      ];
+      pmOpts.forEach(function (pm) {
+        var checked = pm.key === payKey;
+        doc.setDrawColor(navy[0], navy[1], navy[2]);
+        doc.rect(pm.px, fy2 + 50, 9, 9);
+        if (checked) {
+          doc.setFillColor(red[0], red[1], red[2]);
+          doc.rect(pm.px + 2, fy2 + 52, 5, 5, 'F');
+        }
+        doc.setFont('helvetica', checked ? 'bold' : 'normal');
+        doc.text(pm.label, pm.px + 15, fy2 + 58);
+      });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Verified & Issued By: ' + String(rec.issued_by_name || '--'), x, fy2 + 92);
+      doc.text('Approved By: ' + String(rec.approved_by_name || 'Auto/Manager'), x + 280, fy2 + 92);
+      doc.text('Saved as PDF — SHIMOGY Investment Group Ltd Digital Receipt', 297.5, 768, { align: 'center' });
+
+      doc.save((rec.receipt_number || 'SHIMOGY-Receipt') + '.pdf');
+    });
+  }
+
   function openClientReceiptModal(rec) {
     var modal = document.getElementById('clientReceiptModal');
     var bodyEl = document.getElementById('clientReceiptBody');
     if (!modal || !bodyEl || !rec) return;
+    activeClientReceipt = rec;
+    var srvKey = classifyClientReceiptServiceCheck(rec);
+    var payKey = classifyClientReceiptPaymentMethod(rec);
+    var holderName = rec.member_name || (currentMember && currentMember.name) || '--';
+    var holderPhone = rec.member_phone || (currentMember && currentMember.phone) || '--';
+    var holderAcc = rec.account_number || holderPhone || '--';
+    var holderNid = rec.client_national_id || (currentMember && currentMember.national_id) || '--';
+    var dateOnly = String(rec.issued_at || '').replace('T', ' ').slice(0, 10) || '--';
+    var balText = rec.balance_after !== undefined && rec.balance_after !== null
+      ? Number(rec.balance_after).toLocaleString('en-US')
+      : (currentMember && currentMember.balance !== undefined ? Number(currentMember.balance).toLocaleString('en-US') : '--');
+    var amtFmt = Number(rec.amount || 0).toLocaleString('en-US');
+    var refVal = rec.payment_reference || '--';
+    var txIdVal = rec.provider_tx_id || rec.receipt_number || '--';
+    var checkBox = function (checked, label) {
+      return '<span class="receipt-check-item"><span class="receipt-chk-box' + (checked ? ' checked' : '') + '">' + (checked ? '&#10003;' : '') + '</span><span>' + label + '</span></span>';
+    };
+
     bodyEl.innerHTML =
-      '<div class="receipt-sheet">' +
-        '<div class="receipt-sheet-header">' +
-          '<div>' +
-            '<h4 class="receipt-sheet-title">SHIMOGY Investment Group Ltd</h4>' +
-            '<div style="font-size:0.82rem;color:var(--text-muted);">Kawempe Tula, Kampala, Uganda · Official Payment Receipt</div>' +
+      '<div class="official-receipt-sheet">' +
+        '<div class="receipt-top-brand">' +
+          '<div class="receipt-brand-left">' +
+            '<img src="' + site.escapeHtml(site.assetUrl('assets/shimogy/shimogy_app_logo.jpg')) + '" alt="SHIMOGY Investment Group Ltd" />' +
           '</div>' +
-          '<div class="receipt-number-badge">' + site.escapeHtml(rec.receipt_number || '') + '</div>' +
+          '<div class="receipt-brand-contacts">' +
+            '<strong>+256752259416</strong>' +
+            '<strong>+256746788042</strong>' +
+            '<div>shimogygroup@gmail.com</div>' +
+            '<div>www.shimogygroup.com</div>' +
+            '<div>Kampala, Uganda</div>' +
+          '</div>' +
         '</div>' +
-        '<div class="receipt-amount-banner">' +
-          '<span>Confirmed Posted Amount</span>' +
-          '<strong>' + site.formatUGX(rec.amount || 0) + '</strong>' +
+        '<div class="receipt-pill-banner">OFFICIAL RECEIPT</div>' +
+        '<div class="receipt-line-row">' +
+          '<div class="receipt-line-pair"><strong>RECEIPT NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(rec.receipt_number || '--') + '</span></div>' +
+          '<div class="receipt-line-pair"><strong>DATE:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(dateOnly) + '</span></div>' +
         '</div>' +
-        '<div class="receipt-grid">' +
-          '<div><span class="receipt-field-label">Account Number</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(rec.account_number || (currentMember && currentMember.phone) || '--') + '</span></div>' +
-          '<div><span class="receipt-field-label">Service</span><span class="receipt-field-value">' + site.escapeHtml(rec.service_name || '--') + '</span></div>' +
-          '<div><span class="receipt-field-label">Transaction Type</span><span class="receipt-field-value">' + site.escapeHtml(rec.transaction_type || '--') + '</span></div>' +
-          '<div><span class="receipt-field-label">Channel &amp; Provider</span><span class="receipt-field-value">' + site.escapeHtml((rec.channel || '--') + ' · ' + (rec.provider || '--')) + '</span></div>' +
-          '<div><span class="receipt-field-label">Payment Reference</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(rec.payment_reference || '--') + '</span></div>' +
-          '<div><span class="receipt-field-label">Issued Timestamp</span><span class="receipt-field-value font-mono-num">' + site.escapeHtml(String(rec.issued_at || '').replace('T', ' ').slice(0, 19)) + '</span></div>' +
-          '<div><span class="receipt-field-label">Verified By</span><span class="receipt-field-value">' + site.escapeHtml(rec.issued_by_name || '--') + '</span></div>' +
-          '<div><span class="receipt-field-label">Status</span><span class="receipt-field-value">' + site.escapeHtml(rec.status || 'ISSUED') + '</span></div>' +
+        '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>NAME:</strong><span class="receipt-line-fill">' + site.escapeHtml(holderName) + '</span></div></div>' +
+        '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>ACCOUNT NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(holderAcc) + '</span></div></div>' +
+        '<div class="receipt-line-row">' +
+          '<div class="receipt-line-pair"><strong>CONTACTS:</strong><span class="receipt-line-fill">' + site.escapeHtml(holderPhone) + '</span></div>' +
+          '<div class="receipt-line-pair"><strong>ID NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(holderNid) + '</span></div>' +
+        '</div>' +
+        '<div style="font-size:0.78rem;font-weight:800;margin-top:6px;">SERVICE TYPE:</div>' +
+        '<div class="receipt-check-list">' +
+          checkBox(srvKey === 'saving_deposit', 'Saving Deposit') +
+          checkBox(srvKey === 'loan_repayment', 'Loan Repayment') +
+          checkBox(srvKey === 'investment_deposit', 'Investment Deposit') +
+          checkBox(srvKey === 'cycle_contributions', 'Cycle Contributions') +
+          checkBox(srvKey === 'others', 'Others') +
+        '</div>' +
+        '<table class="receipt-items-table">' +
+          '<thead><tr><th>DATE</th><th>SERVICE / ACCOUNT NO.</th><th>AMOUNT (UGX)</th><th>BALANCE (UGX)</th><th>PAID BY</th></tr></thead>' +
+          '<tbody>' +
+            '<tr>' +
+              '<td class="font-mono-num">' + site.escapeHtml(dateOnly) + '</td>' +
+              '<td>' + site.escapeHtml((rec.service_name || rec.service_code || '--') + ' / ' + holderAcc) + '</td>' +
+              '<td class="font-mono-num"><strong>' + site.escapeHtml(amtFmt) + '</strong></td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(balText) + '</td>' +
+              '<td>' + site.escapeHtml(holderName) + '</td>' +
+            '</tr>' +
+            '<tr class="receipt-total-row">' +
+              '<td class="total-label-cell">TOTAL</td>' +
+              '<td></td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(amtFmt) + ' UGX</td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(balText) + '</td>' +
+              '<td>' + site.escapeHtml(rec.status || 'ISSUED') + '</td>' +
+            '</tr>' +
+          '</tbody>' +
+        '</table>' +
+        '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>REFERENCE NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(refVal) + '</span></div></div>' +
+        '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>TRANSACTION ID:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(txIdVal) + '</span></div></div>' +
+        '<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:0.78rem;">' +
+          '<strong>PAYMENT METHOD:</strong>' +
+          checkBox(payKey === 'cash', 'Cash') +
+          checkBox(payKey === 'momo', 'Mobile Money') +
+          checkBox(payKey === 'bank', 'Bank') +
+        '</div>' +
+        '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px dashed #cbd5e1;font-size:0.76rem;color:#475569;">' +
+          '<span><strong>VERIFIED &amp; ISSUED BY:</strong> ' + site.escapeHtml(rec.issued_by_name || '--') + '</span>' +
+          '<span><strong>APPROVED BY:</strong> ' + site.escapeHtml(rec.approved_by_name || 'Auto/Manager') + '</span>' +
         '</div>' +
       '</div>';
     site.openModal(modal);
@@ -1096,7 +1448,7 @@
           '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount || 0) + '</strong></td>' +
           '<td>' + site.escapeHtml((r.channel || '') + (r.payment_reference ? ' · ' + r.payment_reference : '')) + '</td>' +
           '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 10) || '--') + '</td>' +
-          '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View Receipt</button></td>' +
+          '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View / Save PDF</button></td>' +
         '</tr>'
       );
     }).join('') || '<tr><td colspan="6">No official payment receipts issued yet.</td></tr>';
@@ -1205,15 +1557,17 @@
     updateClientChatUnreadBadges(0);
     currentMember = null;
     setToken('');
+    setRefreshToken('');
     document.getElementById('memberLoginSection').style.display = 'block';
     document.getElementById('memberPortalSection').style.display = 'none';
     document.getElementById('memberLogoutBtn').style.display = 'none';
   }
 
-  function loadMemberProfile() {
+  function loadMemberProfile(isInteractiveLogin, retriedRefresh) {
     var token = getToken();
     if (token && window.location.protocol !== 'file:' && token.indexOf('cloud_') === 0) {
       setToken('');
+      setRefreshToken('');
       token = '';
     }
     if (!token) {
@@ -1224,15 +1578,49 @@
       headers: { Authorization: 'Bearer ' + token }
     })
       .then(function (r) {
-        if (!r.ok) throw new Error('Session expired');
-        return r.json();
+        if (r.status === 401 && !retriedRefresh && getRefreshToken()) {
+          return tryRefreshMemberSession().then(function (newTok) {
+            if (newTok) {
+              loadMemberProfile(isInteractiveLogin, true);
+              return null;
+            }
+            var expErr = new Error('Session expired. Please sign in again.');
+            expErr.status = 401;
+            throw expErr;
+          });
+        }
+        return r.text().then(function (txt) {
+          var d = {};
+          try { d = txt ? JSON.parse(txt) : {}; } catch (_e) { d = {}; }
+          if (!r.ok) {
+            var err = new Error(d.error || (r.status === 401 || r.status === 403 ? 'Session expired. Please sign in again.' : 'Unable to fetch client profile (' + r.status + ').'));
+            err.status = r.status;
+            throw err;
+          }
+          return d;
+        });
       })
       .then(function (data) {
-        if (data && data.member) renderMember(data.member);
-        else showLogin();
+        if (!data) return;
+        if (data && data.member) {
+          renderMember(data.member);
+        } else {
+          var nfErr = new Error('Client profile response was empty.');
+          nfErr.status = 404;
+          throw nfErr;
+        }
       })
-      .catch(function () {
-        showLogin();
+      .catch(function (err) {
+        var status = err && err.status;
+        if (!isInteractiveLogin || status === 401 || status === 403) {
+          showLogin();
+        }
+        if (isInteractiveLogin) {
+          var fb = document.getElementById('memberLoginFeedback');
+          if (fb) {
+            fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Failed to load client portfolio data.') + '</div>';
+          }
+        }
       });
   }
 
@@ -1281,8 +1669,9 @@
     if (d.feedback) {
       html += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(15,23,42,0.12);"><strong>Admin Feedback:</strong> ' + site.escapeHtml(d.feedback) + '</div>';
     }
-    if (d.member_account_number) {
-      html += '<div style="margin-top:4px;"><strong>SHIMOGY Account #:</strong> <span class="font-mono-num">' + site.escapeHtml(d.member_account_number) + '</span></div>';
+    var accNum = d.member_account_number || d.generated_account_number;
+    if (accNum) {
+      html += '<div style="margin-top:4px;"><strong>SHIMOGY Account #:</strong> <span class="font-mono-num">' + site.escapeHtml(accNum) + '</span></div>';
     }
     html += '</div>';
     container.innerHTML = html;
@@ -1318,7 +1707,8 @@
           return;
         }
         setToken(res.data.token);
-        loadMemberProfile();
+        setRefreshToken(res.data.refresh_token || '');
+        loadMemberProfile(true);
       })
       .catch(function () {
         fb.innerHTML = '<div class="alert-box alert-error">Network error. Please try again.</div>';
@@ -1456,7 +1846,7 @@
           if (res.ok && res.data && res.data.alreadyActive && res.data.token) {
             setToken(res.data.token);
             if (res.data.member) renderMember(res.data.member);
-            else loadMemberProfile();
+            else loadMemberProfile(true);
             return;
           }
           if (!res.ok) {
@@ -1646,11 +2036,13 @@
           if (window.location.protocol !== 'file:' && res && res.idToken) {
             return exchangeMemberGoogleToken(res.idToken).then(function (pgRes) {
               setToken(pgRes.token);
+              setRefreshToken(pgRes.refresh_token || '');
               if (pgRes.member) renderMember(pgRes.member);
               else loadMemberProfile();
             });
           }
           setToken(res.token);
+          setRefreshToken('');
           if (res.member) renderMember(res.member);
           else loadMemberProfile();
         })
@@ -1669,6 +2061,7 @@
     closeClientDrawer();
     var token = getToken();
     setToken('');
+    setRefreshToken('');
     var finish = function () {
       window.location.href = 'index.html';
     };
@@ -1890,12 +2283,10 @@
       site.closeModal(document.getElementById('clientReceiptModal'));
     });
   }
-  var printClientRecBtn = document.getElementById('printClientReceiptBtn');
-  if (printClientRecBtn) {
-    printClientRecBtn.addEventListener('click', function () {
-      document.body.classList.add('printing-receipt');
-      window.print();
-      setTimeout(function () { document.body.classList.remove('printing-receipt'); }, 600);
+  var saveClientPdfBtn = document.getElementById('saveClientReceiptPdfBtn');
+  if (saveClientPdfBtn) {
+    saveClientPdfBtn.addEventListener('click', function () {
+      if (activeClientReceipt) generateClientReceiptPdf(activeClientReceipt);
     });
   }
 
