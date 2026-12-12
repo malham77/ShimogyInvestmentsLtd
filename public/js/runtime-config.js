@@ -1,0 +1,1 @@
+window.__SHIMOGY_PUBLIC_CONFIG__ = window.__SHIMOGY_PUBLIC_CONFIG__ || {};

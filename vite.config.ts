@@ -65,6 +65,21 @@ export default defineConfig(() => {
           if (fs.existsSync(distUploads) && fs.readdirSync(distUploads).length === 0) {
             fs.rmSync(distUploads, {recursive: true, force: true});
           }
+          const pubUrl = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+          const pubAnon = String(process.env.SUPABASE_ANON_KEY || '').trim();
+          if (pubUrl && pubAnon && fs.existsSync(distDir)) {
+            const jsOutDir = path.resolve(distDir, 'js');
+            fs.mkdirSync(jsOutDir, {recursive: true});
+            fs.writeFileSync(
+              path.resolve(jsOutDir, 'runtime-config.js'),
+              `window.__SHIMOGY_PUBLIC_CONFIG__ = ${JSON.stringify({
+                supabaseUrl: pubUrl,
+                supabaseAnonKey: pubAnon,
+                supabaseConfigured: true
+              })};\n`,
+              'utf8'
+            );
+          }
         },
       },
     ],

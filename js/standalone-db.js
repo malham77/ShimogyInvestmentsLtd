@@ -3842,47 +3842,57 @@
     var sb = window.ShimogySupabase;
     var cloud = window.ShimogyCloud;
 
-    // 1. Live Supabase Auth + PostgREST bridge (all devices, static hosts, Cloudflare Pages, Shared URLs)
-    if (sb && typeof sb.handleApi === 'function' && sb.isConfigured()) {
-      return sb.handleApi(url, method, body, token).then(function (sbResp) {
-        if (sbResp && typeof sbResp.status === 'number') {
-          return jsonResp(sbResp.status, sbResp.data);
-        }
-        return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
-      });
+    if (pathOnly === '/api/csrf-token' && method === 'GET') {
+      return Promise.resolve(jsonResp(200, { csrfToken: '' }));
     }
 
-    if (sb && typeof sb.isConfigured === 'function' && sb.isConfigured() && sb.isSchemaReady()) {
-      if (pathOnly === '/api/site-data' && method === 'GET') {
-        return sb.getPublicSiteData().then(function (sbData) {
-          if (sbData) return jsonResp(200, sbData);
-          return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
-        });
-      }
-      if (pathOnly === '/api/requests' && method === 'POST') {
-        if (!body.request_type || !body.applicant_name || !body.applicant_phone) {
-          return Promise.resolve(jsonResp(400, { error: 'Full name, phone number, and request type are required.' }));
-        }
-        if (!body.age_confirmed) {
-          return Promise.resolve(jsonResp(400, { error: 'Age verification or parent/guardian consent confirmation is required.' }));
-        }
-        return sb.createServiceRequest(body).then(function (sbRes) {
-          if (sbRes) return jsonResp(201, sbRes);
-          return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
-        });
-      }
-      if (pathOnly === '/api/deletion-requests' && method === 'POST') {
-        if (!body.full_name || !body.phone) {
-          return Promise.resolve(jsonResp(400, { error: 'Full name and registered phone number are required.' }));
-        }
-        return sb.createDeletionRequest(body).then(function (sbDelRes) {
-          if (sbDelRes) return jsonResp(201, sbDelRes);
-          return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
-        });
-      }
-    }
+    var sbReadyPromise = (sb && typeof sb.ensureReady === 'function')
+      ? sb.ensureReady()
+      : Promise.resolve(Boolean(sb && typeof sb.isConfigured === 'function' && sb.isConfigured()));
 
-    return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+    return sbReadyPromise.then(function (sbConfigured) {
+      // 1. Live Supabase Auth + PostgREST bridge (all devices, static hosts, Cloudflare Pages, Shared URLs)
+      if (sbConfigured && sb && typeof sb.handleApi === 'function') {
+        return sb.handleApi(url, method, body, token).then(function (sbResp) {
+          if (sbResp && typeof sbResp.status === 'number') {
+            return jsonResp(sbResp.status, sbResp.data);
+          }
+          return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+        });
+      }
+
+      if (sbConfigured && sb && sb.isSchemaReady()) {
+        if (pathOnly === '/api/site-data' && method === 'GET') {
+          return sb.getPublicSiteData().then(function (sbData) {
+            if (sbData) return jsonResp(200, sbData);
+            return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+          });
+        }
+        if (pathOnly === '/api/requests' && method === 'POST') {
+          if (!body.request_type || !body.applicant_name || !body.applicant_phone) {
+            return Promise.resolve(jsonResp(400, { error: 'Full name, phone number, and request type are required.' }));
+          }
+          if (!body.age_confirmed) {
+            return Promise.resolve(jsonResp(400, { error: 'Age verification or parent/guardian consent confirmation is required.' }));
+          }
+          return sb.createServiceRequest(body).then(function (sbRes) {
+            if (sbRes) return jsonResp(201, sbRes);
+            return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+          });
+        }
+        if (pathOnly === '/api/deletion-requests' && method === 'POST') {
+          if (!body.full_name || !body.phone) {
+            return Promise.resolve(jsonResp(400, { error: 'Full name and registered phone number are required.' }));
+          }
+          return sb.createDeletionRequest(body).then(function (sbDelRes) {
+            if (sbDelRes) return jsonResp(201, sbDelRes);
+            return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+          });
+        }
+      }
+
+      return tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud);
+    });
   }
 
   function tryCloudOrLocal(url, init, pathOnly, method, body, token, cloud) {
@@ -3971,7 +3981,7 @@
   }
 
   function fetchWithRetry(input, init, attempt) {
-    var retryDelays = [350];
+    var retryDelays = [400, 1100];
     return nativeFetch(input, init)
       .then(function (res) {
         var ct = (res.headers && res.headers.get('content-type')) || '';
@@ -4016,13 +4026,19 @@
       return tryCloudOrLocal(url, init, pathOnly, method, body, token, window.ShimogyCloud);
     }
 
-    // Try Express backend first when available; once a static host (Netlify, Vercel, GitHub Pages, cPanel) returns non-JSON 404/405, go straight to live Supabase
+    // Try Express backend first when available; once a static host or auth redirect returns non-JSON, go straight to live Supabase
     if (nativeFetch && window.location.protocol !== 'file:' && !staticHostDetected) {
       return fetchWithRetry(input, init, 0)
         .then(function (outcome) {
           var res = outcome.res;
           if (!outcome.isJson) {
-            if (res.status === 404 || res.status === 405) {
+            var redirectedOffOrigin = false;
+            try {
+              if (res.redirected && res.url) {
+                redirectedOffOrigin = new URL(res.url).origin !== window.location.origin;
+              }
+            } catch (_e) {}
+            if (res.status === 404 || res.status === 405 || redirectedOffOrigin) {
               staticHostDetected = true;
               try { window.__SHIMOGY_STATIC_HOST = true; } catch (_e) {}
             }

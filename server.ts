@@ -48,8 +48,6 @@ app.use(compression());
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
-const FORCE_HTTPS = IS_PROD || String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true';
-
 function parseCookies(req: Request): Record<string, string> {
   const raw = String(req.headers.cookie || '');
   const out: Record<string, string> = {};
@@ -128,14 +126,40 @@ function ensureCsrfCookie(req: Request, res: Response): string {
   return csrfToken;
 }
 
-// Enforce HTTPS redirect on external HTTP traffic (exempting local loopback dev and /api/health)
+const EXPLICIT_FORCE_HTTPS = String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true';
+
+function isLocalOrLanHost(rawHostname: string): boolean {
+  const host = String(rawHostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (/^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+// Enforce HTTPS redirect on external HTTP traffic behind HTTPS proxies or when FORCE_HTTPS=true (never break localhost or LAN HTTP devices)
 app.use((req, res, next) => {
   const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const hostname = rawHost.replace(/:\d+$/, '').toLowerCase();
-  const isLocalHost = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  const isLocalHost = isLocalOrLanHost(hostname);
   const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   const https = isHttpsRequest(req);
-  if (!https && !isLocalHost && req.path !== '/api/health' && (FORCE_HTTPS || xfProto === 'http')) {
+  if (!https && !isLocalHost && req.path !== '/api/health' && (xfProto === 'http' || EXPLICIT_FORCE_HTTPS)) {
     const safeHost = rawHost.replace(/[^a-zA-Z0-9.:_\-[\]]/g, '');
     if (safeHost) {
       res.redirect(301, `https://${safeHost}${req.originalUrl || '/'}`);
@@ -151,10 +175,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  const hostname = rawHost.replace(/:\d+$/, '').toLowerCase();
-  const isLocalHost = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  if (isHttpsRequest(req) || (FORCE_HTTPS && !isLocalHost)) {
+  if (isHttpsRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   }
   if (req.method === 'GET' && !/\.(?:jpg|jpeg|png|webp|gif|svg|ico|css|js|map)$/i.test(req.path)) {
@@ -225,13 +246,16 @@ app.use('/api', (req, res, next) => {
     next();
     return;
   }
-  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const normHostPort = (h: string) => h.split(',')[0].trim().toLowerCase().replace(/:(80|443)$/, '');
+  const reqHosts = new Set(
+    [normHostPort(String(req.headers['x-forwarded-host'] || '')), normHostPort(String(req.headers.host || ''))].filter(Boolean)
+  );
   const originHeader = String(req.headers.origin || '').trim();
   const refererHeader = String(req.headers.referer || '').trim();
   if (originHeader) {
     try {
-      const originHost = new URL(originHeader).host.toLowerCase();
-      if (reqHost && originHost !== reqHost) {
+      const originHost = normHostPort(new URL(originHeader).host);
+      if (reqHosts.size > 0 && !reqHosts.has(originHost)) {
         res.status(403).json({ error: 'CSRF validation failed: cross-origin request rejected.' });
         return;
       }
@@ -241,8 +265,8 @@ app.use('/api', (req, res, next) => {
     }
   } else if (refererHeader) {
     try {
-      const refHost = new URL(refererHeader).host.toLowerCase();
-      if (reqHost && refHost !== reqHost) {
+      const refHost = normHostPort(new URL(refererHeader).host);
+      if (reqHosts.size > 0 && !reqHosts.has(refHost)) {
         res.status(403).json({ error: 'CSRF validation failed: cross-site referer rejected.' });
         return;
       }
@@ -1801,7 +1825,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/public-config', (_req, res) => {
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   res.json({
     supabaseUrl: SUPABASE_URL,
     supabaseAnonKey: SUPABASE_ANON_KEY,
@@ -11064,6 +11089,17 @@ async function startServer() {
     }
   };
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+  app.get('/js/runtime-config.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.send(
+      `window.__SHIMOGY_PUBLIC_CONFIG__ = ${JSON.stringify({
+        supabaseUrl: SUPABASE_URL,
+        supabaseAnonKey: SUPABASE_ANON_KEY,
+        supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_ANON_KEY)
+      })};\n`
+    );
+  });
   app.use('/js', express.static(path.resolve(__dirname, 'public', 'js'), {
     maxAge: IS_PROD ? '1h' : 0,
     setHeaders: (res) => {

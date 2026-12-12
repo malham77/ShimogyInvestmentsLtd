@@ -4,12 +4,13 @@
 
   var SUPABASE_URL = '';
   var SUPABASE_ANON_KEY = '';
+  var PUBLIC_CONFIG_CACHE_KEY = 'shimogy_sb_public_config_v1';
   var REFRESH_KEY = 'shimogy_sb_refresh';
   var ADMIN_TOKEN_KEY = 'shimogy_admin_token';
   var MEMBER_TOKEN_KEY = 'shimogy_member_token';
   var schemaMissing = false;
   var configPromise = null;
-  var configAttempted = false;
+  var configHydratedFromServer = false;
 
   var BOOTSTRAPPED_ADMINS = {
     'mal77ham@gmail.com': true,
@@ -23,7 +24,17 @@
     return null;
   }
 
-  function applyPublicConfig(cfg) {
+  function readCachedPublicConfig() {
+    try {
+      var raw = localStorage.getItem(PUBLIC_CONFIG_CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (parsed && parsed.supabaseUrl && parsed.supabaseAnonKey) return parsed;
+    } catch (_e) {}
+    return null;
+  }
+
+  function applyPublicConfig(cfg, persistCache) {
     if (!cfg || typeof cfg !== 'object') return;
     var nextUrl = String(cfg.supabaseUrl || '').trim().replace(/\/+$/, '');
     var nextKey = String(cfg.supabaseAnonKey || '').trim();
@@ -32,36 +43,56 @@
     if (window.ShimogySupabase) {
       window.ShimogySupabase.anonKey = SUPABASE_ANON_KEY;
     }
+    if (persistCache && nextUrl && nextKey) {
+      try {
+        localStorage.setItem(PUBLIC_CONFIG_CACHE_KEY, JSON.stringify({ supabaseUrl: nextUrl, supabaseAnonKey: nextKey }));
+      } catch (_e) {}
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.__SHIMOGY_PUBLIC_CONFIG__) {
+    applyPublicConfig(window.__SHIMOGY_PUBLIC_CONFIG__, true);
+    if (SUPABASE_URL && SUPABASE_ANON_KEY) configHydratedFromServer = true;
+  }
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    applyPublicConfig(readCachedPublicConfig(), false);
   }
 
   function hydrateConfig(force) {
-    if (SUPABASE_URL && SUPABASE_ANON_KEY && !force) {
+    if (typeof window !== 'undefined' && window.__SHIMOGY_PUBLIC_CONFIG__ && (!SUPABASE_URL || !SUPABASE_ANON_KEY || force)) {
+      applyPublicConfig(window.__SHIMOGY_PUBLIC_CONFIG__, true);
+      if (SUPABASE_URL && SUPABASE_ANON_KEY) configHydratedFromServer = true;
+    }
+    if (SUPABASE_URL && SUPABASE_ANON_KEY && configHydratedFromServer && !force) {
       return Promise.resolve({ supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY });
     }
     if (typeof window === 'undefined' || !window.location || window.location.protocol === 'file:') {
-      return Promise.resolve(null);
-    }
-    if (configAttempted && !force) {
       return Promise.resolve(SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null);
     }
-    if (configPromise) return configPromise;
+    if (configPromise && !force) return configPromise;
     var fetchFn = getNativeFetch();
-    if (!fetchFn) return Promise.resolve(null);
+    if (!fetchFn) {
+      return Promise.resolve(SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null);
+    }
     configPromise = fetchFn('/api/public-config?_=' + Date.now(), { cache: 'no-store' })
       .then(function (r) {
         if (!r || !r.ok) return null;
+        var ct = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
+        if (ct.indexOf('application/json') === -1) return null;
         return r.json().catch(function () { return null; });
       })
       .then(function (cfg) {
-        configAttempted = true;
         configPromise = null;
-        applyPublicConfig(cfg);
-        return cfg;
+        if (cfg && cfg.supabaseUrl && cfg.supabaseAnonKey) {
+          configHydratedFromServer = true;
+          applyPublicConfig(cfg, true);
+          return cfg;
+        }
+        return SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null;
       })
       .catch(function () {
-        configAttempted = true;
         configPromise = null;
-        return null;
+        return SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null;
       });
     return configPromise;
   }
@@ -921,7 +952,7 @@
     }
 
     if (pathOnly === '/api/public/client-signup' && verb === 'POST') {
-      var suName = String(b.full_legal_name || b.name || '').trim().slice(0, 140);
+      var suName = String(b.full_legal_name || b.full_name || b.name || '').trim().slice(0, 140);
       var suPhone = normalizePhone(b.primary_phone || b.phone || '');
       var suEmail = String(b.email || '').trim().toLowerCase().slice(0, 160);
       var suLoc = String(b.address_location || b.location || '').trim().slice(0, 180);
@@ -997,6 +1028,9 @@
       return authRequest('token?grant_type=password', 'POST', { email: adminEmail, password: adminPass }).then(function (authRes) {
         if (!authRes.ok || !authRes.data || !authRes.data.access_token || !authRes.data.user) {
           var authErrMsg = String((authRes.data && (authRes.data.msg || authRes.data.error_description || authRes.data.error)) || '');
+          if (authRes.status === 503) {
+            return { status: 503, data: { error: authErrMsg || 'Unable to reach Supabase Auth right now. Please try again.' } };
+          }
           if (/not confirmed/i.test(authErrMsg)) {
             return { status: 403, data: { error: 'Please confirm your staff email address via the verification link sent to ' + adminEmail + ' before signing in.' } };
           }
@@ -4356,13 +4390,20 @@
     };
   }
 
-  hydrateConfig();
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !configHydratedFromServer) {
+    hydrateConfig();
+  }
 
   window.ShimogySupabase = {
     anonKey: SUPABASE_ANON_KEY,
     isConfigured: function () { return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY); },
+    ensureReady: function () {
+      return hydrateConfig(false).then(function () {
+        return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+      });
+    },
     isSchemaReady: function () { return !schemaMissing; },
-    setConfig: applyPublicConfig,
+    setConfig: function (cfg) { applyPublicConfig(cfg, true); },
     hydrateConfig: hydrateConfig,
     getPublicSiteData: getPublicSiteData,
     createServiceRequest: createServiceRequest,
