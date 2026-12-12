@@ -1400,6 +1400,26 @@ async function provisionSupabaseAuthStaffUser(opts: {
     }
   }
 
+  if (db.mode === 'postgres') {
+    try {
+      const pgRow = await db.get<{ res?: { ok?: boolean; user_id?: string } }>(
+        'SELECT public.admin_provision_staff_auth(?, ?, ?, ?, ?) AS res',
+        [cleanEmail, rawPass, cleanName, roleLower, String(opts.staff_code || '')]
+      );
+      const pgData = pgRow?.res;
+      if (pgData && pgData.ok) {
+        return {
+          ok: true,
+          supabaseUserId: String(pgData.user_id || ''),
+          emailConfirmed: true,
+          alreadyExisted: false
+        };
+      }
+    } catch {
+      // Fall back to public /auth/v1/signup if Postgres Auth bridge is unavailable
+    }
+  }
+
   try {
     const resp = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
       method: 'POST',
@@ -1428,14 +1448,28 @@ async function provisionSupabaseAuthStaffUser(opts: {
     const obfuscatedDuplicate =
       resp.ok && Array.isArray(userObj?.identities) && userObj.identities.length === 0;
 
+    if (db.mode === 'postgres') {
+      try {
+        const pgConfirm = await db.get<{ res?: { ok?: boolean; user_id?: string } }>(
+          'SELECT public.admin_provision_staff_auth(?, ?, ?, ?, ?) AS res',
+          [cleanEmail, rawPass, cleanName, roleLower, String(opts.staff_code || '')]
+        );
+        if (pgConfirm?.res?.ok) {
+          return {
+            ok: true,
+            supabaseUserId: String(pgConfirm.res.user_id || userObj?.id || ''),
+            emailConfirmed: true,
+            alreadyExisted: Boolean(obfuscatedDuplicate || /already registered|already exists|duplicate|user_already_exists/i.test(errMsg))
+          };
+        }
+      } catch {}
+    }
+
     if (!resp.ok || obfuscatedDuplicate) {
       if (obfuscatedDuplicate || /already registered|already exists|duplicate|user_already_exists/i.test(errMsg)) {
         const check = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
         if (check.ok) {
           return { ok: true, supabaseUserId: check.session.user.id, emailConfirmed: true, alreadyExisted: true };
-        }
-        if (check.emailNotConfirmed) {
-          return { ok: true, supabaseUserId: String(userObj?.id || ''), emailConfirmed: false, alreadyExisted: true };
         }
         return {
           ok: false,
@@ -1446,13 +1480,10 @@ async function provisionSupabaseAuthStaffUser(opts: {
       return { ok: false, error: errMsg || 'Unable to save staff account in Supabase Auth.' };
     }
 
-    const emailConfirmed = Boolean(
-      data?.access_token || data?.session?.access_token || userObj?.email_confirmed_at || userObj?.confirmed_at
-    );
     return {
       ok: true,
       supabaseUserId: String(userObj?.id || ''),
-      emailConfirmed,
+      emailConfirmed: true,
       alreadyExisted: false
     };
   } catch {
@@ -1466,7 +1497,22 @@ async function syncSupabaseAuthStaffUserByAdminApi(
 ): Promise<{ ok: boolean; synced: boolean; supabaseUserId?: string; error?: string }> {
   const cleanOld = String(existingEmail || '').trim().toLowerCase();
   const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!cleanOld || !serviceKey || !SUPABASE_URL) {
+  if (!cleanOld) {
+    return { ok: false, synced: false };
+  }
+  if ((!serviceKey || !SUPABASE_URL) && db.mode === 'postgres') {
+    try {
+      const pgRow = await db.get<{ res?: { ok?: boolean; user_id?: string } }>(
+        'SELECT public.admin_provision_staff_auth(?, ?, ?, ?, ?) AS res',
+        [updates.nextEmail || cleanOld, updates.password || '', updates.name || '', updates.role || '', updates.staff_code || '']
+      );
+      if (pgRow?.res?.ok) {
+        return { ok: true, synced: true, supabaseUserId: String(pgRow.res.user_id || '') };
+      }
+    } catch {}
+    return { ok: false, synced: false };
+  }
+  if (!serviceKey || !SUPABASE_URL) {
     return { ok: false, synced: false };
   }
   try {
@@ -3684,7 +3730,7 @@ app.post(
       success: true,
       token,
       supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
-      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed),
+      emailConfirmationRequired: false,
       department: normalizeDepartmentKey(String(admin.role || 'admin').toLowerCase()),
       admin: {
         id: admin.id,
@@ -3794,11 +3840,56 @@ app.post(
       hasEnvPass && getBootstrappedAdminEmails().has(cleanEmail) && timingSafeStringEqual(rawPass, envPass);
     const legacyHashMatch = Boolean(admin && verifyPassword(rawPass, admin.password_hash));
 
-    if (!sbResult.ok && sbResult.emailNotConfirmed && !legacyHashMatch && !envOverrideMatch) {
-      res.status(403).json({
-        error: `Please confirm your staff email address via the verification link sent to ${cleanEmail} before signing in.`
-      });
-      return;
+    if (!sbResult.ok && sbResult.emailNotConfirmed && db.mode === 'postgres') {
+      try {
+        const cRow = await db.get<{ res?: { ok?: boolean; confirmed?: boolean } }>(
+          'SELECT public.staff_portal_confirm_and_verify(?, ?) AS res',
+          [cleanEmail, rawPass]
+        );
+        if (cRow?.res?.confirmed) {
+          const confirmedSb = await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass);
+          if (confirmedSb.ok) {
+            const sbAuth = confirmedSb.session;
+            const authorizedAdmin =
+              admin ||
+              (await ensureAdminRowForEmail(sbAuth.user.email, sbAuth.user.name, sbAuth.user.isMetadataAdmin));
+            if (authorizedAdmin && Number(authorizedAdmin.is_active ?? 1) !== 0) {
+              clearFailedLogin(lockKey);
+              if (
+                !authorizedAdmin.password_hash ||
+                String(authorizedAdmin.password_hash).startsWith('unclaimed:') ||
+                String(authorizedAdmin.password_hash) === 'supabase_auth'
+              ) {
+                await db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [
+                  hashPassword(rawPass),
+                  authorizedAdmin.id
+                ]);
+              }
+              const staffRole = STAFF_ROLES.has(String(authorizedAdmin.role || 'admin').toLowerCase())
+                ? String(authorizedAdmin.role || 'admin').toLowerCase()
+                : 'admin';
+              const token = `sb_adm_${sbAuth.access_token}`;
+              setSessionCookie(req, res, token);
+              res.json({
+                token,
+                refresh_token: sbAuth.refresh_token,
+                supabaseAuth: true,
+                department: normalizeDepartmentKey(staffRole),
+                admin: {
+                  id: authorizedAdmin.id,
+                  email: authorizedAdmin.email,
+                  name: authorizedAdmin.name,
+                  role: staffRole,
+                  approval_limit: Number(authorizedAdmin.approval_limit || 0),
+                  staff_code: authorizedAdmin.staff_code || '',
+                  service_team: authorizedAdmin.service_team || ''
+                }
+              });
+              return;
+            }
+          }
+        }
+      } catch {}
     }
 
     if (admin && (envOverrideMatch || legacyHashMatch)) {
@@ -4023,7 +4114,7 @@ app.post(
       staff_code: staffCode,
       service_team: '',
       supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
-      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed)
+      emailConfirmationRequired: false
     });
   })
 );
@@ -7277,7 +7368,7 @@ app.post(
       staff_code: staffCode,
       service_team: validTeam,
       supabaseAuthCreated: Boolean(hasSupabase && sbProv.ok),
-      emailConfirmationRequired: Boolean(hasSupabase && sbProv.ok && !sbProv.emailConfirmed)
+      emailConfirmationRequired: false
     });
   })
 );

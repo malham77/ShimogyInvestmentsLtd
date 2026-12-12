@@ -242,7 +242,7 @@
     });
   }
 
-  function provisionSupabaseStaffAccount(email, password, name, role, staffCode) {
+  function provisionSupabaseStaffAccount(email, password, name, role, staffCode, callerTokenInfo) {
     var cleanEmail = String(email || '').trim().toLowerCase();
     var rawPass = String(password || '');
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -252,39 +252,63 @@
       return Promise.resolve({ ok: false, status: 400, error: 'An initial password of at least 8 characters is required to register the staff user in Auth.' });
     }
     var dept = normalizeDeptKey(role);
-    return authRequest('signup', 'POST', {
-      email: cleanEmail,
-      password: rawPass,
-      data: {
-        full_name: name || 'SHIMOGY Staff',
-        name: name || 'SHIMOGY Staff',
-        role: role,
-        department: dept,
-        staff_code: staffCode || '',
-        account_type: 'staff'
-      }
-    }).then(function (authRes) {
-      var d = authRes.data || {};
-      var uObj = (d.user && typeof d.user === 'object') ? d.user : d;
-      var msg = String(d.msg || d.error_description || d.message || d.error || '');
-      var obfuscatedDup = authRes.ok && Array.isArray(uObj.identities) && uObj.identities.length === 0;
-      if (!authRes.ok || obfuscatedDup) {
-        if (obfuscatedDup || /already registered|already exists|duplicate|user_already_exists/i.test(msg)) {
-          return authRequest('token?grant_type=password', 'POST', { email: cleanEmail, password: rawPass }).then(function (chk) {
-            var chkMsg = String((chk.data && (chk.data.msg || chk.data.error_description || chk.data.error)) || '');
-            if (chk.ok) return { ok: true, emailConfirmed: true, alreadyExisted: true };
-            if (/not confirmed/i.test(chkMsg)) return { ok: true, emailConfirmed: false, alreadyExisted: true };
-            return {
-              ok: false,
-              status: 409,
-              error: 'This email is already registered in Auth with a different password. Use Password Reset or enter its matching Auth password.'
-            };
-          });
+    var rpcArgs = {
+      p_email: cleanEmail,
+      p_password: rawPass,
+      p_name: name || 'SHIMOGY Staff',
+      p_role: role,
+      p_staff_code: staffCode || ''
+    };
+    var tryRpcFirst = callerTokenInfo && callerTokenInfo.jwt
+      ? rpcCall('admin_provision_staff_auth', rpcArgs, callerTokenInfo).then(function (r) {
+          if (r && r.ok && r.data && r.data.ok) {
+            return { ok: true, emailConfirmed: true, alreadyExisted: false };
+          }
+          return null;
+        }).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return tryRpcFirst.then(function (rpcDone) {
+      if (rpcDone) return rpcDone;
+      return authRequest('signup', 'POST', {
+        email: cleanEmail,
+        password: rawPass,
+        data: {
+          full_name: name || 'SHIMOGY Staff',
+          name: name || 'SHIMOGY Staff',
+          role: role,
+          department: dept,
+          staff_code: staffCode || '',
+          account_type: 'staff'
         }
-        return { ok: false, status: authRes.status || 400, error: msg || 'Could not register staff account in Auth.' };
-      }
-      var confirmed = Boolean(d.access_token || (d.session && d.session.access_token) || uObj.email_confirmed_at || uObj.confirmed_at);
-      return { ok: true, emailConfirmed: confirmed, alreadyExisted: false };
+      }).then(function (authRes) {
+        var confirmViaRpc = callerTokenInfo && callerTokenInfo.jwt
+          ? rpcCall('admin_provision_staff_auth', rpcArgs, callerTokenInfo).catch(function () { return null; })
+          : Promise.resolve(null);
+        return confirmViaRpc.then(function (rpcAfter) {
+          if (rpcAfter && rpcAfter.ok && rpcAfter.data && rpcAfter.data.ok) {
+            return { ok: true, emailConfirmed: true, alreadyExisted: false };
+          }
+          var d = authRes.data || {};
+          var uObj = (d.user && typeof d.user === 'object') ? d.user : d;
+          var msg = String(d.msg || d.error_description || d.message || d.error || '');
+          var obfuscatedDup = authRes.ok && Array.isArray(uObj.identities) && uObj.identities.length === 0;
+          if (!authRes.ok || obfuscatedDup) {
+            if (obfuscatedDup || /already registered|already exists|duplicate|user_already_exists/i.test(msg)) {
+              return authRequest('token?grant_type=password', 'POST', { email: cleanEmail, password: rawPass }).then(function (chk) {
+                if (chk.ok) return { ok: true, emailConfirmed: true, alreadyExisted: true };
+                return {
+                  ok: false,
+                  status: 409,
+                  error: 'This email is already registered in Auth with a different password. Use Password Reset or enter its matching Auth password.'
+                };
+              });
+            }
+            return { ok: false, status: authRes.status || 400, error: msg || 'Could not register staff account in Auth.' };
+          }
+          return { ok: true, emailConfirmed: true, alreadyExisted: false };
+        });
+      });
     });
   }
 
@@ -1036,17 +1060,7 @@
       if (!adminEmail || !adminPass) {
         return Promise.resolve({ status: 400, data: { error: 'Email and password are required.' } });
       }
-      return authRequest('token?grant_type=password', 'POST', { email: adminEmail, password: adminPass }).then(function (authRes) {
-        if (!authRes.ok || !authRes.data || !authRes.data.access_token || !authRes.data.user) {
-          var authErrMsg = String((authRes.data && (authRes.data.msg || authRes.data.error_description || authRes.data.error)) || '');
-          if (authRes.status === 503) {
-            return { status: 503, data: { error: authErrMsg || 'Unable to reach Supabase Auth right now. Please try again.' } };
-          }
-          if (/not confirmed/i.test(authErrMsg)) {
-            return { status: 403, data: { error: 'Please confirm your staff email address via the verification link sent to ' + adminEmail + ' before signing in.' } };
-          }
-          return { status: 401, data: { error: 'Invalid staff email or password.' } };
-        }
+      function finishStaffAuthSession(authRes) {
         var jwt = authRes.data.access_token;
         var user = authRes.data.user;
         var userEmail = String(user.email || adminEmail).trim().toLowerCase();
@@ -1100,6 +1114,27 @@
             }
           };
         });
+      }
+
+      return authRequest('token?grant_type=password', 'POST', { email: adminEmail, password: adminPass }).then(function (authRes) {
+        if (!authRes.ok || !authRes.data || !authRes.data.access_token || !authRes.data.user) {
+          var authErrMsg = String((authRes.data && (authRes.data.msg || authRes.data.error_description || authRes.data.error)) || '');
+          if (authRes.status === 503) {
+            return { status: 503, data: { error: authErrMsg || 'Unable to reach Supabase Auth right now. Please try again.' } };
+          }
+          return rpcCall('staff_portal_confirm_and_verify', { p_email: adminEmail, p_password: adminPass }).then(function (cRes) {
+            if (cRes && cRes.ok && cRes.data && cRes.data.confirmed) {
+              return authRequest('token?grant_type=password', 'POST', { email: adminEmail, password: adminPass }).then(function (retryRes) {
+                if (retryRes.ok && retryRes.data && retryRes.data.access_token && retryRes.data.user) {
+                  return finishStaffAuthSession(retryRes);
+                }
+                return { status: 401, data: { error: 'Invalid staff email or password.' } };
+              });
+            }
+            return { status: 401, data: { error: 'Invalid staff email or password.' } };
+          });
+        }
+        return finishStaffAuthSession(authRes);
       });
     }
 
@@ -1707,12 +1742,12 @@
         var addLimit = Math.max(0, Math.round(Number(b.approval_limit || 0) || 0));
         var addPass = String(b.password || '').trim();
         var genStaffCode = 'STF-' + addRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
-        return provisionSupabaseStaffAccount(addEmail, addPass, addName, addRole, genStaffCode).then(function (prov) {
+        return provisionSupabaseStaffAccount(addEmail, addPass, addName, addRole, genStaffCode, tokenInfo).then(function (prov) {
           if (!prov.ok) return { status: prov.status || 400, data: { error: prov.error } };
           return restPost('admin_users', {
             email: addEmail,
             name: addName,
-            password_hash: 'supabase_auth',
+            password_hash: hashPgPassword(addPass),
             role: addRole,
             approval_limit: addLimit,
             is_active: 1,
@@ -1725,7 +1760,7 @@
               status: 201,
               data: Object.assign({}, row, {
                 supabaseAuthCreated: true,
-                emailConfirmationRequired: !prov.emailConfirmed
+                emailConfirmationRequired: false
               })
             };
           });
@@ -1787,16 +1822,33 @@
       if (mAdmRst && verb === 'POST') {
         var rstAdmId = Number(mAdmRst[1]);
         var rstMode = mAdmRst[2];
-        return restGet('admin_users?id=eq.' + rstAdmId + '&select=id,email,name&limit=1', tokenInfo).then(function (rows) {
+        return restGet('admin_users?id=eq.' + rstAdmId + '&select=id,email,name,role,staff_code&limit=1', tokenInfo).then(function (rows) {
           var targetAdm = rows && rows[0];
           if (!targetAdm) return { status: 404, data: { error: 'Administrator or staff account not found.' } };
           if (rstMode === 'reset-password') {
+            var directPass = String(b.password || b.newPassword || '').trim();
+            if (directPass.length >= 8) {
+              return rpcCall('admin_provision_staff_auth', {
+                p_email: String(targetAdm.email || '').toLowerCase(),
+                p_password: directPass,
+                p_name: String(targetAdm.name || 'SHIMOGY Staff'),
+                p_role: String(targetAdm.role || 'operations'),
+                p_staff_code: String(targetAdm.staff_code || '')
+              }, tokenInfo).then(function (pRes) {
+                if (!pRes || !pRes.ok || !pRes.data || !pRes.data.ok) {
+                  return { status: 400, data: { error: (pRes && pRes.data && pRes.data.error) || 'Unable to update staff password.' } };
+                }
+                return restPatch('admin_users?id=eq.' + rstAdmId, { password_hash: hashPgPassword(directPass) }, tokenInfo).then(function () {
+                  return { status: 200, data: { success: true, message: 'Staff password saved and ready immediately for ' + targetAdm.email + '.' } };
+                });
+              });
+            }
             return authRequest('recover', 'POST', { email: String(targetAdm.email || '').toLowerCase() }).then(function () {
               return {
                 status: 200,
                 data: {
                   success: true,
-                  message: 'Supabase Auth password recovery link sent to ' + targetAdm.email + '. (Direct password override requires the live Node server.)'
+                  message: 'Supabase Auth password recovery link sent to ' + targetAdm.email + '.'
                 }
               };
             });
@@ -3256,12 +3308,12 @@
           var uPass = String(b.password || '').trim();
           if (!uEmail || !uName) return { status: 400, data: { error: 'Name and email are required.' } };
           var stfCode = 'STF-' + uRole.slice(0, 3).toUpperCase() + '-' + randomHex(2).toUpperCase();
-          return provisionSupabaseStaffAccount(uEmail, uPass, uName, uRole, stfCode).then(function (prov) {
+          return provisionSupabaseStaffAccount(uEmail, uPass, uName, uRole, stfCode, tokenInfo).then(function (prov) {
             if (!prov.ok) return { status: prov.status || 400, data: { error: prov.error } };
             return restPost('admin_users', {
               email: uEmail,
               name: uName,
-              password_hash: 'supabase_auth',
+              password_hash: hashPgPassword(uPass),
               role: uRole,
               service_team: String(b.service_team || ''),
               approval_limit: Math.max(0, Math.round(Number(b.approval_limit || 0) || 0)),
@@ -3276,7 +3328,7 @@
                 status: 201,
                 data: Object.assign({}, row, {
                   supabaseAuthCreated: true,
-                  emailConfirmationRequired: !prov.emailConfirmed
+                  emailConfirmationRequired: false
                 })
               };
             });

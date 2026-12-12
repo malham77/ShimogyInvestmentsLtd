@@ -3071,13 +3071,9 @@
         method: 'POST',
         body: JSON.stringify(payload)
       })
-        .then(function (res) {
+        .then(function () {
           authAdminsForm.reset();
-          if (res && res.emailConfirmationRequired) {
-            showToast('Added ' + emailVal + ' (' + roleVal + ') and registered in Auth. Ask user to confirm their email link.', false);
-          } else {
-            showToast('Added ' + emailVal + ' (' + roleVal + ') and saved in Auth.', false);
-          }
+          showToast('Added ' + emailVal + ' (' + roleVal + ') and saved credentials immediately.', false);
           loadAuthorizedAdmins();
           loadOverview();
         })
@@ -5533,13 +5529,9 @@
           phone: phoneEl ? phoneEl.value.trim() : '',
           approval_limit: Number(document.getElementById('suApprovalLimit').value || 0)
         })
-      }).then(function (res) {
+      }).then(function () {
         suForm.reset();
-        if (res && res.emailConfirmationRequired) {
-          showToast('Staff user created and registered in Auth. Ask user to confirm their email link.', false);
-        } else {
-          showToast('Staff / admin user created and saved in Auth.', false);
-        }
+        showToast('Staff / admin user created and credentials saved immediately.', false);
         loadOverview();
         loadAuthorizedAdmins();
       })

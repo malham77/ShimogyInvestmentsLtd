@@ -2376,6 +2376,303 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.admin_provision_staff_auth(
+  p_email text,
+  p_password text DEFAULT '',
+  p_name text DEFAULT '',
+  p_role text DEFAULT 'operations',
+  p_staff_code text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, extensions
+AS $$
+DECLARE
+  v_email text := LOWER(TRIM(COALESCE(p_email, '')));
+  v_pass text := COALESCE(p_password, '');
+  v_name text := COALESCE(NULLIF(TRIM(COALESCE(p_name, '')), ''), 'SHIMOGY Staff');
+  v_role text := LOWER(TRIM(COALESCE(p_role, 'operations')));
+  v_dept text;
+  v_app_role text;
+  v_uid uuid;
+  v_instance_id uuid;
+  v_caller_email text := LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')));
+  v_caller_role text := '';
+BEGIN
+  IF current_user IN ('anon', 'authenticated') THEN
+    IF current_user <> 'authenticated' OR NOT public.is_shimogy_admin() THEN
+      RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'Only an active Administrator can provision staff credentials.');
+    END IF;
+    SELECT LOWER(COALESCE(role, '')) INTO v_caller_role
+    FROM public.admin_users
+    WHERE LOWER(TRIM(COALESCE(email, ''))) = v_caller_email AND COALESCE(is_active, 1) = 1
+    LIMIT 1;
+    IF v_caller_role NOT IN ('admin', 'md_board') THEN
+      RETURN jsonb_build_object('ok', false, 'status', 403, 'error', 'Only MD & Board / Admin can provision staff accounts.');
+    END IF;
+  END IF;
+
+  IF v_email = '' OR position('@' IN v_email) = 0 THEN
+    RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Valid staff email address is required.');
+  END IF;
+
+  IF v_role NOT IN ('admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market') THEN
+    v_role := 'operations';
+  END IF;
+  v_dept := CASE WHEN v_role = 'md_board' THEN 'admin' ELSE v_role END;
+  v_app_role := CASE WHEN v_role IN ('admin', 'md_board') THEN 'admin' ELSE v_dept END;
+
+  BEGIN
+    SELECT id INTO v_uid
+    FROM auth.users
+    WHERE LOWER(TRIM(COALESCE(email, ''))) = v_email
+    ORDER BY created_at ASC
+    LIMIT 1;
+
+    IF v_uid IS NOT NULL THEN
+      UPDATE auth.users
+      SET email_confirmed_at = COALESCE(email_confirmed_at, now()),
+          encrypted_password = CASE
+            WHEN v_pass <> '' THEN crypt(v_pass, gen_salt('bf', 10))
+            ELSE encrypted_password
+          END,
+          raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || jsonb_build_object(
+            'provider', 'email',
+            'providers', COALESCE(raw_app_meta_data -> 'providers', '["email"]'::jsonb),
+            'role', v_app_role,
+            'department', v_dept
+          ),
+          raw_user_meta_data = COALESCE(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object(
+            'full_name', v_name,
+            'name', v_name,
+            'role', v_role,
+            'department', v_dept,
+            'staff_code', COALESCE(p_staff_code, ''),
+            'account_type', 'staff',
+            'email_verified', true
+          ),
+          updated_at = now()
+      WHERE id = v_uid;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM auth.identities WHERE user_id = v_uid AND provider = 'email'
+      ) THEN
+        INSERT INTO auth.identities (
+          id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+        ) VALUES (
+          gen_random_uuid(),
+          v_uid,
+          jsonb_build_object('sub', v_uid::text, 'email', v_email, 'email_verified', true, 'phone_verified', false),
+          'email',
+          v_uid::text,
+          now(),
+          now(),
+          now()
+        )
+        ON CONFLICT DO NOTHING;
+      END IF;
+    ELSIF v_pass <> '' THEN
+      v_uid := gen_random_uuid();
+      SELECT id INTO v_instance_id FROM auth.instances LIMIT 1;
+      v_instance_id := COALESCE(v_instance_id, '00000000-0000-0000-0000-000000000000'::uuid);
+
+      INSERT INTO auth.users (
+        instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+        raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+        confirmation_token, email_change, email_change_token_new, recovery_token
+      ) VALUES (
+        v_instance_id,
+        v_uid,
+        'authenticated',
+        'authenticated',
+        v_email,
+        crypt(v_pass, gen_salt('bf', 10)),
+        now(),
+        jsonb_build_object('provider', 'email', 'providers', jsonb_build_array('email'), 'role', v_app_role, 'department', v_dept),
+        jsonb_build_object('full_name', v_name, 'name', v_name, 'role', v_role, 'department', v_dept, 'staff_code', COALESCE(p_staff_code, ''), 'account_type', 'staff', 'email_verified', true),
+        now(),
+        now(),
+        '', '', '', ''
+      );
+
+      INSERT INTO auth.identities (
+        id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+      ) VALUES (
+        gen_random_uuid(),
+        v_uid,
+        jsonb_build_object('sub', v_uid::text, 'email', v_email, 'email_verified', true, 'phone_verified', false),
+        'email',
+        v_uid::text,
+        now(),
+        now(),
+        now()
+      )
+      ON CONFLICT DO NOTHING;
+    ELSE
+      RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Password is required to create new staff credentials.');
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN jsonb_build_object('ok', false, 'status', 500, 'error', SQLERRM);
+  END;
+
+  RETURN jsonb_build_object('ok', true, 'emailConfirmed', true, 'user_id', v_uid::text);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_portal_confirm_and_verify(
+  p_email text,
+  p_password text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, extensions
+AS $$
+DECLARE
+  v_email text := LOWER(TRIM(COALESCE(p_email, '')));
+  v_pass text := COALESCE(p_password, '');
+  v_adm public.admin_users%ROWTYPE;
+  v_uid uuid;
+  v_instance_id uuid;
+  v_role text;
+  v_dept text;
+  v_app_role text;
+  v_name text;
+  v_enc text;
+  v_conf timestamptz;
+  v_auth_match boolean := false;
+  v_db_match boolean := false;
+BEGIN
+  IF v_email = '' OR v_pass = '' THEN
+    RETURN jsonb_build_object('ok', false, 'confirmed', false);
+  END IF;
+
+  SELECT * INTO v_adm
+  FROM public.admin_users
+  WHERE LOWER(TRIM(COALESCE(email, ''))) = v_email
+    AND COALESCE(is_active, 1) = 1
+  ORDER BY id ASC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'confirmed', false);
+  END IF;
+
+  v_db_match := public.shimogy_verify_pg_pass(v_pass, '', COALESCE(v_adm.password_hash, ''));
+  v_role := LOWER(TRIM(COALESCE(v_adm.role, 'operations')));
+  IF v_role NOT IN ('admin', 'md_board', 'operations', 'manager', 'finance', 'tech_market') THEN
+    v_role := 'operations';
+  END IF;
+  v_dept := CASE WHEN v_role = 'md_board' THEN 'admin' ELSE v_role END;
+  v_app_role := CASE WHEN v_role IN ('admin', 'md_board') THEN 'admin' ELSE v_dept END;
+  v_name := COALESCE(NULLIF(TRIM(COALESCE(v_adm.name, '')), ''), 'SHIMOGY Staff');
+
+  BEGIN
+    SELECT id, encrypted_password, email_confirmed_at
+    INTO v_uid, v_enc, v_conf
+    FROM auth.users
+    WHERE LOWER(TRIM(COALESCE(email, ''))) = v_email
+    ORDER BY created_at ASC
+    LIMIT 1;
+
+    IF v_uid IS NOT NULL AND COALESCE(v_enc, '') <> '' THEN
+      v_auth_match := (crypt(v_pass, v_enc) = v_enc);
+    END IF;
+
+    IF v_auth_match OR v_db_match THEN
+      IF v_uid IS NOT NULL THEN
+        UPDATE auth.users
+        SET email_confirmed_at = COALESCE(email_confirmed_at, now()),
+            encrypted_password = CASE
+              WHEN COALESCE(v_enc, '') = '' OR (v_db_match AND NOT v_auth_match) THEN crypt(v_pass, gen_salt('bf', 10))
+              ELSE encrypted_password
+            END,
+            updated_at = now()
+        WHERE id = v_uid;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM auth.identities WHERE user_id = v_uid AND provider = 'email'
+        ) THEN
+          INSERT INTO auth.identities (
+            id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+          ) VALUES (
+            gen_random_uuid(),
+            v_uid,
+            jsonb_build_object('sub', v_uid::text, 'email', v_email, 'email_verified', true, 'phone_verified', false),
+            'email',
+            v_uid::text,
+            now(),
+            now(),
+            now()
+          )
+          ON CONFLICT DO NOTHING;
+        END IF;
+
+        RETURN jsonb_build_object('ok', true, 'confirmed', true);
+      ELSIF v_db_match THEN
+        v_uid := gen_random_uuid();
+        SELECT id INTO v_instance_id FROM auth.instances LIMIT 1;
+        v_instance_id := COALESCE(v_instance_id, '00000000-0000-0000-0000-000000000000'::uuid);
+
+        INSERT INTO auth.users (
+          instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+          raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+          confirmation_token, email_change, email_change_token_new, recovery_token
+        ) VALUES (
+          v_instance_id,
+          v_uid,
+          'authenticated',
+          'authenticated',
+          v_email,
+          crypt(v_pass, gen_salt('bf', 10)),
+          now(),
+          jsonb_build_object('provider', 'email', 'providers', jsonb_build_array('email'), 'role', v_app_role, 'department', v_dept),
+          jsonb_build_object('full_name', v_name, 'name', v_name, 'role', v_role, 'department', v_dept, 'staff_code', COALESCE(v_adm.staff_code, ''), 'account_type', 'staff', 'email_verified', true),
+          now(),
+          now(),
+          '', '', '', ''
+        );
+
+        INSERT INTO auth.identities (
+          id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+        ) VALUES (
+          gen_random_uuid(),
+          v_uid,
+          jsonb_build_object('sub', v_uid::text, 'email', v_email, 'email_verified', true, 'phone_verified', false),
+          'email',
+          v_uid::text,
+          now(),
+          now(),
+          now()
+        )
+        ON CONFLICT DO NOTHING;
+
+        RETURN jsonb_build_object('ok', true, 'confirmed', true);
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN jsonb_build_object('ok', false, 'confirmed', false);
+  END;
+
+  RETURN jsonb_build_object('ok', false, 'confirmed', false);
+END;
+$$;
+
+DO $$
+BEGIN
+  UPDATE auth.users
+  SET email_confirmed_at = COALESCE(email_confirmed_at, now()),
+      updated_at = now()
+  WHERE email_confirmed_at IS NULL
+    AND LOWER(TRIM(COALESCE(email, ''))) IN (
+      SELECT LOWER(TRIM(COALESCE(email, '')))
+      FROM public.admin_users
+      WHERE COALESCE(email, '') <> ''
+    );
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
 REVOKE ALL ON FUNCTION public.shimogy_verify_pg_pass(text, text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.verify_member_portal_login(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_get_profile(text) FROM PUBLIC;
@@ -2390,6 +2687,8 @@ REVOKE ALL ON FUNCTION public.member_portal_mark_support_chat_read(text) FROM PU
 REVOKE ALL ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.public_check_signup_status(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_provision_staff_auth(text, text, text, text, text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.staff_portal_confirm_and_verify(text, text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.verify_member_portal_login(text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_get_profile(text) TO anon, authenticated;
@@ -2404,6 +2703,8 @@ GRANT EXECUTE ON FUNCTION public.member_portal_mark_support_chat_read(text) TO a
 GRANT EXECUTE ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.public_check_signup_status(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_provision_staff_auth(text, text, text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_portal_confirm_and_verify(text, text) TO anon, authenticated;
 
 DO $$
 BEGIN
@@ -2822,7 +3123,7 @@ export class DatabaseManager {
       let schemaUpToDate = false;
       try {
         const verRes = await pool.query("SELECT value FROM site_settings WHERE key = 'shimogy_schema_version' LIMIT 1");
-        if (String(verRes.rows?.[0]?.value || '') === '2026_1') {
+        if (String(verRes.rows?.[0]?.value || '') === '2026_2') {
           schemaUpToDate = true;
         }
       } catch (_verErr) {
@@ -2977,8 +3278,11 @@ export class DatabaseManager {
         await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
         await pool.query(
-          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_2') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
+        try {
+          await pool.query("NOTIFY pgrst, 'reload schema'");
+        } catch (_notifyErr) {}
       }
 
       this.pgPool = pool;
