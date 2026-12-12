@@ -6777,7 +6777,7 @@ app.get(
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
         ? db.all(
-            'SELECT id, application_code, member_id, full_legal_name, primary_phone, email, national_id, address_location, occupation, alternative_contact, product_type, service_team, status, generated_account_number, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, preferred_channel, sms_opt_in, whatsapp_opt_in, review_feedback, review_reason, rejection_reason, signup_source, auth_provider, created_at, updated_at FROM account_applications ORDER BY id DESC LIMIT 120'
+            'SELECT id, application_code, member_id, full_legal_name, primary_phone, email, national_id, address_location, occupation, alternative_contact, product_type, service_team, status, generated_account_number, kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, preferred_channel, sms_opt_in, whatsapp_opt_in, review_feedback, review_reason, reviewed_by_name, signup_source, auth_provider, created_at, updated_at FROM account_applications ORDER BY id DESC LIMIT 120'
           )
         : Promise.resolve([]),
       !isTechMarket
@@ -6808,10 +6808,10 @@ app.get(
         ? db.all('SELECT * FROM message_campaigns ORDER BY id DESC LIMIT 60')
         : Promise.resolve([]),
       isMdAdmin || isOperations || isManager
-        ? db.all('SELECT id, campaign_id, recipient_phone, recipient_name, channel, category, body, delivery_status, provider_ref, sent_at, created_at FROM message_deliveries ORDER BY id DESC LIMIT 120')
+        ? db.all('SELECT id, campaign_id, recipient_phone, recipient_name, channel, category, message_body, message_body AS body, delivery_status, provider_message_id, sent_at, created_at FROM message_deliveries ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
       isMdAdmin || isManager
-        ? db.all('SELECT id, actor_id, actor_name, actor_role, action, entity_type, entity_id, reason, created_at FROM audit_events ORDER BY id DESC LIMIT 120')
+        ? db.all('SELECT id, event_code, actor_id, actor_name, actor_role, action, entity_type, entity_id, reason, created_at FROM audit_events ORDER BY id DESC LIMIT 120')
         : Promise.resolve([]),
       db.all('SELECT * FROM board_room_messages ORDER BY id DESC LIMIT 100'),
       isMdAdmin

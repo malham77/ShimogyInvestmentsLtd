@@ -4883,10 +4883,11 @@
     var delCh = ((document.getElementById('commsDelChannelFilter') || {}).value || 'all').toUpperCase();
     var delRows = (state.deliveries || []).filter(function (d) {
       var chOk = delCh === 'ALL' || String(d.channel || '').toUpperCase() === delCh;
+      var msgBody = String(d.message_body || d.body || '');
       var qOk = !delQ ||
         String(d.recipient_phone || '').toLowerCase().indexOf(delQ) !== -1 ||
         String(d.recipient_name || '').toLowerCase().indexOf(delQ) !== -1 ||
-        String(d.body || '').toLowerCase().indexOf(delQ) !== -1;
+        msgBody.toLowerCase().indexOf(delQ) !== -1;
       return chOk && qOk;
     });
     var delMeta = document.getElementById('commsDelCountMeta');
@@ -4901,7 +4902,7 @@
             '<td>' + site.escapeHtml(d.channel) + '</td>' +
             '<td>' + site.escapeHtml((d.recipient_name ? d.recipient_name + ' · ' : '') + d.recipient_phone) + '</td>' +
             '<td>' + site.escapeHtml(d.category) + '</td>' +
-            '<td>' + site.escapeHtml(d.body) + '</td>' +
+            '<td>' + site.escapeHtml(d.message_body || d.body || '') + '</td>' +
             '<td>' + statusTagHtml(d.delivery_status || d.status) + '</td>' +
             '<td class="font-mono-num">' + site.escapeHtml(String(d.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
           '</tr>'
