@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '3.5.0';
-var CACHE_VERSION = 'shimogy-pwa-v10';
+var APP_VERSION = '3.6.0';
+var CACHE_VERSION = 'shimogy-pwa-v11';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -21,15 +21,15 @@ var SHELL_ASSETS = [
   './refund.html',
   './cookies.html',
   './css/style.css',
-  './js/firebase-bridge.js',
-  './js/supabase-bridge.js',
-  './js/standalone-db.js',
+  './js/firebase-bridge.js?v=20261212c',
+  './js/supabase-bridge.js?v=20261212c',
+  './js/standalone-db.js?v=20261212c',
   './js/chart.umd.min.js',
   './js/jspdf.umd.min.js',
-  './js/site.js',
-  './js/pwa.js',
-  './js/dashboard.js',
-  './js/admin.js',
+  './js/site.js?v=20261212c',
+  './js/pwa.js?v=20261212c',
+  './js/dashboard.js?v=20261212c',
+  './js/admin.js?v=20261212c',
   './manifest.webmanifest',
   './pwa-192x192.png?v=3',
   './pwa-512x512.png?v=3',

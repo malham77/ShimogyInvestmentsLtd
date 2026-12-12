@@ -4,6 +4,8 @@
 
   var SUPABASE_URL = '';
   var SUPABASE_ANON_KEY = '';
+  var DEFAULT_PUBLIC_SUPABASE_URL = 'https://ihgfsvkcpgxklotjmokl.supabase.co';
+  var DEFAULT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_jvFnU7agmMpbWk3HVPDn5g_3YQn9_xC';
   var PUBLIC_CONFIG_CACHE_KEY = 'shimogy_sb_public_config_v1';
   var REFRESH_KEY = 'shimogy_sb_refresh';
   var ADMIN_TOKEN_KEY = 'shimogy_admin_token';
@@ -50,6 +52,15 @@
     }
   }
 
+  function ensureFallbackPublicConfig() {
+    if (!SUPABASE_URL) SUPABASE_URL = DEFAULT_PUBLIC_SUPABASE_URL;
+    if (!SUPABASE_ANON_KEY) SUPABASE_ANON_KEY = DEFAULT_PUBLIC_SUPABASE_ANON_KEY;
+    if (window.ShimogySupabase) {
+      window.ShimogySupabase.anonKey = SUPABASE_ANON_KEY;
+    }
+    return { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY };
+  }
+
   if (typeof window !== 'undefined' && window.__SHIMOGY_PUBLIC_CONFIG__) {
     applyPublicConfig(window.__SHIMOGY_PUBLIC_CONFIG__, true);
     if (SUPABASE_URL && SUPABASE_ANON_KEY) configHydratedFromServer = true;
@@ -67,12 +78,12 @@
       return Promise.resolve({ supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY });
     }
     if (typeof window === 'undefined' || !window.location || window.location.protocol === 'file:') {
-      return Promise.resolve(SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null);
+      return Promise.resolve(ensureFallbackPublicConfig());
     }
     if (configPromise && !force) return configPromise;
     var fetchFn = getNativeFetch();
     if (!fetchFn) {
-      return Promise.resolve(SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null);
+      return Promise.resolve(ensureFallbackPublicConfig());
     }
     configPromise = fetchFn('/api/public-config?_=' + Date.now(), { cache: 'no-store' })
       .then(function (r) {
@@ -88,11 +99,11 @@
           applyPublicConfig(cfg, true);
           return cfg;
         }
-        return SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null;
+        return ensureFallbackPublicConfig();
       })
       .catch(function () {
         configPromise = null;
-        return SUPABASE_URL && SUPABASE_ANON_KEY ? { supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY } : null;
+        return ensureFallbackPublicConfig();
       });
     return configPromise;
   }

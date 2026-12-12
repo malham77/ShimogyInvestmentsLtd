@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '3.0.0';
+  var APP_VERSION = '3.6.0';
   var APP_VERSION_KEY = 'shimogy_pwa_app_version';
   var APP_LOGO_SRC = 'assets/shimogy/shimogy_app_logo.jpg';
   var SEEN_FEED_KEY = 'shimogy_pwa_seen_feed_v1';
@@ -654,7 +654,7 @@
       } catch (_e) {}
     });
 
-    return navigator.serviceWorker.register('./sw.js', { scope: './' })
+    return navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
       .then(function (reg) {
         swRegistration = reg;
         if (reg && typeof reg.update === 'function') {
