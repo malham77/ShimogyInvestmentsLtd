@@ -1123,6 +1123,9 @@
         if (rawId.indexOf('@') !== -1) {
           return authRequest('token?grant_type=password', 'POST', { email: rawId.toLowerCase(), password: memPass }).then(function (authRes) {
             if (!authRes.ok || !authRes.data || !authRes.data.access_token) {
+              if (authRes.status === 503 && rpcRes.status === 503) {
+                return { status: 503, data: { error: 'Unable to reach Supabase right now. Check your internet connection and try again.' } };
+              }
               return { status: 401, data: { error: (rpcRes.data && rpcRes.data.error) || 'Invalid phone/email or password.' } };
             }
             var jwt = authRes.data.access_token;

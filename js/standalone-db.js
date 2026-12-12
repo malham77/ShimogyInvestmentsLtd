@@ -4008,6 +4008,11 @@
 
   var shimogyFetch = function (input, init) {
     var url = typeof input === 'string' ? input : (input && input.url) || '';
+    try {
+      if (window.location && window.location.origin && url.indexOf(window.location.origin + '/api/') === 0) {
+        url = url.slice(window.location.origin.length);
+      }
+    } catch (_e) {}
     var isApi = url.indexOf('/api/') === 0 && url.indexOf('/api/media/') !== 0;
 
     if (!isApi) {

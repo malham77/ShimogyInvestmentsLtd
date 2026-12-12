@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '3.4.0';
-var CACHE_VERSION = 'shimogy-pwa-v9';
+var APP_VERSION = '3.5.0';
+var CACHE_VERSION = 'shimogy-pwa-v10';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -180,7 +180,7 @@ self.addEventListener('fetch', function (event) {
 
   // Bypass dynamic runtime config & all authenticated API routes (except public site-data & cached media)
   if (
-    url.pathname === '/js/runtime-config.js' ||
+    /\/js\/runtime-config\.js$/i.test(url.pathname) ||
     (url.pathname.indexOf('/api/') === 0 && url.pathname !== '/api/site-data' && url.pathname.indexOf('/api/media/') !== 0)
   ) {
     return;
