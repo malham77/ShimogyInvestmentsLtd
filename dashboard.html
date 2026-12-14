@@ -219,7 +219,7 @@
           <!-- Create Account (Self-Signup) View -->
           <div id="authTabSignup" class="client-auth-pane" style="display:none;">
             <p style="font-size:0.86rem;color:var(--text-muted);margin:0 0 14px;line-height:1.5;">
-              Fill in your details below and submit to SHIMOGY Admin for verification. If signing up with Google, enter your contact phone and location first.
+              Fill in your details below and submit to SHIMOGY Admin to provision your <span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span> client account. If signing up with Google, enter your contact phone and location first.
             </p>
             <form id="memberSignupForm">
               <div class="form-field">
@@ -335,6 +335,7 @@
           <div class="portal-quick-actions">
             <button type="button" id="openDepositModalBtn" class="btn btn-primary btn-sm">Deposit Funds</button>
             <button type="button" id="openWithdrawModalBtn" class="btn btn-accent btn-sm">Withdraw Savings</button>
+            <button type="button" id="openNewAccountModalBtn2" class="btn btn-outline btn-sm">Open Account</button>
             <button type="button" id="openMemberServiceBtn" class="btn btn-outline btn-sm">Request Service</button>
             <button type="button" id="openQuickChatBtn" class="btn btn-outline btn-sm">Chat Admin</button>
             <button type="button" id="refreshPortalBtn" class="btn btn-outline btn-sm">Refresh</button>
@@ -478,8 +479,11 @@
 
           <div class="panel-card">
             <div class="panel-header-bar">
-              <h2>My SHIMOGY Accounts (<span class="font-mono-num">SHM-...</span>)</h2>
-              <span style="font-size:0.82rem;color:var(--text-muted);">Official posted ledger account balances</span>
+              <div>
+                <h2>My SHIMOGY Accounts (<span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span>)</h2>
+                <span style="font-size:0.82rem;color:var(--text-muted);">Official posted ledger account balances &amp; new account requests</span>
+              </div>
+              <button type="button" id="openNewAccountModalBtn" class="btn btn-primary btn-sm">Request New Account</button>
             </div>
             <div class="table-wrap">
               <table class="data-table">
@@ -494,6 +498,15 @@
                 </thead>
                 <tbody id="memberAccountsBody"></tbody>
               </table>
+            </div>
+            <div id="memberAccountAppsWrap" style="display:none;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+              <h3 style="font-size:0.98rem;margin:0 0 8px;">My New Account Applications</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>App Code</th><th>Product Category</th><th>Assigned SIG Account</th><th>Submitted</th><th>Status</th></tr></thead>
+                  <tbody id="memberAccountAppsBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -620,7 +633,7 @@
 
           <div class="panel-card">
             <div class="panel-header-bar">
-              <h2>Official Payment Receipts (<span class="font-mono-num">SHM-R-...</span>)</h2>
+              <h2>Official Payment Receipts (<span class="font-mono-num">SIG-...</span>)</h2>
               <span style="font-size:0.82rem;color:var(--text-muted);">Issued strictly after Finance execution confirmation</span>
             </div>
             <div class="table-toolbar">
@@ -745,6 +758,7 @@
         <div class="drawer-group-label">Quick Actions</div>
         <button type="button" class="drawer-nav-btn" data-drawer-action="deposit">Deposit Funds</button>
         <button type="button" class="drawer-nav-btn" data-drawer-action="withdraw">Withdraw Savings</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-action="open-account">Open New Account</button>
         <button type="button" class="drawer-nav-btn" data-drawer-action="service">Request Service</button>
         <button type="button" class="drawer-nav-btn" data-drawer-action="alerts">Test Device Alerts</button>
         <button type="button" class="drawer-nav-btn" data-drawer-action="password">Change Password</button>
@@ -943,6 +957,20 @@
             </select>
           </div>
         </div>
+        <div id="dpMomoPhoneWrap" class="form-field">
+          <label for="dpMomoPhoneInput">Mobile Money Phone Number (MTN / Airtel)</label>
+          <input type="tel" id="dpMomoPhoneInput" required placeholder="e.g., 0772000000 or +256752000000" />
+        </div>
+        <div id="dpBankAccWrap" class="form-grid" style="display:none;">
+          <div class="form-field">
+            <label for="dpBankAccInput">Sender Bank Account Number</label>
+            <input type="text" id="dpBankAccInput" class="font-mono-num" placeholder="e.g., 9030012345678" />
+          </div>
+          <div class="form-field">
+            <label for="dpBankNameInput">Bank Name (Optional)</label>
+            <input type="text" id="dpBankNameInput" placeholder="e.g., Stanbic Bank, Centenary Bank" />
+          </div>
+        </div>
         <div class="form-field">
           <label for="dpRefInput">Transaction / Payment Reference (Optional)</label>
           <input type="text" id="dpRefInput" maxlength="120" placeholder="e.g., MTN MoMo ID or Bank Slip Reference" />
@@ -1000,6 +1028,41 @@
   </div>
 
 
+  <!-- Request Additional SHIMOGY Account Modal -->
+  <div id="openAccountModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="openAccountModalTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="openAccountModalTitle">Request New SHIMOGY Account (<span class="font-mono-num">SIG-...</span>)</h3>
+        <button type="button" id="closeOpenAccountModalBtn" class="modal-close-btn" aria-label="Close new account modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">
+        Open an additional savings, investment, cycle, or loan account linked to your profile. Once approved by Operations &amp; Manager, your new <span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span> account appears automatically in <strong>My SHIMOGY Accounts</strong>.
+      </p>
+      <form id="memberOpenAccountForm">
+        <div class="form-field">
+          <label for="moaProductSelect">Account Product Type</label>
+          <select id="moaProductSelect" required>
+            <option value="Secure Savings">Secure Savings</option>
+            <option value="Current Account">Current Account</option>
+            <option value="Fixed Deposit">Fixed Deposit</option>
+            <option value="Smart Investment Opportunities">Smart Investment Opportunities</option>
+            <option value="Saving Cycles">Saving Cycles</option>
+            <option value="Smart Loans">Smart Loans</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="moaNotesInput">Account Goal / Notes (Optional)</label>
+          <input type="text" id="moaNotesInput" maxlength="80" placeholder="e.g., School Fees Fixed Account or Agribusiness Capital" />
+        </div>
+        <div id="memberOpenAccountFeedback" role="status" aria-live="polite"></div>
+        <button type="submit" id="moaSubmitBtn" class="btn btn-primary btn-full">Submit Account Request</button>
+      </form>
+    </div>
+  </div>
+
+
   <a href="https://wa.me/256752259416" target="_blank" rel="noopener noreferrer" class="whatsapp-float wa-direct-link" aria-label="Chat directly with SHIMOGY on WhatsApp">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.54 15.2L2 22l4.94-1.3A10 10 0 1 0 12 2zm5.47 14.12c-.23.64-1.33 1.22-1.84 1.29-.47.07-1.07.1-1.73-.11-.4-.13-.91-.3-1.57-.58-2.76-1.19-4.56-3.97-4.7-4.15-.14-.18-1.12-1.49-1.12-2.85 0-1.36.71-2.03.96-2.31.25-.27.55-.34.73-.34h.53c.17 0 .4-.06.62.47.23.55.78 1.91.85 2.05.07.14.11.3.02.48-.09.18-.14.3-.27.46-.14.16-.29.36-.41.48-.14.14-.28.29-.12.56.16.27.71 1.17 1.53 1.9 1.05.94 1.94 1.23 2.21 1.37.27.14.43.11.59-.07.16-.18.68-.79.86-1.06.18-.27.36-.23.61-.14.25.09 1.6.76 1.87.89.27.14.45.21.52.32.07.11.07.66-.16 1.3z"/></svg>
     <span>WhatsApp Us</span>
@@ -1019,14 +1082,14 @@
     </div>
   </footer>
 
-  <script defer src="js/firebase-bridge.js?v=20261212d"></script>
-  <script defer src="js/runtime-config.js?v=20261212d"></script>
-  <script defer src="js/supabase-bridge.js?v=20261212d"></script>
-  <script defer src="js/standalone-db.js?v=20261212d"></script>
-  <script defer src="js/site.js?v=20261212d"></script>
-  <script defer src="js/pwa.js?v=20261212d"></script>
+  <script defer src="js/firebase-bridge.js?v=20261214a"></script>
+  <script defer src="js/runtime-config.js?v=20261214a"></script>
+  <script defer src="js/supabase-bridge.js?v=20261214a"></script>
+  <script defer src="js/standalone-db.js?v=20261214a"></script>
+  <script defer src="js/site.js?v=20261214a"></script>
+  <script defer src="js/pwa.js?v=20261214a"></script>
   <script defer src="js/chart.umd.min.js"></script>
   <script defer src="js/jspdf.umd.min.js"></script>
-  <script defer src="js/dashboard.js?v=20261212d"></script>
+  <script defer src="js/dashboard.js?v=20261214a"></script>
 </body>
 </html>

@@ -660,7 +660,7 @@
         { transaction_type: 'cycle_payout', service_code: 'saving_cycles', requires_manager_approval: 1, requires_finance_execution: 1, allow_teller_intake_ref: 0 }
       ],
       accounts: [
-        { id: 1, account_number: 'SHM-SAV-000181', member_id: 1, member_phone: '0752259416', member_name: 'Nansikombi Josephine', product_type: 'Secure Savings', status: 'ACTIVE', balance: 620000, opened_by: 'SHIMOGY System', approved_by: 'SHIMOGY Admin', activated_at: nowISO(), created_at: nowISO() }
+        { id: 1, account_number: 'SIG-0202-0001-0001', member_id: 1, member_phone: '0752259416', member_name: 'Nansikombi Josephine', product_type: 'Secure Savings', status: 'ACTIVE', balance: 620000, opened_by: 'SHIMOGY System', approved_by: 'SHIMOGY Admin', activated_at: nowISO(), created_at: nowISO() }
       ],
       accountApplications: [],
       transactionRequests: [],
@@ -696,6 +696,23 @@
     if (!Array.isArray(db.routingRules)) db.routingRules = createSeedDb().routingRules;
     if (!Array.isArray(db.accounts)) db.accounts = [];
     if (!Array.isArray(db.accountApplications)) db.accountApplications = [];
+    var sigAccRe = /^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i;
+    var accRemap = {};
+    db.accounts.forEach(function (a) {
+      if (a && a.account_number && !sigAccRe.test(String(a.account_number))) {
+        var oldNo = String(a.account_number);
+        var nextNo = generateSigAccountNumberLoc(db, a.product_type || '');
+        accRemap[oldNo] = nextNo;
+        a.account_number = nextNo;
+      }
+    });
+    if (Object.keys(accRemap).length) {
+      db.accountApplications.forEach(function (ap) {
+        if (ap && ap.generated_account_number && accRemap[ap.generated_account_number]) {
+          ap.generated_account_number = accRemap[ap.generated_account_number];
+        }
+      });
+    }
     if (!Array.isArray(db.transactionRequests)) db.transactionRequests = [];
     if (!Array.isArray(db.financeExecutions)) db.financeExecutions = [];
     if (!Array.isArray(db.ledgerEntries)) db.ledgerEntries = [];
@@ -831,6 +848,44 @@
     return db.sessions[token] || null;
   }
 
+  function resolveSigSvc4Loc(productType) {
+    var pt = String(productType || '').toLowerCase();
+    if (pt.indexOf('invest') !== -1) return '0201';
+    if (pt.indexOf('loan') !== -1) return '0203';
+    if (pt.indexOf('cycle') !== -1) return '0204';
+    return '0202';
+  }
+
+  function generateSigAccountNumberLoc(db, productType) {
+    var svc4 = resolveSigSvc4Loc(productType);
+    var used = {};
+    var maxGrp = 1;
+    var maxSeq = 0;
+    var re = new RegExp('^SIG-' + svc4 + '-([0-9]{4})-([0-9]{4})$', 'i');
+    var scan = function (val) {
+      var s = String(val || '').trim().toUpperCase();
+      if (!s) return;
+      used[s] = true;
+      var m = s.match(re);
+      if (m) {
+        var g = Number(m[1]), q = Number(m[2]);
+        if (g > maxGrp || (g === maxGrp && q > maxSeq)) { maxGrp = g; maxSeq = q; }
+      }
+    };
+    (db.accounts || []).forEach(function (a) { scan(a.account_number); });
+    (db.accountApplications || []).forEach(function (ap) { scan(ap.generated_account_number); });
+    var grp = maxGrp || 1;
+    var seq = maxSeq + 1;
+    if (seq > 9999) { grp += 1; seq = 1; }
+    var cand = 'SIG-' + svc4 + '-' + String(grp).padStart(4, '0') + '-' + String(seq).padStart(4, '0');
+    while (used[cand]) {
+      seq += 1;
+      if (seq > 9999) { grp += 1; seq = 1; }
+      cand = 'SIG-' + svc4 + '-' + String(grp).padStart(4, '0') + '-' + String(seq).padStart(4, '0');
+    }
+    return cand;
+  }
+
   function jsonResp(status, data) {
     var text = JSON.stringify(data);
     return {
@@ -843,7 +898,9 @@
         }
       },
       json: function () { return Promise.resolve(data); },
-      text: function () { return Promise.resolve(text); }
+      text: function () { return Promise.resolve(text); },
+      blob: function () { return Promise.resolve(new Blob([text], { type: 'application/json;charset=utf-8' })); },
+      arrayBuffer: function () { return Promise.resolve(new TextEncoder().encode(text).buffer); }
     };
   }
 
@@ -1001,7 +1058,7 @@
     }
 
     if (pathOnly === '/api/public/client-signup' && method === 'POST') {
-      var sgName = String(body.full_legal_name || body.name || '').trim().slice(0, 140);
+      var sgName = String(body.full_legal_name || body.full_name || body.name || '').trim().slice(0, 140);
       var sgPhone = normalizePhone(body.primary_phone || body.phone || '');
       var sgEmail = String(body.email || '').trim().toLowerCase().slice(0, 160);
       var sgLoc = String(body.address_location || body.location || '').trim().slice(0, 180);
@@ -1394,11 +1451,28 @@
       var dMem = db.members.find(function (m) { return m.id === dSess.user_id; });
       if (!dMem) return jsonResp(404, { error: 'Client account not found.' });
       var dAmt = Math.round(Number(body.amount || 0));
-      if (!Number.isFinite(dAmt) || dAmt <= 0) return jsonResp(400, { error: 'Deposit amount must be a positive UGX integer.' });
+      if (!Number.isFinite(dAmt) || dAmt < 1000) return jsonResp(400, { error: 'Deposit amount must be at least UGX 1,000.' });
       var dChanRaw = String(body.channel || 'MOMO').trim().toUpperCase();
       var dChan = dChanRaw === 'CASH' ? 'CASH' : (dChanRaw === 'BANK' ? 'BANK' : 'MOMO');
-      var dRef = String(body.deposit_reference || body.reference || '').trim().slice(0, 120);
-      var dNotes = String(body.notes || body.purpose || 'Client Portal deposit request').trim().slice(0, 400);
+      var dPaySrc = dChan === 'MOMO'
+        ? String(body.payment_phone || body.momo_phone || body.payment_source || '').trim().slice(0, 48)
+        : (dChan === 'BANK' ? String(body.bank_account_no || body.bank_account || body.payment_source || '').trim().slice(0, 64) : '');
+      var dBankNm = String(body.bank_name || '').trim().slice(0, 64);
+      var dRawRef = String(body.deposit_reference || body.reference || '').trim().slice(0, 80);
+      var dRef = (dChan === 'MOMO' && dPaySrc)
+        ? ('MoMo: ' + dPaySrc + (dRawRef ? ' | Ref: ' + dRawRef : '')).slice(0, 120)
+        : (dChan === 'BANK' && dPaySrc)
+          ? ('Bank Acc: ' + (dBankNm ? dBankNm + ' ' : '') + dPaySrc + (dRawRef ? ' | Ref: ' + dRawRef : '')).slice(0, 120)
+          : dRawRef.slice(0, 120);
+      var dNotesBase = String(body.notes || body.purpose || 'Client Portal deposit request').trim().slice(0, 300);
+      var dNotes = dPaySrc
+        ? (dNotesBase + ' (' + (dChan === 'BANK' ? 'Bank Acc No: ' + (dBankNm ? dBankNm + ' - ' : '') : 'MoMo No: ') + dPaySrc + ')').slice(0, 400)
+        : dNotesBase;
+      var matchedAcc = (db.accounts || []).find(function (a) {
+        return Number(a.member_id) === Number(dMem.id) &&
+          ((body.account_id && Number(a.id) === Number(body.account_id)) ||
+           (body.account_number && String(a.account_number) === String(body.account_number)));
+      }) || (db.accounts || []).find(function (a) { return Number(a.member_id) === Number(dMem.id); });
       var dId = nextId(db);
       var dCode = 'SG-DEP-' + String(Date.now()).slice(-5) + String(dId);
       var dReqObj = {
@@ -1407,8 +1481,8 @@
         member_id: dMem.id,
         member_name: dMem.name,
         member_phone: dMem.phone,
-        account_id: body.account_id || null,
-        account_number: '',
+        account_id: (matchedAcc && matchedAcc.id) || body.account_id || null,
+        account_number: (matchedAcc && matchedAcc.account_number) || String(body.account_number || ''),
         service_code: 'secure_savings',
         transaction_type: 'deposit',
         amount: dAmt,
@@ -1431,12 +1505,57 @@
         notif_type: 'deposit_request',
         cycle_name: dCode,
         title: 'Deposit Request Submitted',
-        message: 'Your deposit request (' + dCode + ') for UGX ' + dAmt.toLocaleString('en-US') + ' via ' + dChan + ' is awaiting Admin verification & Finance posting.',
+        message: 'Your deposit request (' + dCode + ') for UGX ' + dAmt.toLocaleString('en-US') + ' via ' + dChan + (dPaySrc ? ' (' + dPaySrc + ')' : '') + ' is awaiting verification & Finance posting.',
         is_read: 0,
         created_at: nowISO()
       });
       saveDb(db);
       return jsonResp(201, { request: dReqObj, ledger_impact: 'NONE', message: 'Deposit request submitted. Balance updates once Admin & Finance confirm receipt.' });
+    }
+
+    if (pathOnly === '/api/member/accounts' && method === 'POST') {
+      var naSess = getSession(db, headers);
+      if (!naSess || naSess.role !== 'member') return jsonResp(401, { error: 'Authentication required.' });
+      var naMem = db.members.find(function (m) { return m.id === naSess.user_id; });
+      if (!naMem) return jsonResp(404, { error: 'Client account not found.' });
+      var naProd = String(body.product_type || 'Secure Savings').trim().slice(0, 80);
+      var naCode = 'APP-' + new Date().getUTCFullYear() + '-' + String(Date.now()).slice(-4) + randomHex(1).toUpperCase();
+      var naApp = {
+        id: nextId(db),
+        application_code: naCode,
+        member_id: naMem.id,
+        duplicate_match_id: naMem.id,
+        full_legal_name: naMem.name,
+        primary_phone: naMem.phone,
+        email: naMem.email || '',
+        address_location: naMem.group_name || 'Kampala',
+        national_id: naMem.national_id || '',
+        occupation: String(body.notes || '').trim().slice(0, 80),
+        product_type: naProd,
+        service_team: naProd.toLowerCase().indexOf('loan') !== -1 ? 'smart_loans' : (naProd.toLowerCase().indexOf('cycle') !== -1 ? 'smart_cycles' : (naProd.toLowerCase().indexOf('invest') !== -1 ? 'investments' : 'savings')),
+        kyc_id_captured: 1,
+        kyc_details_checked: 1,
+        terms_accepted: 1,
+        comm_pref_recorded: 1,
+        sms_opt_in: 1,
+        preferred_channel: 'SMS',
+        status: 'PENDING_MANAGER',
+        signup_source: 'client_portal',
+        created_by_id: 0,
+        created_by_name: naMem.name + ' (Portal)',
+        opening_balance: 0,
+        created_at: nowISO(),
+        updated_at: nowISO()
+      };
+      db.accountApplications.unshift(naApp);
+      saveDb(db);
+      return jsonResp(201, {
+        success: true,
+        application: naApp,
+        application_code: naCode,
+        status: 'PENDING_MANAGER',
+        message: 'Your ' + naProd + ' account request (' + naCode + ') has been submitted for Manager review and SIG account number activation.'
+      });
     }
 
     if (pathOnly === '/api/member/service-requests' && method === 'POST') {
@@ -2006,6 +2125,26 @@
         saveDb(db);
         return jsonResp(201, { application: appObj });
       }
+      var mAccPutLoc = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)$/);
+      if (mAccPutLoc && method === 'PUT') {
+        var updApp = (db.accountApplications || []).find(function (a) { return Number(a.id) === Number(mAccPutLoc[1]); });
+        if (!updApp) return jsonResp(404, { error: 'Application not found.' });
+        if (['DRAFT', 'RETURNED_FOR_CORRECTION'].indexOf(String(updApp.status)) === -1) {
+          return jsonResp(409, { error: 'Only DRAFT or RETURNED_FOR_CORRECTION applications can be edited.' });
+        }
+        var subEdit = Boolean(body.submit);
+        if (body.full_legal_name !== undefined) updApp.full_legal_name = String(body.full_legal_name).trim();
+        if (body.primary_phone !== undefined) updApp.primary_phone = normalizePhone(body.primary_phone);
+        if (body.address_location !== undefined) updApp.address_location = String(body.address_location).trim();
+        if (body.national_id !== undefined) updApp.national_id = String(body.national_id).trim();
+        if (body.occupation !== undefined) updApp.occupation = String(body.occupation).trim();
+        if (body.product_type !== undefined) updApp.product_type = String(body.product_type).trim();
+        if (body.service_team !== undefined) updApp.service_team = String(body.service_team).trim();
+        if (subEdit) updApp.status = 'PENDING_MANAGER';
+        updApp.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { application: updApp });
+      }
       var mAccRevLoc = pathOnly.match(/^\/api\/staff\/account-applications\/(\d+)\/review$/);
       if (mAccRevLoc && method === 'POST') {
         if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
@@ -2018,14 +2157,13 @@
         if ((decApp === 'return' || decApp === 'reject') && rsnApp.length < 4) {
           return jsonResp(400, { error: 'Decision reason is mandatory for return/reject.' });
         }
-        var pfxMap = { 'Secure Savings': 'SAV', 'Current Account': 'SAV', 'Fixed Deposit': 'SAV', Savings: 'SAV', 'Smart Loans': 'LON', Loans: 'LON', 'Smart Investment Opportunities': 'INV', Investment: 'INV', 'Saving Cycles': 'CYC' };
         revApp.status = decApp === 'approve' ? 'APPROVED_PENDING_SETUP' : (decApp === 'return' ? 'RETURNED_FOR_CORRECTION' : 'REJECTED');
         revApp.reviewed_by_id = curStaff.id;
         revApp.reviewed_by_name = curStaff.name;
         revApp.review_reason = rsnApp || 'Approved by Manager';
         revApp.review_feedback = String(body.review_feedback || rsnApp || '');
-        if (decApp === 'approve' && !revApp.generated_account_number) {
-          revApp.generated_account_number = 'SHM-' + (pfxMap[revApp.product_type] || 'SAV') + '-' + String(Math.floor(100000 + Math.random() * 899999));
+        if (decApp === 'approve' && (!revApp.generated_account_number || !/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(revApp.generated_account_number))) {
+          revApp.generated_account_number = generateSigAccountNumberLoc(db, revApp.product_type);
         }
         revApp.updated_at = nowISO();
         saveDb(db);
@@ -2038,6 +2176,12 @@
           return jsonResp(409, { error: 'Application must be Manager-approved before activation.' });
         }
         var actMemId = actApp.member_id;
+        if (!actMemId) {
+          var exMemMatch = (db.members || []).find(function (m) {
+            return normalizePhone(m.phone) === normalizePhone(actApp.primary_phone || '');
+          });
+          if (exMemMatch) actMemId = exMemMatch.id;
+        }
         if (!actMemId) {
           var newMemRow = {
             id: nextId(db),
@@ -2075,6 +2219,99 @@
         saveDb(db);
         return jsonResp(200, { success: true, account: newAccRec });
       }
+      if (pathOnly === '/api/staff/accounts/bulk-import' && method === 'POST') {
+        var biDept = normalizeDeptKey(sRoleNow);
+        if (biDept !== 'operations' && biDept !== 'manager' && !isMdOrAdminRole(sRoleNow)) {
+          return jsonResp(403, { error: 'Only Operations, Manager, or Admin can bulk provision accounts.' });
+        }
+        var biRows = Array.isArray(body.rows) ? body.rows : [];
+        if (!biRows.length) return jsonResp(400, { error: 'Provide at least one row to import.' });
+        var biMode = String(body.mode || 'activate_now').toLowerCase() === 'pending_approval' ? 'pending_approval' : 'activate_now';
+        var biCreated = [];
+        var biErrs = [];
+        var biSkip = 0;
+        biRows.slice(0, 500).forEach(function (r, idx) {
+          var bNm = String(r.full_legal_name || r.full_name || r.name || r.client_name || '').trim();
+          var bPh = normalizePhone(r.primary_phone || r.phone || r.contact || r.mobile || '');
+          var bProd = String(r.product_type || r.product || 'Secure Savings').trim();
+          if (bNm.length < 2 || !bPh || bPh.replace(/\D/g, '').length < 9) {
+            biSkip += 1;
+            biErrs.push({ row: idx + 1, name: bNm, phone: String(r.phone || ''), reason: 'Valid name and phone number required.' });
+            return;
+          }
+          var mFound = (db.members || []).find(function (m) { return normalizePhone(m.phone) === bPh; });
+          if (!mFound) {
+            mFound = {
+              id: nextId(db),
+              name: bNm,
+              phone: bPh,
+              email: String(r.email || '').trim().toLowerCase(),
+              national_id: String(r.national_id || r.nin || '').trim(),
+              group_name: String(r.address_location || r.location || 'Kampala').trim(),
+              passHash: hashLocalPassword(randomHex(8)),
+              status: 'active',
+              balance: 0,
+              joined_date: todayISO()
+            };
+            db.members.unshift(mFound);
+          }
+          var customBi = String(r.account_number || '').trim().toUpperCase();
+          var biAccNo = /^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(customBi) ? customBi : generateSigAccountNumberLoc(db, bProd);
+          var biAppCode = 'APP-' + new Date().getUTCFullYear() + '-B' + String(idx + 1).padStart(3, '0') + randomHex(1).toUpperCase();
+          db.accountApplications.unshift({
+            id: nextId(db),
+            application_code: biAppCode,
+            member_id: mFound.id,
+            full_legal_name: bNm,
+            primary_phone: bPh,
+            email: mFound.email,
+            address_location: mFound.group_name,
+            national_id: mFound.national_id,
+            product_type: bProd,
+            generated_account_number: biMode === 'activate_now' ? biAccNo : '',
+            status: biMode === 'activate_now' ? 'ACTIVE' : 'PENDING_MANAGER',
+            created_by_id: curStaff.id,
+            created_by_name: curStaff.name,
+            created_at: nowISO(),
+            updated_at: nowISO()
+          });
+          if (biMode === 'activate_now') {
+            db.accounts.unshift({
+              id: nextId(db),
+              account_number: biAccNo,
+              member_id: mFound.id,
+              member_phone: bPh,
+              member_name: bNm,
+              product_type: bProd,
+              status: 'ACTIVE',
+              balance: 0,
+              opened_by: curStaff.name,
+              approved_by: curStaff.name,
+              activated_at: nowISO(),
+              created_at: nowISO()
+            });
+          }
+          biCreated.push({
+            member_id: mFound.id,
+            full_legal_name: bNm,
+            primary_phone: bPh,
+            product_type: bProd,
+            account_number: biMode === 'activate_now' ? biAccNo : 'Pending Approval',
+            application_code: biAppCode,
+            status: biMode === 'activate_now' ? 'ACTIVE' : 'PENDING_MANAGER'
+          });
+        });
+        saveDb(db);
+        return jsonResp(201, {
+          success: true,
+          mode: biMode,
+          importedCount: biCreated.length,
+          skippedCount: biSkip,
+          createdAccounts: biCreated,
+          errors: biErrs,
+          message: biCreated.length + ' client account(s) provisioned.'
+        });
+      }
       if (pathOnly === '/api/staff/transaction-requests' && method === 'POST') {
         var txInitDept = normalizeDeptKey(sRoleNow);
         if (txInitDept !== 'operations' && !isMdOrAdminRole(sRoleNow)) {
@@ -2087,23 +2324,36 @@
         var isSimpleTx = txAmtVal <= limSimple;
         var txStatus = body.submit === false ? 'DRAFT' : (isSimpleTx ? 'APPROVED_AWAITING_FINANCE' : 'PENDING');
         var txTier = isSimpleTx ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL';
+        var stCh = String(body.proposed_channel || 'Mobile Money');
+        var stChUp = stCh.toUpperCase();
+        var stSrc = stChUp.indexOf('BANK') !== -1
+          ? String(body.bank_account_no || body.payment_source || '').trim()
+          : (stChUp.indexOf('MOMO') !== -1 || stChUp.indexOf('MOBILE') !== -1 ? String(body.payment_phone || body.payment_source || '').trim() : '');
+        var stRawRef = String(body.intake_reference || '').trim();
+        var stFullRef = stSrc ? ((stChUp.indexOf('BANK') !== -1 ? 'Bank Acc: ' : 'MoMo: ') + stSrc + (stRawRef ? ' | Ref: ' + stRawRef : '')).slice(0, 120) : stRawRef;
+        var stPurpose = String(body.purpose || '');
+        if (stSrc && stPurpose.indexOf(stSrc) === -1) {
+          stPurpose = (stPurpose ? stPurpose + ' ' : '') + '(' + (stChUp.indexOf('BANK') !== -1 ? 'Bank Acc No: ' : 'MoMo No: ') + stSrc + ')';
+        }
+        var memTxMatch = (db.members || []).find(function (m) { return Number(m.id) === Number(body.member_id); });
+        var accTxMatch = (db.accounts || []).find(function (a) { return body.account_id && Number(a.id) === Number(body.account_id); });
         var trObj = {
           id: trId,
           request_code: 'SG-' + new Date().getUTCFullYear() + '-' + String(trId).padStart(5, '0'),
           member_id: Number(body.member_id || 1),
-          member_name: String(body.member_name || 'Member'),
-          member_phone: String(body.member_phone || ''),
-          account_id: body.account_id || null,
-          account_number: String(body.account_number || ''),
+          member_name: String(body.member_name || (memTxMatch && memTxMatch.name) || 'Member'),
+          member_phone: String(body.member_phone || (memTxMatch && memTxMatch.phone) || ''),
+          account_id: body.account_id || (accTxMatch && accTxMatch.id) || null,
+          account_number: String(body.account_number || (accTxMatch && accTxMatch.account_number) || ''),
           service_code: String(body.service_code || 'smart_loans').toLowerCase(),
           service_team: String(body.service_team || 'smart_loans').toLowerCase(),
           transaction_type: String(body.transaction_type || 'loan_disbursement').toLowerCase(),
           amount: txAmtVal,
           routing_tier: txTier,
-          purpose: String(body.purpose || ''),
-          proposed_beneficiary: String(body.proposed_beneficiary || ''),
-          proposed_channel: String(body.proposed_channel || 'Mobile Money'),
-          intake_reference: String(body.intake_reference || ''),
+          purpose: stPurpose,
+          proposed_beneficiary: String(body.proposed_beneficiary || (memTxMatch && memTxMatch.name) || ''),
+          proposed_channel: stCh,
+          intake_reference: stFullRef,
           status: txStatus,
           created_by_id: curStaff.id,
           created_by_name: curStaff.name,
@@ -2114,6 +2364,30 @@
         db.transactionRequests.unshift(trObj);
         saveDb(db);
         return jsonResp(201, { request: trObj, routing_tier: txTier, ledger_impact: 'NONE' });
+      }
+      var mTxPutLoc = pathOnly.match(/^\/api\/staff\/transaction-requests\/(\d+)$/);
+      if (mTxPutLoc && method === 'PUT') {
+        var updTx = (db.transactionRequests || []).find(function (t) { return Number(t.id) === Number(mTxPutLoc[1]); });
+        if (!updTx) return jsonResp(404, { error: 'Transaction request not found.' });
+        if (['DRAFT', 'RETURNED_FOR_CORRECTION'].indexOf(String(updTx.status)) === -1) {
+          return jsonResp(409, { error: 'Only DRAFT or RETURNED_FOR_CORRECTION requests can be modified.' });
+        }
+        var updTxAmt = body.amount !== undefined ? Math.round(Number(body.amount || 0)) : Number(updTx.amount);
+        var limS2 = Number((db.opsLimits && db.opsLimits.finance_simple_tx_limit) || 1000000);
+        var subTxEdit = Boolean(body.submit);
+        var isSimp2 = subTxEdit && updTxAmt <= limS2;
+        updTx.amount = updTxAmt;
+        if (body.purpose !== undefined) updTx.purpose = String(body.purpose).trim();
+        if (body.proposed_beneficiary !== undefined) updTx.proposed_beneficiary = String(body.proposed_beneficiary).trim();
+        if (body.proposed_channel !== undefined) updTx.proposed_channel = String(body.proposed_channel).trim();
+        if (body.intake_reference !== undefined) updTx.intake_reference = String(body.intake_reference).trim();
+        if (subTxEdit) {
+          updTx.status = isSimp2 ? 'APPROVED_AWAITING_FINANCE' : 'PENDING';
+          updTx.routing_tier = isSimp2 ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL';
+        }
+        updTx.updated_at = nowISO();
+        saveDb(db);
+        return jsonResp(200, { request: updTx });
       }
       var mTxDecLoc = pathOnly.match(/^\/api\/staff\/transaction-requests\/(\d+)\/decision$/);
       if (mTxDecLoc && method === 'POST') {
@@ -2524,8 +2798,8 @@
         var expDept = normalizeDeptKey(sRoleNow);
         var expIsMd = isMdOrAdminRole(sRoleNow);
         var allowedByRoleLoc = {
-          operations: ['transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks'],
-          manager: ['transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks', 'audit', 'internal_expenses'],
+          operations: ['ops_summary', 'transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks'],
+          manager: ['ops_summary', 'transactions', 'tx', 'enquiries', 'account_applications', 'appointments', 'deliveries', 'tasks', 'audit', 'internal_expenses'],
           finance: ['ledger', 'receipts', 'executions', 'internal_expenses', 'transactions', 'tx'],
           tech_market: ['cms_summary', 'plans', 'cycles', 'updates', 'hero_slides', 'testimonials']
         };
@@ -2539,6 +2813,7 @@
           audit: db.auditEvents || [],
           tx: db.transactionRequests || [],
           transactions: db.transactionRequests || [],
+          ops_summary: db.transactionRequests || [],
           accounts: db.accounts || [],
           account_applications: db.accountApplications || [],
           appointments: db.scheduledAppointments || [],
@@ -2584,18 +2859,40 @@
       }
       if (pathOnly === '/api/staff/ops/client-lookup' && method === 'GET') {
         var lkDeptLoc = normalizeDeptKey(sRoleNow);
-        if (lkDeptLoc !== 'operations' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Operations client lookup only.' });
-        var rawPhLoc = '';
-        try { rawPhLoc = new URLSearchParams(url.split('?')[1] || '').get('phone') || ''; } catch (_e) {}
-        var cleanPhLoc = normalizePhone(rawPhLoc);
-        if (!cleanPhLoc || cleanPhLoc.length < 9) {
-          return jsonResp(404, { error: 'Wrong details — enter an exact registered client phone number. No support granted.' });
+        if (lkDeptLoc !== 'operations' && lkDeptLoc !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Operations client lookup only.' });
+        var rawQLoc = '';
+        var rawAccQLoc = '';
+        try {
+          var uspLoc = new URLSearchParams(url.split('?')[1] || '');
+          rawQLoc = String(uspLoc.get('q') || uspLoc.get('account') || uspLoc.get('account_number') || uspLoc.get('phone') || '').trim();
+          rawAccQLoc = String(uspLoc.get('account') || uspLoc.get('account_number') || '').trim();
+        } catch (_e) {}
+        var isAccQ = /^S(?:IG|HM)-/i.test(rawQLoc) || Boolean(rawAccQLoc);
+        var cleanPhLoc = normalizePhone(rawQLoc);
+        if (!rawQLoc || (!isAccQ && cleanPhLoc.length < 9 && rawQLoc.length < 6)) {
+          return jsonResp(400, { error: 'Enter a registered Phone Number or SHIMOGY Account Number (e.g. SIG-0202-0001-0001).' });
         }
-        var mLk = db.members.find(function (m) { return normalizePhone(m.phone) === cleanPhLoc; });
-        if (!mLk) return jsonResp(404, { error: 'Wrong details — client phone number does not match any SHIMOGY account. No support granted.' });
-        var ltLk = (db.transactionRequests || []).find(function (t) { return normalizePhone(t.member_phone) === cleanPhLoc; }) || null;
+        var mLk = null;
+        if (isAccQ) {
+          var accLkMatch = (db.accounts || []).find(function (a) {
+            return String(a.account_number || '').trim().toUpperCase() === (rawAccQLoc || rawQLoc).toUpperCase();
+          });
+          if (accLkMatch && accLkMatch.member_id) {
+            mLk = db.members.find(function (m) { return Number(m.id) === Number(accLkMatch.member_id); }) || null;
+          }
+        }
+        if (!mLk && cleanPhLoc.length >= 9) {
+          mLk = db.members.find(function (m) { return normalizePhone(m.phone) === cleanPhLoc; }) || null;
+        }
+        if (!mLk) return jsonResp(404, { verified: false, error: 'No client record matched that Phone Number or Account Number.' });
+        var mLkAccs = (db.accounts || []).filter(function (a) { return Number(a.member_id) === Number(mLk.id); });
+        var ltLk = (db.transactionRequests || []).find(function (t) { return Number(t.member_id) === Number(mLk.id) || normalizePhone(t.member_phone) === normalizePhone(mLk.phone); }) || null;
         return jsonResp(200, {
-          member: { id: mLk.id, name: mLk.name, phone: mLk.phone, balance: mLk.balance || 0 },
+          verified: true,
+          member: { id: mLk.id, name: mLk.name, phone: mLk.phone, status: mLk.status || 'active', balance: mLk.balance || 0 },
+          accounts: mLkAccs.map(function (a) {
+            return { id: a.id, account_number: a.account_number, product_type: a.product_type, status: a.status };
+          }),
           last_transaction: ltLk ? {
             type: ltLk.transaction_type,
             amount: ltLk.amount,
@@ -2609,7 +2906,10 @@
       if (pathOnly === '/api/staff/manager/client-by-account' && method === 'GET') {
         if (normalizeDeptKey(sRoleNow) !== 'manager' && !isMdOrAdminRole(sRoleNow)) return jsonResp(403, { error: 'Manager or MD & Board only.' });
         var accQLoc = '';
-        try { accQLoc = String(new URLSearchParams(url.split('?')[1] || '').get('account_number') || '').trim().toUpperCase(); } catch (_e) {}
+        try {
+          var uspMgr = new URLSearchParams(url.split('?')[1] || '');
+          accQLoc = String(uspMgr.get('account') || uspMgr.get('account_number') || '').trim().toUpperCase();
+        } catch (_e) {}
         if (!accQLoc) return jsonResp(400, { error: 'Account number is required.' });
         var accHit = (db.accounts || []).find(function (a) { return String(a.account_number || '').trim().toUpperCase() === accQLoc; });
         if (!accHit || !accHit.member_id) return jsonResp(404, { error: 'Account number not found.' });
@@ -3984,15 +4284,25 @@
     var retryDelays = [400, 1100];
     return nativeFetch(input, init)
       .then(function (res) {
-        var ct = (res.headers && res.headers.get('content-type')) || '';
-        var isJson = ct.indexOf('application/json') !== -1 || ct.indexOf('application/sql') !== -1;
+        var ct = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+        var disp = ((res.headers && res.headers.get('content-disposition')) || '').toLowerCase();
+        var isApiPayload =
+          ct.indexOf('application/json') !== -1 ||
+          ct.indexOf('application/sql') !== -1 ||
+          ct.indexOf('text/csv') !== -1 ||
+          ct.indexOf('application/msword') !== -1 ||
+          ct.indexOf('application/vnd.ms-excel') !== -1 ||
+          ct.indexOf('application/vnd.openxmlformats') !== -1 ||
+          ct.indexOf('application/pdf') !== -1 ||
+          ct.indexOf('application/octet-stream') !== -1 ||
+          disp.indexOf('attachment') !== -1;
         var shouldRetry = (res.status === 502 || res.status === 503 || res.status === 504) && attempt < retryDelays.length;
         if (shouldRetry) {
           return delayMs(retryDelays[attempt]).then(function () {
             return fetchWithRetry(input, init, attempt + 1);
           });
         }
-        return { res: res, isJson: isJson };
+        return { res: res, isJson: isApiPayload };
       })
       .catch(function (err) {
         if (attempt < retryDelays.length) {

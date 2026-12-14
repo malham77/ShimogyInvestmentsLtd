@@ -1145,10 +1145,10 @@
 
           <div class="ops-split-grid" style="margin-top:20px;">
             <div class="panel-card">
-              <h3>Strict Phone-Verified Client Support Lookup</h3>
-              <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Enter the <strong>exact phone number</strong> provided by the client. Only Account Balance and Last Transaction Details are shown when verified. Wrong details: no support.</p>
+              <h3>Client Verification Lookup (Phone No. or SIG Account No.)</h3>
+              <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:12px;">Enter the client's <strong>registered phone number</strong> or <strong>Account Number (<span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span>)</strong> to verify profile, active accounts, balance, and last transaction.</p>
               <form id="opsPhoneLookupForm" class="search-inline-group" style="margin-bottom:14px;">
-                <input type="tel" id="opsPhoneLookupInput" required placeholder="e.g., 0752000000" aria-label="Client registered phone number" />
+                <input type="text" id="opsPhoneLookupInput" required placeholder="e.g., 0752000000 or SIG-0202-0001-0001" aria-label="Client registered phone number or SIG account number" />
                 <button type="submit" class="btn btn-primary btn-sm">Verify &amp; Check</button>
               </form>
               <div id="opsPhoneLookupResult"></div>
@@ -1214,7 +1214,7 @@
                     <select id="txMemberSelect" required></select>
                   </div>
                   <div class="form-field">
-                    <label for="txAccountSelect">Client Account (SHM-... Optional)</label>
+                    <label for="txAccountSelect">Client Account (SIG-... Optional)</label>
                     <select id="txAccountSelect"><option value="">-- General Member Profile --</option></select>
                   </div>
                 </div>
@@ -1249,6 +1249,20 @@
                       <option value="MOMO">Mobile Money (MTN / Airtel)</option>
                       <option value="BANK">Bank Transfer</option>
                     </select>
+                  </div>
+                </div>
+                <div id="txPaymentPhoneWrap" class="form-field" style="display:none;">
+                  <label for="txPaymentPhoneInput">Mobile Money Phone Number (MTN / Airtel)</label>
+                  <input type="tel" id="txPaymentPhoneInput" placeholder="e.g., 0772000000 or +256752000000" />
+                </div>
+                <div id="txBankAccWrap" class="form-grid" style="display:none;">
+                  <div class="form-field">
+                    <label for="txBankAccInput">Bank Account Number</label>
+                    <input type="text" id="txBankAccInput" class="font-mono-num" placeholder="e.g., 9030012345678" />
+                  </div>
+                  <div class="form-field">
+                    <label for="txBankNameInput">Bank Name (Optional)</label>
+                    <input type="text" id="txBankNameInput" placeholder="e.g., Stanbic Bank, Centenary Bank" />
                   </div>
                 </div>
                 <div class="form-grid">
@@ -1405,7 +1419,7 @@
               </div>
 
               <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
-                <strong>Opening balance: UGX 0.</strong> Activation generates a unique <span class="font-mono-num">SHM-...</span> account number and sends a password-free Welcome SMS containing only the member's name, account number, and portal reminder.
+                <strong>Opening balance: UGX 0.</strong> Activation generates a unique <span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span> account number and sends a password-free Welcome SMS containing only the member's name, account number, and portal reminder.
               </div>
 
               <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -1414,6 +1428,54 @@
                 <button type="button" id="oaCancelEditBtn" class="btn btn-outline" style="display:none;">Cancel Edit</button>
               </div>
             </form>
+          </div>
+
+          <div id="oaBulkImportCard" class="panel-card" style="margin-top:20px;" data-roles="operations,manager,md_board,admin">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+              <div>
+                <h3 style="margin-bottom:4px;">Bulk Account Provisioning (<span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span>) — Upload Excel / CSV or Paste Data</h3>
+                <p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Upload a spreadsheet (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>) or paste rows copied from Excel / Google Sheets to provision multiple <span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span> accounts cleanly.</p>
+              </div>
+              <button type="button" id="oaDownloadTemplateBtn" class="btn btn-outline btn-sm">Download CSV Template</button>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="oaBulkFileInput">Upload Excel or CSV File (.xlsx, .xls, .csv)</label>
+                <input type="file" id="oaBulkFileInput" accept=".xlsx,.xls,.csv,.tsv,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+              </div>
+              <div class="form-field">
+                <label for="oaBulkModeSelect">Provisioning Mode</label>
+                <select id="oaBulkModeSelect">
+                  <option value="activate_now">Activate SIG Accounts Immediately (UGX 0 Opening Balance)</option>
+                  <option value="pending_approval">Queue Applications for Manager Approval First</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="oaBulkPasteInput">Or Paste Client Table Data (CSV or Tab-Separated from Excel)</label>
+              <textarea id="oaBulkPasteInput" rows="4" placeholder="Full Name, Phone, Email, NIN, Location, Occupation, Product Type, Account Number (optional SIG-XXXX-XXXX-XXXX)&#10;Jane Namukasa, 0772112233, jane@example.com, CM90012345ABCD, Kampala, Trader, Secure Savings,"></textarea>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <button type="button" id="oaParseBulkBtn" class="btn btn-outline btn-sm">Parse &amp; Preview Rows</button>
+              <button type="button" id="oaClearBulkBtn" class="btn btn-outline btn-sm">Clear Batch</button>
+            </div>
+
+            <div id="oaBulkPreviewWrap" style="display:none;margin-top:16px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                <div id="oaBulkValidationSummary" style="font-size:0.86rem;font-weight:600;"></div>
+                <button type="button" id="oaSubmitBulkBtn" class="btn btn-primary btn-sm">Provision Valid Accounts Batch</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>#</th><th>Full Name</th><th>Phone</th><th>Email / NIN</th><th>Location</th><th>Product</th><th>SIG Account #</th><th>Status</th></tr></thead>
+                  <tbody id="oaBulkPreviewBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div id="oaBulkResultBox" style="margin-top:12px;"></div>
           </div>
 
           <div class="panel-card" style="margin-top:20px;">
@@ -1514,10 +1576,10 @@
 
           <div id="mgr-sub-lookup" class="subtab-panel">
             <div class="panel-card">
-              <h2>Full Client Profile Lookup by Account Number (<span class="font-mono-num">SHM-...</span>)</h2>
+              <h2>Full Client Profile Lookup by Account Number (<span class="font-mono-num">SIG-...</span>)</h2>
               <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">Search any SHIMOGY Account Number to inspect full client profile, linked accounts, investments, savings, loans, cycles, receipts, and appointments.</p>
               <form id="mgrAccLookupForm" class="search-inline-group" style="margin-bottom:16px;">
-                <input type="text" id="mgrAccLookupInput" required placeholder="Enter Account No., e.g. SHM-SAV-000181" class="font-mono-num" aria-label="Account Number" />
+                <input type="text" id="mgrAccLookupInput" required placeholder="Enter Account No., e.g. SIG-0202-0001-0001" class="font-mono-num" aria-label="Account Number" />
                 <button type="submit" class="btn btn-primary btn-sm">Search Full Details</button>
               </form>
               <div id="mgrAccLookupResult"></div>
@@ -2185,7 +2247,7 @@
                     </select>
                   </div>
                   <div class="form-field"><label for="brSubject">Subject</label><input type="text" id="brSubject" required placeholder="Clear title of issue, request, or campaign memo" /></div>
-                  <div class="form-field"><label for="brReference">Reference Code (Optional: REQ-..., ACC-..., SHM-R-...)</label><input type="text" id="brReference" placeholder="Optional tracking code" /></div>
+                  <div class="form-field"><label for="brReference">Reference Code (Optional: REQ-..., APP-..., SIG-...)</label><input type="text" id="brReference" placeholder="Optional tracking code" /></div>
                 </div>
                 <div class="form-field"><label for="brMessage">Message / Operational Action Required</label><textarea id="brMessage" rows="4" required placeholder="State context cleanly for the target department..."></textarea></div>
                 <button type="submit" class="btn btn-primary">Post to Board Room</button>
@@ -2268,7 +2330,7 @@
               </div>
               <form id="staffChatForm" class="wa-chat-composer">
                 <div class="wa-composer-extras">
-                  <input type="text" id="staffChatRefInput" maxlength="80" placeholder="Optional Ref (e.g. REQ-102, SHM-R-...)" aria-label="Optional reference code" />
+                  <input type="text" id="staffChatRefInput" maxlength="80" placeholder="Optional Ref (e.g. REQ-102, SIG-0202-...)" aria-label="Optional reference code" />
                   <label for="staffChatImageInput" class="btn btn-outline btn-sm" style="cursor:pointer;margin:0;">Attach Image</label>
                   <input type="file" id="staffChatImageInput" accept="image/*" style="display:none;" />
                   <span id="staffChatAttachmentBadge" style="display:none;align-items:center;gap:6px;font-size:0.78rem;color:var(--success-text);font-weight:600;">
@@ -2619,14 +2681,15 @@
     </div>
   </div>
 
-  <script defer src="js/firebase-bridge.js?v=20261212d"></script>
-  <script defer src="js/runtime-config.js?v=20261212d"></script>
-  <script defer src="js/supabase-bridge.js?v=20261212d"></script>
-  <script defer src="js/standalone-db.js?v=20261212d"></script>
-  <script defer src="js/site.js?v=20261212d"></script>
-  <script defer src="js/pwa.js?v=20261212d"></script>
+  <script defer src="js/firebase-bridge.js?v=20261214a"></script>
+  <script defer src="js/runtime-config.js?v=20261214a"></script>
+  <script defer src="js/supabase-bridge.js?v=20261214a"></script>
+  <script defer src="js/standalone-db.js?v=20261214a"></script>
+  <script defer src="js/site.js?v=20261214a"></script>
+  <script defer src="js/pwa.js?v=20261214a"></script>
   <script defer src="js/chart.umd.min.js"></script>
   <script defer src="js/jspdf.umd.min.js"></script>
-  <script defer src="js/admin.js?v=20261212d"></script>
+  <script defer src="js/xlsx.full.min.js?v=20261214a"></script>
+  <script defer src="js/admin.js?v=20261214a"></script>
 </body>
 </html>

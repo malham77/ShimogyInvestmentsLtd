@@ -1017,7 +1017,7 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     returns_date: inv.returns_date || computeReturnsDate(String(inv.created_at || todayISO()), String(inv.duration || '60 Days'))
   }));
 
-  const [rawAccounts, rawReceipts, commConsent, rawTxRequests, rawServiceRequests] = await Promise.all([
+  const [rawAccounts, rawReceipts, commConsent, rawTxRequests, rawServiceRequests, rawAccountApps] = await Promise.all([
     db.all('SELECT * FROM accounts WHERE member_id = ? ORDER BY id DESC', [memberId]),
     db.all("SELECT * FROM receipts WHERE member_id = ? AND status IN ('EXECUTED_POSTED', 'REVERSED') ORDER BY id DESC LIMIT 40", [memberId]),
     db.get('SELECT * FROM communications_consent WHERE member_id = ? OR phone = ? LIMIT 1', [memberId, matchPhone]),
@@ -1026,7 +1026,11 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
       matchPhone,
       phone,
       normSelfPhone
-    ])
+    ]),
+    db.all(
+      "SELECT id, application_code, product_type, status, generated_account_number, review_feedback, review_reason, created_at, updated_at FROM account_applications WHERE member_id = ? OR (? <> '' AND (primary_phone = ? OR primary_phone = ?)) ORDER BY id DESC LIMIT 20",
+      [memberId, matchPhone, phone, normSelfPhone]
+    )
   ]);
 
   const profile: Record<string, any> = {
@@ -1040,6 +1044,7 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     receipts: rawReceipts,
     transaction_requests: rawTxRequests,
     service_requests: rawServiceRequests,
+    account_applications: rawAccountApps,
     comm_consent: commConsent || {
       phone: member.phone,
       sms_opt_in: 1,
@@ -3185,8 +3190,37 @@ app.post(
 
     const rawChan = String(b.channel || 'MOMO').trim().toUpperCase();
     const proposedChannel = rawChan === 'CASH' ? 'CASH' : rawChan === 'BANK' ? 'BANK' : 'MOMO';
-    const intakeRef = String(b.reference || b.intake_reference || '').trim().slice(0, 120);
-    const notes = String(b.notes || b.purpose || 'Client Portal deposit request').trim().slice(0, 400);
+    const paymentPhone = String(b.payment_phone || b.momo_phone || '').trim().slice(0, 48);
+    const bankAccountNo = String(b.bank_account_no || b.bank_account || '').trim().slice(0, 64);
+    const bankName = String(b.bank_name || '').trim().slice(0, 64);
+    const paySrc = proposedChannel === 'MOMO'
+      ? (paymentPhone || String(b.payment_source || '').trim().slice(0, 64))
+      : proposedChannel === 'BANK'
+        ? (bankAccountNo || String(b.payment_source || '').trim().slice(0, 64))
+        : '';
+    if (proposedChannel === 'MOMO' && (paymentPhone || b.payment_source) && paySrc.replace(/\D/g, '').length < 9) {
+      res.status(400).json({ error: 'Enter a valid Mobile Money phone number for this deposit.' });
+      return;
+    }
+    if (proposedChannel === 'BANK' && (bankAccountNo || b.payment_source) && paySrc.replace(/[^A-Za-z0-9-]/g, '').length < 5) {
+      res.status(400).json({ error: 'Enter a valid Bank Account Number for this bank deposit.' });
+      return;
+    }
+
+    const rawRef = String(b.reference || b.intake_reference || '').trim().slice(0, 80);
+    const intakeRef = proposedChannel === 'MOMO' && paySrc
+      ? (rawRef ? `MoMo: ${paySrc} | Ref: ${rawRef}` : `MoMo: ${paySrc}`).slice(0, 120)
+      : proposedChannel === 'BANK' && paySrc
+        ? (rawRef ? `Bank Acc: ${bankName ? bankName + ' ' : ''}${paySrc} | Ref: ${rawRef}` : `Bank Acc: ${bankName ? bankName + ' ' : ''}${paySrc}`).slice(0, 120)
+        : rawRef.slice(0, 120);
+
+    const baseNotes = String(b.notes || b.purpose || 'Client Portal deposit request').trim().slice(0, 300);
+    const notes = proposedChannel === 'MOMO' && paySrc
+      ? `${baseNotes} (MoMo No: ${paySrc})`.slice(0, 400)
+      : proposedChannel === 'BANK' && paySrc
+        ? `${baseNotes} (Bank Acc No: ${bankName ? bankName + ' - ' : ''}${paySrc})`.slice(0, 400)
+        : baseNotes.slice(0, 400);
+
     const reqCode = `SG-DEP-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
     const now = nowTimestampISO();
 
@@ -3220,7 +3254,7 @@ app.post(
         member.phone,
         reqCode,
         'Deposit Request Submitted',
-        `Your deposit notification (${reqCode}) for UGX ${amountNum.toLocaleString('en-US')} via ${proposedChannel} is awaiting Manager verification & Finance posting.`
+        `Your deposit notification (${reqCode}) for UGX ${amountNum.toLocaleString('en-US')} via ${proposedChannel}${paySrc ? ` (${paySrc})` : ''} is awaiting verification & Finance posting.`
       ]
     );
 
@@ -3238,6 +3272,74 @@ app.post(
       request: created,
       ledger_impact: 'NONE',
       message: 'Deposit request recorded. Your balance will update as soon as Finance verifies and posts the payment.'
+    });
+  })
+);
+
+// Client Portal Request Additional SHIMOGY Account (SIG-XXXX-XXXX-XXXX issued on Manager approval & activation)
+app.post(
+  '/api/member/accounts',
+  submitLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const requestedProduct = String(b.product_type || 'Secure Savings').trim().slice(0, 80);
+    const validProduct = ACCOUNT_PRODUCT_PREFIX[requestedProduct] ? requestedProduct : 'Secure Savings';
+    const notes = String(b.notes || b.purpose || '').trim().slice(0, 80);
+    const serviceTeam = deriveServiceTeam(validProduct, '', b.service_team);
+    const appCode = `APP-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+
+    const info = await db.run(
+      `INSERT INTO account_applications
+       (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, email, address_location, national_id, occupation, product_type, service_team,
+        kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, sms_opt_in, preferred_channel,
+        status, created_by_id, created_by_name, auth_provider, signup_source, opening_balance, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 'SMS', 'PENDING_MANAGER', 0, ?, 'portal', 'client_portal', 0, ?, ?)`,
+      [
+        appCode,
+        member.id,
+        member.id,
+        String(member.name || 'SHIMOGY Client'),
+        String(member.phone || ''),
+        String(member.email || ''),
+        String(member.group_name || 'Kampala'),
+        String(member.national_id || ''),
+        notes,
+        validProduct,
+        serviceTeam,
+        `${member.name || 'Client'} (Portal)`,
+        now,
+        now
+      ]
+    );
+
+    await logAuditEvent(
+      { id: Number(member.id), name: String(member.name), role: 'member' },
+      'CLIENT_NEW_ACCOUNT_REQUESTED',
+      'account_applications',
+      appCode,
+      '',
+      { product_type: validProduct, service_team: serviceTeam }
+    );
+
+    const created = await db.get('SELECT * FROM account_applications WHERE id = ?', [info.lastInsertRowid]);
+    res.status(201).json({
+      success: true,
+      application: created,
+      application_code: appCode,
+      status: 'PENDING_MANAGER',
+      message: `Your ${validProduct} account request (${appCode}) has been submitted for Manager review and SIG account number activation.`
     });
   })
 );
@@ -4537,7 +4639,13 @@ app.get(
         ? db.all(
             'SELECT id, name, phone, group_name, balance, total_invested, status, age_verified, national_id, email, joined_date, created_at, password_updated_at, password_changed_by FROM members ORDER BY id DESC'
           )
-        : Promise.resolve([]),
+        : dept === 'manager'
+          ? db.all(
+              "SELECT id, name, phone, email, national_id, balance, total_invested, group_name, status, created_at FROM members ORDER BY id DESC"
+            )
+          : dept === 'operations'
+            ? db.all('SELECT id, name, phone, status, group_name, created_at FROM members ORDER BY id DESC')
+            : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM investments ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM savings ORDER BY id DESC') : Promise.resolve([]),
       isMdAdmin ? db.all('SELECT * FROM loans ORDER BY id DESC') : Promise.resolve([]),
@@ -6543,8 +6651,8 @@ function containsSensitiveBulkData(body: string): string | null {
   const credErr = containsCredentialLeak(body);
   if (credErr) return credErr;
   const txt = String(body || '');
-  if (/SHM-(?:SAV|LON|INV|CYC|R)-\d{4,}/i.test(txt)) {
-    return 'Full account numbers or receipt numbers (SHM-...) cannot be sent in bulk SMS.';
+  if (/SHM-(?:SAV|LON|INV|CYC|R)-\d{4,}/i.test(txt) || /SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/i.test(txt)) {
+    return 'Full account numbers or receipt numbers (SIG-...) cannot be sent in bulk SMS.';
   }
   if (/\b(?:UGX|USH)\s*[\d,]{4,}/i.test(txt)) {
     return 'Specific UGX balances or loan amounts cannot be sent in bulk SMS.';
@@ -6563,21 +6671,56 @@ function csvCell(v: unknown): string {
   return '"' + s.replace(/"/g, '""') + '"';
 }
 
+function resolveSigAccountServiceCode(productType: string): string {
+  const pt = String(productType || '').toLowerCase();
+  if (pt.includes('invest')) return '0201';
+  if (pt.includes('loan')) return '0203';
+  if (pt.includes('cycle')) return '0204';
+  return '0202';
+}
+
 async function generateUniqueAccountNumber(productType: string, runner: { get: typeof db.get; all: typeof db.all }): Promise<string> {
-  const prefix = ACCOUNT_PRODUCT_PREFIX[productType] || 'SAV';
-  const rows = await runner.all<{ account_number: string }>(
-    'SELECT account_number FROM accounts WHERE account_number LIKE ?',
-    [`SHM-${prefix}-%`]
-  );
-  let maxSeq = 180;
-  for (const r of rows) {
-    const m = String(r.account_number || '').match(/(\d+)$/);
+  const svc4 = resolveSigAccountServiceCode(productType);
+  const [accRows, appRows] = await Promise.all([
+    runner.all<{ account_number: string }>("SELECT account_number FROM accounts WHERE account_number LIKE 'SIG-%'"),
+    runner.all<{ generated_account_number: string }>("SELECT generated_account_number FROM account_applications WHERE generated_account_number LIKE 'SIG-%'")
+  ]);
+  const used = new Set<string>();
+  let maxGrp = 1;
+  let maxSeq = 0;
+  const sigRe = new RegExp(`^SIG-${svc4}-([0-9]{4})-([0-9]{4})$`, 'i');
+  for (const r of [...accRows.map((x) => x.account_number), ...appRows.map((x) => x.generated_account_number)]) {
+    const code = String(r || '').trim().toUpperCase();
+    if (!code) continue;
+    used.add(code);
+    const m = code.match(sigRe);
     if (m) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+      const grp = Number(m[1]);
+      const seq = Number(m[2]);
+      if (Number.isFinite(grp) && Number.isFinite(seq)) {
+        if (grp > maxGrp || (grp === maxGrp && seq > maxSeq)) {
+          maxGrp = grp;
+          maxSeq = seq;
+        }
+      }
     }
   }
-  return `SHM-${prefix}-${String(maxSeq + 1).padStart(6, '0')}`;
+  let nextGrp = maxGrp || 1;
+  let nextSeq = maxSeq + 1;
+  if (nextSeq > 9999) {
+    nextGrp += 1;
+    nextSeq = 1;
+  }
+  let candidate = `SIG-${svc4}-${String(nextGrp).padStart(4, '0')}-${String(nextSeq).padStart(4, '0')}`;
+  while (used.has(candidate)) {
+    nextSeq += 1;
+    if (nextSeq > 9999) {
+      nextGrp += 1;
+      nextSeq = 1;
+    }
+    candidate = `SIG-${svc4}-${String(nextGrp).padStart(4, '0')}-${String(nextSeq).padStart(4, '0')}`;
+  }
+  return candidate;
 }
 
 function resolveSigServiceCode(serviceCode?: unknown, transactionType?: unknown): string {
@@ -7809,7 +7952,8 @@ app.post(
     const overrideReason = String(b.override_reason || '').trim();
     const isSelfManager = normalizeDepartmentKey(session.role) === 'manager' && Number(existing.created_by_id) === Number(session.user_id);
 
-    if (Number(existing.created_by_id) === Number(session.user_id) && !isSelfManager) {
+    const isPortalSignup = ['self_signup', 'client_portal'].includes(String(existing.signup_source || ''));
+    if (Number(existing.created_by_id) === Number(session.user_id) && !isSelfManager && !isPortalSignup) {
       if (!isMdOrAdmin(session.role) || overrideReason.length < 8) {
         res.status(403).json({
           error: 'Separation of duties: You cannot review an account application you initiated.'
@@ -7831,7 +7975,7 @@ app.post(
     let generatedAccNo = String(existing.generated_account_number || '');
     if (decision === 'return') nextStatus = 'RETURNED_FOR_CORRECTION';
     else if (decision === 'reject') nextStatus = 'REJECTED';
-    else if (!generatedAccNo) {
+    else if (!generatedAccNo || !/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(generatedAccNo)) {
       generatedAccNo = await generateUniqueAccountNumber(String(existing.product_type), db);
     }
 
@@ -7882,7 +8026,7 @@ app.post(
       res.status(409).json({ error: 'Application must be Manager-approved (APPROVED_PENDING_SETUP) before activation.' });
       return;
     }
-    const isSelfSignup = String(appRow.signup_source || '') === 'self_signup';
+    const isSelfSignup = ['self_signup', 'client_portal'].includes(String(appRow.signup_source || ''));
     if (
       (!isSelfSignup &&
         (!appRow.kyc_id_captured ||
@@ -8081,8 +8225,26 @@ app.post(
     const now = nowTimestampISO();
     const session = req.authSession!;
 
-    // Optional intake reference only when routing rule permits (never required at initiation)
-    const intakeRef = String(b.intake_reference || '').trim().slice(0, 120);
+    // Optional intake reference + dynamic MoMo phone / Bank Account source
+    const rawChan = String(b.proposed_channel || 'MOMO').trim();
+    const chanUpper = rawChan.toUpperCase();
+    const rawPayPhone = String(b.payment_phone || b.momo_phone || '').trim().slice(0, 48);
+    const rawBankAcc = String(b.bank_account_no || b.bank_account || '').trim().slice(0, 64);
+    const rawBankName = String(b.bank_name || '').trim().slice(0, 64);
+    const paySrc = chanUpper.includes('MOMO') || chanUpper.includes('MOBILE')
+      ? (rawPayPhone || String(b.payment_source || '').trim().slice(0, 64))
+      : chanUpper.includes('BANK')
+        ? (rawBankAcc || String(b.payment_source || '').trim().slice(0, 64))
+        : '';
+
+    const rawIntakeRef = String(b.intake_reference || '').trim().slice(0, 80);
+    const intakeRef = paySrc
+      ? ((chanUpper.includes('BANK') ? `Bank Acc: ${rawBankName ? rawBankName + ' ' : ''}${paySrc}` : `MoMo: ${paySrc}`) + (rawIntakeRef ? ` | Ref: ${rawIntakeRef}` : '')).slice(0, 120)
+      : rawIntakeRef.slice(0, 120);
+    const basePurpose = String(b.purpose || '').trim().slice(0, 320);
+    const fullPurpose = paySrc
+      ? `${basePurpose}${basePurpose ? ' ' : ''}(${chanUpper.includes('BANK') ? 'Bank Acc No: ' + (rawBankName ? rawBankName + ' - ' : '') : 'MoMo No: '}${paySrc})`.slice(0, 400)
+      : basePurpose;
 
     const info = await db.run(
       `INSERT INTO transaction_requests
@@ -8100,9 +8262,9 @@ app.post(
         routingTier,
         transactionType,
         amountNum,
-        String(b.purpose || '').trim().slice(0, 400),
+        fullPurpose,
         String(b.proposed_beneficiary || member.name || '').trim().slice(0, 160),
-        String(b.proposed_channel || 'Mobile Money').trim().slice(0, 60),
+        rawChan.slice(0, 60) || 'Mobile Money',
         intakeRef,
         JSON.stringify(docs),
         status,
@@ -8170,6 +8332,17 @@ app.put(
         : 'PENDING';
     const nextTier = isSimpleDirect ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL_REQUIRED';
     const nextTeam = deriveServiceTeam(existing.service_code, existing.transaction_type, b.service_team ?? existing.service_team);
+    const nextChannel = String(b.proposed_channel ?? existing.proposed_channel).trim().slice(0, 60);
+    const chanUpper = nextChannel.toUpperCase();
+    const paySrc = chanUpper.includes('BANK')
+      ? String(b.bank_account_no || b.payment_source || '').trim().slice(0, 64)
+      : chanUpper.includes('MOMO') || chanUpper.includes('MOBILE')
+        ? String(b.payment_phone || b.payment_source || '').trim().slice(0, 48)
+        : '';
+    const rawIntakeRef = String(b.intake_reference ?? existing.intake_reference).trim().slice(0, 80);
+    const nextIntakeRef = paySrc && !rawIntakeRef.includes(paySrc)
+      ? (`${chanUpper.includes('BANK') ? 'Bank Acc' : 'MoMo'}: ${paySrc}${rawIntakeRef ? ' | Ref: ' + rawIntakeRef : ''}`).slice(0, 120)
+      : String(b.intake_reference ?? existing.intake_reference).trim().slice(0, 120);
     const now = nowTimestampISO();
     await db.run(
       `UPDATE transaction_requests
@@ -8181,8 +8354,8 @@ app.put(
         nextTier,
         String(b.purpose ?? existing.purpose).trim().slice(0, 400),
         String(b.proposed_beneficiary ?? existing.proposed_beneficiary).trim().slice(0, 160),
-        String(b.proposed_channel ?? existing.proposed_channel).trim().slice(0, 60),
-        String(b.intake_reference ?? existing.intake_reference).trim().slice(0, 120),
+        nextChannel,
+        nextIntakeRef,
         nextStatus,
         nextTier,
         nextTier,
@@ -8199,6 +8372,198 @@ app.put(
     );
     const updated = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [id]);
     res.json({ request: updated });
+  })
+);
+
+// Bulk Account Provisioning (Excel/CSV Upload or Paste -> SIG-XXXX-XXXX-XXXX)
+app.post(
+  '/api/staff/accounts/bulk-import',
+  requireStaffRole('operations', 'manager', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const rowsInput = Array.isArray(b.rows) ? b.rows : [];
+    if (!rowsInput.length) {
+      res.status(400).json({ error: 'Provide at least one parsed row to import.' });
+      return;
+    }
+    if (rowsInput.length > 500) {
+      res.status(400).json({ error: 'Bulk import supports up to 500 client accounts per batch.' });
+      return;
+    }
+    const mode = String(b.mode || 'activate_now').trim().toLowerCase() === 'pending_approval' ? 'pending_approval' : 'activate_now';
+    const session = req.authSession!;
+    const now = nowTimestampISO();
+    const today = todayISO();
+
+    const createdAccounts: Array<Record<string, any>> = [];
+    const errors: Array<{ row: number; name: string; phone: string; reason: string }> = [];
+    let skippedCount = 0;
+
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < rowsInput.length; i++) {
+        const raw = rowsInput[i] || {};
+        const name = String(raw.full_legal_name || raw.full_name || raw.name || raw.client_name || '').trim().slice(0, 140);
+        const rawPhone = String(raw.primary_phone || raw.phone || raw.contact || raw.mobile || '').trim();
+        const phone = normalizePhone(rawPhone);
+        const email = String(raw.email || '').trim().toLowerCase().slice(0, 160);
+        const nationalId = String(raw.national_id || raw.nin || '').trim().slice(0, 48);
+        const location = String(raw.address_location || raw.location || raw.address || 'Kampala').trim().slice(0, 180);
+        const occupation = String(raw.occupation || '').trim().slice(0, 80);
+        const rawProduct = String(raw.product_type || raw.product || 'Secure Savings').trim();
+        const productType = ACCOUNT_PRODUCT_PREFIX[rawProduct] ? rawProduct : 'Secure Savings';
+        const serviceTeam = deriveServiceTeam(productType, '', raw.service_team);
+        const customAcc = String(raw.account_number || '').trim().toUpperCase();
+
+        if (name.length < 2 || !phone || phone.replace(/\D/g, '').length < 9) {
+          errors.push({ row: i + 1, name, phone: rawPhone, reason: 'Valid Full Legal Name and Phone Number (min 9 digits) are required.' });
+          skippedCount += 1;
+          continue;
+        }
+
+        let memberRow = await tx.get<Record<string, any>>(
+          "SELECT * FROM members WHERE phone = ? OR (? <> '' AND lower(trim(email)) = lower(?)) LIMIT 1",
+          [phone, email, email]
+        );
+        let memberId = memberRow ? Number(memberRow.id) : 0;
+
+        if (memberId) {
+          const dupSameProd = await tx.get<{ account_number: string }>(
+            'SELECT account_number FROM accounts WHERE member_id = ? AND lower(trim(product_type)) = lower(?) LIMIT 1',
+            [memberId, productType]
+          );
+          if (dupSameProd && !customAcc) {
+            errors.push({
+              row: i + 1,
+              name,
+              phone,
+              reason: `Client already holds an active ${productType} account (${dupSameProd.account_number}).`
+            });
+            skippedCount += 1;
+            continue;
+          }
+        }
+
+        let accNo = /^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(customAcc) ? customAcc : '';
+        if (accNo) {
+          const existsAcc = await tx.get('SELECT id FROM accounts WHERE UPPER(account_number) = UPPER(?) LIMIT 1', [accNo]);
+          if (existsAcc) accNo = '';
+        }
+        if (!accNo) {
+          accNo = await generateUniqueAccountNumber(productType, tx);
+        }
+
+        if (!memberId) {
+          const tempPass = crypto.randomBytes(24).toString('hex');
+          const mInfo = await tx.run(
+            `INSERT INTO members (name, phone, email, national_id, password_hash, pg_pass_hash, status, group_name, joined_date, notes)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+            [
+              name,
+              phone,
+              email,
+              nationalId,
+              hashPassword(tempPass),
+              hashPgPassword(tempPass),
+              location,
+              today,
+              `Bulk provisioned by ${session.staff_name || session.identifier}`
+            ]
+          );
+          memberId = Number(mInfo.lastInsertRowid);
+        }
+
+        const appCode = `APP-${new Date().getUTCFullYear()}-B${String(i + 1).padStart(3, '0')}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const appStatus = mode === 'activate_now' ? 'ACTIVE' : 'PENDING_MANAGER';
+
+        await tx.run(
+          `INSERT INTO account_applications
+           (application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, email, address_location, national_id, occupation, product_type, service_team,
+            kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded, sms_opt_in, preferred_channel,
+            generated_account_number, reviewed_by_id, reviewed_by_name, review_reason, status, created_by_id, created_by_name, signup_source, opening_balance, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 'SMS', ?, ?, ?, ?, ?, ?, ?, 'bulk_import', 0, ?, ?)`,
+          [
+            appCode,
+            memberId,
+            memberId,
+            name,
+            phone,
+            email,
+            location,
+            nationalId,
+            occupation,
+            productType,
+            serviceTeam,
+            mode === 'activate_now' ? accNo : '',
+            mode === 'activate_now' ? Number(session.user_id) : null,
+            mode === 'activate_now' ? String(session.staff_name || session.identifier) : '',
+            mode === 'activate_now' ? 'Bulk spreadsheet account provisioning' : '',
+            appStatus,
+            Number(session.user_id),
+            String(session.staff_name || session.identifier),
+            now,
+            now
+          ]
+        );
+
+        if (mode === 'activate_now') {
+          await tx.run(
+            `INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?, ?, ?)
+             ON CONFLICT(account_number) DO NOTHING`,
+            [
+              accNo,
+              memberId,
+              phone,
+              name,
+              productType,
+              String(session.staff_name || session.identifier),
+              String(session.staff_name || session.identifier),
+              now,
+              now
+            ]
+          );
+
+          await tx.run(
+            `INSERT INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out, updated_at)
+             VALUES (?, ?, ?, 1, 0, 1, 'SMS', 0, ?)
+             ON CONFLICT(phone) DO UPDATE SET
+               member_id = excluded.member_id,
+               member_name = excluded.member_name,
+               updated_at = excluded.updated_at`,
+            [phone, memberId, name, now]
+          );
+        }
+
+        createdAccounts.push({
+          member_id: memberId,
+          full_legal_name: name,
+          primary_phone: phone,
+          product_type: productType,
+          account_number: mode === 'activate_now' ? accNo : 'Pending Approval',
+          application_code: appCode,
+          status: appStatus
+        });
+      }
+    });
+
+    await logAuditEvent(
+      { id: session.user_id, name: session.staff_name, role: session.role },
+      'BULK_ACCOUNT_IMPORT',
+      'accounts',
+      `BATCH-${createdAccounts.length}`,
+      '',
+      { mode, importedCount: createdAccounts.length, skippedCount }
+    );
+
+    res.status(201).json({
+      success: true,
+      mode,
+      importedCount: createdAccounts.length,
+      skippedCount,
+      createdAccounts,
+      errors,
+      message: `${createdAccounts.length} client account(s) ${mode === 'activate_now' ? 'provisioned with SIG numbers' : 'queued for Manager approval'}${skippedCount ? ` (${skippedCount} skipped)` : ''}.`
+    });
   })
 );
 
@@ -8973,30 +9338,54 @@ app.post(
   })
 );
 
-// 7b. Operations Phone-Verified Client Support Lookup (Strict: Exact Phone -> Balance + Last Tx Only)
+// 7b. Operations Verified Client Support Lookup (Phone OR SIG/SHM Account Number -> Balance + Accounts + Last Tx)
 app.get(
   '/api/staff/ops/client-lookup',
   requireStaffRole('operations', 'manager', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
-    const rawPhone = String(req.query.phone || '').trim();
-    const normPhone = normalizePhone(rawPhone);
-    if (!rawPhone || normPhone.replace(/\D/g, '').length < 9) {
-      res.status(400).json({ error: 'Enter the exact registered phone number provided by the client.' });
+    const rawQuery = String(req.query.q || req.query.account || req.query.account_number || req.query.phone || '').trim();
+    const rawAccQuery = String(req.query.account || req.query.account_number || '').trim();
+    const looksLikeAcc = /^S(?:IG|HM)-/i.test(rawQuery) || Boolean(rawAccQuery);
+    const normPhone = normalizePhone(rawQuery);
+
+    if (!rawQuery || (!looksLikeAcc && normPhone.replace(/\D/g, '').length < 9 && rawQuery.length < 6)) {
+      res.status(400).json({ error: 'Enter a registered Phone Number or SHIMOGY Account Number (e.g. SIG-0202-0001-0001).' });
       return;
     }
-    const member = await db.get<Record<string, any>>(
-      'SELECT id, name, phone, balance, status FROM members WHERE phone = ? OR phone = ? LIMIT 1',
-      [normPhone, rawPhone]
-    );
+
+    let member: Record<string, any> | undefined;
+    if (looksLikeAcc) {
+      const accMatch = await db.get<Record<string, any>>(
+        'SELECT member_id FROM accounts WHERE UPPER(account_number) = UPPER(?) LIMIT 1',
+        [rawAccQuery || rawQuery]
+      );
+      if (accMatch && accMatch.member_id) {
+        member = await db.get<Record<string, any>>(
+          'SELECT id, name, phone, balance, status FROM members WHERE id = ? LIMIT 1',
+          [accMatch.member_id]
+        );
+      }
+    }
+    if (!member && normPhone.replace(/\D/g, '').length >= 9) {
+      member = await db.get<Record<string, any>>(
+        'SELECT id, name, phone, balance, status FROM members WHERE phone = ? OR phone = ? LIMIT 1',
+        [normPhone, rawQuery]
+      );
+    }
+
     if (!member) {
       res.status(404).json({
         verified: false,
-        error: 'Wrong phone details — no support can be provided without a matching registered client phone number.'
+        error: 'No client record matched that Phone Number or Account Number.'
       });
       return;
     }
 
-    const [latestLedger, latestReceipt, latestTxReq] = await Promise.all([
+    const [clientAccounts, latestLedger, latestReceipt, latestTxReq] = await Promise.all([
+      db.all<Record<string, any>>(
+        'SELECT id, account_number, product_type, status, balance FROM accounts WHERE member_id = ? ORDER BY id DESC',
+        [member.id]
+      ),
       db.get<Record<string, any>>(
         'SELECT entry_code, transaction_type, direction, amount, posted_at, ledger_bucket FROM ledger_entries WHERE member_id = ? ORDER BY id DESC LIMIT 1',
         [member.id]
@@ -9050,6 +9439,12 @@ app.get(
         status: String(member.status || 'active'),
         balance: Math.round(Number(member.balance || 0))
       },
+      accounts: clientAccounts.map((a) => ({
+        id: Number(a.id),
+        account_number: String(a.account_number || ''),
+        product_type: String(a.product_type || ''),
+        status: String(a.status || 'ACTIVE')
+      })),
       member_id: Number(member.id),
       member_name: String(member.name || 'Client'),
       member_phone: String(member.phone || ''),
@@ -9060,14 +9455,14 @@ app.get(
   })
 );
 
-// 7c. Manager Full Client Details Search by Account Number (SHM-...)
+// 7c. Manager Full Client Details Search by Account Number (SIG-XXXX-XXXX-XXXX)
 app.get(
   '/api/staff/manager/client-by-account',
   requireStaffRole('manager', 'md_board', 'admin'),
   asyncHandler(async (req, res) => {
     const rawAcc = String(req.query.account || req.query.account_number || '').trim();
     if (rawAcc.length < 3) {
-      res.status(400).json({ error: 'Enter a valid SHIMOGY Account Number (e.g. SHM-SAV-000181).' });
+      res.status(400).json({ error: 'Enter a valid SHIMOGY Account Number (e.g. SIG-0202-0001-0001).' });
       return;
     }
     const account = await db.get<Record<string, any>>(

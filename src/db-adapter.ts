@@ -1439,6 +1439,18 @@ CREATE POLICY "Client update own client_support_messages" ON client_support_mess
   USING (member_id = public.shimogy_member_id())
   WITH CHECK (member_id = public.shimogy_member_id());
 
+DROP POLICY IF EXISTS "Client read own accounts" ON accounts;
+CREATE POLICY "Client read own accounts" ON accounts FOR SELECT TO authenticated
+  USING (member_id = public.shimogy_member_id());
+
+DROP POLICY IF EXISTS "Client read own receipts" ON receipts;
+CREATE POLICY "Client read own receipts" ON receipts FOR SELECT TO authenticated
+  USING (member_id = public.shimogy_member_id());
+
+DROP POLICY IF EXISTS "Client read own transaction_requests" ON transaction_requests;
+CREATE POLICY "Client read own transaction_requests" ON transaction_requests FOR SELECT TO authenticated
+  USING (member_id = public.shimogy_member_id());
+
 -- Column-level guards on direct PostgREST authenticated updates (cannot escalate immutable cycle/notification fields)
 CREATE OR REPLACE FUNCTION public.shimogy_guard_member_cycle_update()
 RETURNS trigger
@@ -1752,7 +1764,58 @@ BEGIN
         'savings', v_savs,
         'loans', v_loans,
         'cycles', v_cycles,
-        'notifications', v_notifs
+        'notifications', v_notifs,
+        'accounts', COALESCE((
+          SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id DESC)
+          FROM public.accounts a
+          WHERE a.member_id = v_member_id
+        ), '[]'::jsonb),
+        'receipts', COALESCE((
+          SELECT jsonb_agg(to_jsonb(rc) ORDER BY rc.id DESC)
+          FROM (
+            SELECT * FROM public.receipts
+            WHERE member_id = v_member_id AND status IN ('EXECUTED_POSTED', 'REVERSED')
+            ORDER BY id DESC LIMIT 40
+          ) rc
+        ), '[]'::jsonb),
+        'transaction_requests', COALESCE((
+          SELECT jsonb_agg(to_jsonb(tr) ORDER BY tr.id DESC)
+          FROM (
+            SELECT * FROM public.transaction_requests
+            WHERE member_id = v_member_id
+            ORDER BY id DESC LIMIT 40
+          ) tr
+        ), '[]'::jsonb),
+        'service_requests', COALESCE((
+          SELECT jsonb_agg(to_jsonb(sr) ORDER BY sr.id DESC)
+          FROM (
+            SELECT * FROM public.service_requests
+            WHERE v_phone <> '' AND applicant_phone = v_phone
+            ORDER BY id DESC LIMIT 40
+          ) sr
+        ), '[]'::jsonb),
+        'account_applications', COALESCE((
+          SELECT jsonb_agg(to_jsonb(aa) ORDER BY aa.id DESC)
+          FROM (
+            SELECT id, application_code, product_type, status, generated_account_number, review_feedback, review_reason, created_at, updated_at
+            FROM public.account_applications
+            WHERE member_id = v_member_id OR (v_phone <> '' AND primary_phone = v_phone)
+            ORDER BY id DESC LIMIT 20
+          ) aa
+        ), '[]'::jsonb),
+        'comm_consent', COALESCE((
+          SELECT to_jsonb(cc)
+          FROM public.communications_consent cc
+          WHERE cc.member_id = v_member_id OR (v_phone <> '' AND cc.phone = v_phone)
+          LIMIT 1
+        ), jsonb_build_object(
+          'phone', v_phone,
+          'sms_opt_in', 1,
+          'whatsapp_opt_in', 0,
+          'promotional_opt_in', 1,
+          'preferred_channel', 'SMS',
+          'opted_out', 0
+        ))
       )
     )
   );
@@ -2180,10 +2243,17 @@ DECLARE
   v_loc text := LEFT(TRIM(COALESCE(p_location, '')), 180);
   v_prod text := LEFT(TRIM(COALESCE(p_product_type, 'Secure Savings')), 80);
   v_prov text := CASE WHEN LOWER(COALESCE(p_auth_provider, 'password')) = 'google' THEN 'google' ELSE 'password' END;
+  v_raw_pass text := COALESCE(p_password, '');
   v_hash text := '';
   v_code text;
   v_now text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
   v_existing_id bigint;
+  v_team text := CASE
+    WHEN LOWER(v_prod) LIKE '%loan%' THEN 'smart_loans'
+    WHEN LOWER(v_prod) LIKE '%cycle%' THEN 'smart_cycles'
+    WHEN LOWER(v_prod) LIKE '%invest%' THEN 'investments'
+    ELSE 'savings'
+  END;
 BEGIN
   IF length(v_name) < 2 THEN
     RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Full legal name is required.');
@@ -2207,11 +2277,13 @@ BEGIN
   IF v_loc = '' THEN
     RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Residential location/address is required.');
   END IF;
-  IF v_prov = 'password' AND length(COALESCE(p_password, '')) < 6 THEN
+  IF v_prov = 'password' AND length(v_raw_pass) < 6 THEN
     RETURN jsonb_build_object('ok', false, 'status', 400, 'error', 'Password must be at least 6 characters.');
   END IF;
-  IF COALESCE(p_password, '') <> '' THEN
-    v_hash := crypt(p_password, gen_salt('bf', 10));
+  IF v_raw_pass LIKE 'sha256:%:%' OR v_raw_pass LIKE '$2%' THEN
+    v_hash := v_raw_pass;
+  ELSIF v_raw_pass <> '' THEN
+    v_hash := crypt(v_raw_pass, gen_salt('bf', 10));
   ELSE
     v_hash := crypt(encode(gen_random_bytes(16), 'hex'), gen_salt('bf', 10));
   END IF;
@@ -2233,16 +2305,18 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'status', 409, 'error', 'A signup application with that phone or email is already awaiting Admin approval.');
   END IF;
 
-  v_code := 'APP-' || UPPER(encode(gen_random_bytes(4), 'hex'));
+  v_code := 'APP-' || to_char(now() AT TIME ZONE 'utc', 'YYYY') || '-' || UPPER(encode(gen_random_bytes(3), 'hex'));
   INSERT INTO public.account_applications (
     application_code, full_legal_name, primary_phone, email, address_location,
-    national_id, occupation, product_type, kyc_details_checked, terms_accepted,
+    national_id, occupation, product_type, service_team, kyc_id_captured, kyc_details_checked, terms_accepted,
+    comm_pref_recorded, sms_opt_in, preferred_channel,
     status, created_by_id, created_by_name, password_hash, pg_pass_hash,
     auth_provider, signup_source, created_at, updated_at
   ) VALUES (
     v_code, v_name, v_phone, v_email, v_loc,
-    LEFT(TRIM(COALESCE(p_national_id, '')), 60), LEFT(TRIM(COALESCE(p_occupation, '')), 80), v_prod,
-    1, 1, 'PENDING_MANAGER', 0, v_name, v_hash, v_hash, v_prov, 'self_signup', v_now, v_now
+    LEFT(TRIM(COALESCE(p_national_id, '')), 60), LEFT(TRIM(COALESCE(p_occupation, '')), 80), v_prod, v_team,
+    1, 1, 1, 1, 1, 'SMS',
+    'PENDING_MANAGER', 0, v_name, v_hash, v_hash, v_prov, 'self_signup', v_now, v_now
   );
 
   RETURN jsonb_build_object(
@@ -2307,13 +2381,16 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.member_portal_request_deposit(text, text, bigint, text, text, text);
 CREATE OR REPLACE FUNCTION public.member_portal_request_deposit(
   p_token text DEFAULT '',
   p_account_number text DEFAULT '',
   p_amount bigint DEFAULT 0,
   p_channel text DEFAULT 'MOMO',
   p_reference text DEFAULT '',
-  p_notes text DEFAULT ''
+  p_notes text DEFAULT '',
+  p_account_id bigint DEFAULT NULL,
+  p_payment_source text DEFAULT ''
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2330,6 +2407,11 @@ DECLARE
   v_code text;
   v_acc_id bigint;
   v_acc_num text := TRIM(COALESCE(p_account_number, ''));
+  v_src text := LEFT(TRIM(COALESCE(p_payment_source, '')), 80);
+  v_ref text := LEFT(TRIM(COALESCE(p_reference, '')), 120);
+  v_note text := COALESCE(NULLIF(LEFT(TRIM(COALESCE(p_notes, '')), 300), ''), 'Client Portal Deposit Request');
+  v_combined_ref text;
+  v_combined_purpose text;
 BEGIN
   IF COALESCE(TRIM(p_token), '') <> '' THEN
     SELECT user_id INTO v_member_id
@@ -2354,25 +2436,111 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Client account not found.');
   END IF;
 
-  IF v_acc_num <> '' THEN
-    SELECT id INTO v_acc_id FROM public.accounts WHERE member_id = v_mem.id AND account_number = v_acc_num LIMIT 1;
+  IF COALESCE(p_account_id, 0) > 0 THEN
+    SELECT id, account_number INTO v_acc_id, v_acc_num FROM public.accounts WHERE member_id = v_mem.id AND id = p_account_id LIMIT 1;
+  END IF;
+  IF v_acc_id IS NULL AND v_acc_num <> '' THEN
+    SELECT id, account_number INTO v_acc_id, v_acc_num FROM public.accounts WHERE member_id = v_mem.id AND UPPER(account_number) = UPPER(v_acc_num) LIMIT 1;
   END IF;
   IF v_acc_id IS NULL THEN
     SELECT id, account_number INTO v_acc_id, v_acc_num FROM public.accounts WHERE member_id = v_mem.id ORDER BY id ASC LIMIT 1;
   END IF;
 
-  v_code := 'DEP-' || UPPER(encode(gen_random_bytes(4), 'hex'));
+  IF v_ch = 'MOMO' AND v_src <> '' THEN
+    v_combined_ref := CASE WHEN v_ref <> '' THEN 'MoMo: ' || v_src || ' | Ref: ' || v_ref ELSE 'MoMo: ' || v_src END;
+    v_combined_purpose := v_note || ' (MoMo No: ' || v_src || ')';
+  ELSIF v_ch = 'BANK' AND v_src <> '' THEN
+    v_combined_ref := CASE WHEN v_ref <> '' THEN 'Bank Acc: ' || v_src || ' | Ref: ' || v_ref ELSE 'Bank Acc: ' || v_src END;
+    v_combined_purpose := v_note || ' (Bank Acc No: ' || v_src || ')';
+  ELSE
+    v_combined_ref := v_ref;
+    v_combined_purpose := v_note;
+  END IF;
+
+  v_code := 'SG-DEP-' || UPPER(encode(gen_random_bytes(3), 'hex'));
   INSERT INTO public.transaction_requests (
     request_code, member_id, member_name, member_phone, account_id, account_number,
-    service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel,
+    service_code, service_team, routing_tier, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel,
     intake_reference, status, created_by_id, created_by_name, created_by_role, created_at, updated_at
   ) VALUES (
     v_code, v_mem.id, v_mem.name, v_mem.phone, v_acc_id, COALESCE(v_acc_num, ''),
-    'secure_savings', 'deposit', v_amt, COALESCE(NULLIF(LEFT(TRIM(p_notes), 300), ''), 'Client Portal Deposit Request'),
-    v_mem.name, v_ch, LEFT(TRIM(COALESCE(p_reference, '')), 120), 'PENDING', v_mem.id, v_mem.name, 'member', v_now_ts, v_now_ts
+    'secure_savings', 'savings', 'MANAGER_APPROVAL_REQUIRED', 'deposit', v_amt, LEFT(v_combined_purpose, 400),
+    v_mem.name, v_ch, LEFT(v_combined_ref, 120), 'PENDING', v_mem.id, v_mem.name || ' (Portal)', 'client', v_now_ts, v_now_ts
   );
 
-  RETURN jsonb_build_object('ok', true, 'request_code', v_code, 'status', 'PENDING', 'message', 'Deposit request submitted to Admin & Finance.');
+  INSERT INTO public.client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+  VALUES (
+    v_mem.id, v_mem.phone, 'deposit_request', v_code, 'Deposit Request Submitted',
+    'Deposit notification (' || v_code || ') for UGX ' || v_amt::text || ' via ' || v_ch || ' awaiting verification & Finance posting.',
+    0
+  );
+
+  RETURN jsonb_build_object('ok', true, 'request_code', v_code, 'status', 'PENDING', 'message', 'Deposit request submitted to SHIMOGY Operations & Finance.');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_portal_open_account(
+  p_token text DEFAULT '',
+  p_product_type text DEFAULT 'Secure Savings',
+  p_notes text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_now_iso text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+  v_now_ts text := to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS');
+  v_member_id bigint;
+  v_mem public.members%ROWTYPE;
+  v_prod text := COALESCE(NULLIF(LEFT(TRIM(COALESCE(p_product_type, '')), 80), ''), 'Secure Savings');
+  v_team text := CASE
+    WHEN LOWER(v_prod) LIKE '%loan%' THEN 'smart_loans'
+    WHEN LOWER(v_prod) LIKE '%cycle%' THEN 'smart_cycles'
+    WHEN LOWER(v_prod) LIKE '%invest%' THEN 'investments'
+    ELSE 'savings'
+  END;
+  v_code text;
+BEGIN
+  IF COALESCE(TRIM(p_token), '') <> '' THEN
+    SELECT user_id INTO v_member_id
+    FROM public.auth_sessions
+    WHERE token = p_token AND role = 'member' AND expires_at > v_now_iso
+    LIMIT 1;
+  ELSE
+    v_member_id := public.shimogy_member_id();
+  END IF;
+  IF v_member_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 401, 'error', 'Authentication required.');
+  END IF;
+
+  SELECT * INTO v_mem FROM public.members WHERE id = v_member_id LIMIT 1;
+  IF v_mem.id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'status', 404, 'error', 'Client account not found.');
+  END IF;
+
+  v_code := 'APP-' || to_char(now() AT TIME ZONE 'utc', 'YYYY') || '-' || UPPER(encode(gen_random_bytes(3), 'hex'));
+  INSERT INTO public.account_applications (
+    application_code, member_id, duplicate_match_id, full_legal_name, primary_phone, email,
+    address_location, national_id, occupation, product_type, service_team,
+    kyc_id_captured, kyc_details_checked, terms_accepted, comm_pref_recorded,
+    sms_opt_in, whatsapp_opt_in, preferred_channel,
+    status, created_by_id, created_by_name, auth_provider, signup_source, opening_balance, created_at, updated_at
+  ) VALUES (
+    v_code, v_mem.id, v_mem.id, v_mem.name, v_mem.phone, COALESCE(v_mem.email, ''),
+    COALESCE(v_mem.group_name, 'Kampala'), COALESCE(v_mem.national_id, ''), LEFT(TRIM(COALESCE(p_notes, '')), 80), v_prod, v_team,
+    1, 1, 1, 1,
+    1, 0, 'SMS',
+    'PENDING_MANAGER', v_mem.id, v_mem.name || ' (Portal)', 'portal', 'client_portal', 0, v_now_ts, v_now_ts
+  );
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'application_code', v_code,
+    'status', 'PENDING_MANAGER',
+    'message', 'New ' || v_prod || ' account request (' || v_code || ') submitted for Manager approval and SIG account number activation.'
+  );
 END;
 $$;
 
@@ -2686,7 +2854,8 @@ REVOKE ALL ON FUNCTION public.member_portal_delete_support_chat(text, bigint) FR
 REVOKE ALL ON FUNCTION public.member_portal_mark_support_chat_read(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.public_check_signup_status(text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.member_portal_open_account(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.admin_provision_staff_auth(text, text, text, text, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.staff_portal_confirm_and_verify(text, text) FROM PUBLIC;
 
@@ -2702,7 +2871,8 @@ GRANT EXECUTE ON FUNCTION public.member_portal_delete_support_chat(text, bigint)
 GRANT EXECUTE ON FUNCTION public.member_portal_mark_support_chat_read(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.public_submit_client_signup(text, text, text, text, text, text, text, text, text, boolean) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.public_check_signup_status(text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_request_deposit(text, text, bigint, text, text, text, bigint, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.member_portal_open_account(text, text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_provision_staff_auth(text, text, text, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.staff_portal_confirm_and_verify(text, text) TO anon, authenticated;
 
@@ -2894,6 +3064,37 @@ export class DatabaseManager {
     this.sqliteDb.prepare("UPDATE investment_plans SET image_url = REPLACE(REPLACE(REPLACE(image_url, ?, '/assets/shimogy/'), ?, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE ? OR image_url LIKE '%grocery_3e5981e4.PNG%'").run(legacySlash, legacyBare, legacyLike);
     this.sqliteDb.prepare("UPDATE public_cycles SET image_url = REPLACE(REPLACE(REPLACE(image_url, ?, '/assets/shimogy/'), ?, 'assets/shimogy/'), 'grocery_3e5981e4.PNG', 'grocery_3e5981e4.jpg') WHERE image_url LIKE ? OR image_url LIKE '%grocery_3e5981e4.PNG%'").run(legacySlash, legacyBare, legacyLike);
     this.sqliteDb.prepare('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, ?, ?), ?, ?) WHERE image_url LIKE ?').run(legacySlash, '/assets/shimogy/', legacyBare, 'assets/shimogy/', legacyLike);
+
+    // Migrate any non-SIG account numbers in SQLite to SIG-XXXX-XXXX-XXXX
+    const legacySqliteAccs = this.sqliteDb
+      .prepare('SELECT id, member_id, product_type, account_number FROM accounts ORDER BY id ASC')
+      .all() as Array<{ id: number; member_id: number; product_type: string; account_number: string }>;
+    const usedSqliteSig = new Set<string>(
+      legacySqliteAccs
+        .map((a) => String(a.account_number || '').toUpperCase())
+        .filter((n) => /^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(n))
+    );
+    for (const acc of legacySqliteAccs) {
+      const oldNo = String(acc.account_number || '').trim();
+      if (/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(oldNo)) continue;
+      const pt = String(acc.product_type || '').toLowerCase();
+      const svc4 = pt.includes('invest') ? '0201' : pt.includes('loan') ? '0203' : pt.includes('cycle') ? '0204' : '0202';
+      const mid4 = String(Math.abs(Number(acc.member_id || acc.id || 1)) % 10000).padStart(4, '0');
+      let seq = Math.max(1, Number(acc.id || 1));
+      let nextNo = `SIG-${svc4}-${mid4}-${String(seq % 10000).padStart(4, '0')}`;
+      while (usedSqliteSig.has(nextNo)) {
+        seq += 1;
+        nextNo = `SIG-${svc4}-${mid4}-${String(seq % 10000).padStart(4, '0')}`;
+      }
+      usedSqliteSig.add(nextNo);
+      this.sqliteDb.prepare('UPDATE accounts SET account_number = ? WHERE id = ?').run(nextNo, acc.id);
+      if (oldNo) {
+        this.sqliteDb.prepare('UPDATE account_applications SET generated_account_number = ? WHERE generated_account_number = ?').run(nextNo, oldNo);
+        this.sqliteDb.prepare('UPDATE transaction_requests SET account_number = ? WHERE account_number = ?').run(nextNo, oldNo);
+        this.sqliteDb.prepare('UPDATE ledger_entries SET account_number = ? WHERE account_number = ?').run(nextNo, oldNo);
+        this.sqliteDb.prepare('UPDATE receipts SET account_number = ? WHERE account_number = ?').run(nextNo, oldNo);
+      }
+    }
   }
 
   private seedSqliteDefaults() {
@@ -3021,7 +3222,7 @@ export class DatabaseManager {
         mid, '0752259416', 'Nansikombi Josephine', 'Group 1 - Kawempe Savers', 3000, 'Weekly', 8, 3, 'public', 'active'
       );
       this.sqliteDb.prepare('INSERT OR IGNORE INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-        'SHM-SAV-000001', mid, '0752259416', 'Nansikombi Josephine', 'Secure Savings', 'ACTIVE', 250000, 'Operations Team', 'Manager Review', nowTimestampISO()
+        'SIG-0202-0001-0001', mid, '0752259416', 'Nansikombi Josephine', 'Secure Savings', 'ACTIVE', 250000, 'Operations Team', 'Manager Review', nowTimestampISO()
       );
       this.sqliteDb.prepare('INSERT OR IGNORE INTO communications_consent (phone, member_id, member_name, sms_opt_in, whatsapp_opt_in, promotional_opt_in, preferred_channel, opted_out) VALUES (?, ?, ?, 1, 1, 1, ?, 0)').run(
         '0752259416', mid, 'Nansikombi Josephine', 'SMS'
@@ -3087,7 +3288,8 @@ export class DatabaseManager {
       "SELECT id, name, phone, balance FROM members WHERE id NOT IN (SELECT member_id FROM accounts)"
     ).all() as any[];
     for (const m of missingAccMembers) {
-      const accNum = `SHM-SAV-${String(m.id).padStart(6, '0')}`;
+      const m4 = String(Math.abs(Number(m.id || 1)) % 10000).padStart(4, '0');
+      const accNum = `SIG-0202-${m4}-${m4}`;
       this.sqliteDb.prepare(
         'INSERT OR IGNORE INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(accNum, m.id, m.phone, m.name, 'Secure Savings', 'ACTIVE', Number(m.balance || 0), 'System', 'System', nowTimestampISO());
@@ -3123,7 +3325,7 @@ export class DatabaseManager {
       let schemaUpToDate = false;
       try {
         const verRes = await pool.query("SELECT value FROM site_settings WHERE key = 'shimogy_schema_version' LIMIT 1");
-        if (String(verRes.rows?.[0]?.value || '') === '2026_2') {
+        if (String(verRes.rows?.[0]?.value || '') === '2026_3') {
           schemaUpToDate = true;
         }
       } catch (_verErr) {
@@ -3242,11 +3444,53 @@ export class DatabaseManager {
         if (Number(accCount.rows[0]?.c || 0) === 0) {
           await pool.query(`
             INSERT INTO accounts (account_number, member_id, member_phone, member_name, product_type, status, balance, opened_by, approved_by, activated_at)
-            SELECT 'SHM-SAV-' || LPAD(id::text, 6, '0'), id, phone, name, 'Secure Savings', 'ACTIVE', COALESCE(balance, 0), 'System', 'System', created_at
+            SELECT 'SIG-0202-' || LPAD((id % 10000)::text, 4, '0') || '-' || LPAD((id % 10000)::text, 4, '0'), id, phone, name, 'Secure Savings', 'ACTIVE', COALESCE(balance, 0), 'System', 'System', created_at
             FROM members
             ON CONFLICT DO NOTHING
           `);
         }
+
+        // Convert all non-SIG-XXXX-XXXX-XXXX accounts (e.g. legacy SHM-...) to SIG-XXXX-XXXX-XXXX
+        await pool.query(`
+          DO $$
+          DECLARE
+            rec record;
+            v_svc text;
+            v_mid text;
+            v_seq integer;
+            v_new text;
+            v_old text;
+          BEGIN
+            FOR rec IN
+              SELECT id, member_id, product_type, account_number
+              FROM public.accounts
+              WHERE COALESCE(account_number, '') !~ '^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$'
+              ORDER BY id ASC
+            LOOP
+              v_old := COALESCE(rec.account_number, '');
+              v_svc := CASE
+                WHEN LOWER(COALESCE(rec.product_type, '')) LIKE '%invest%' THEN '0201'
+                WHEN LOWER(COALESCE(rec.product_type, '')) LIKE '%loan%' THEN '0203'
+                WHEN LOWER(COALESCE(rec.product_type, '')) LIKE '%cycle%' THEN '0204'
+                ELSE '0202'
+              END;
+              v_mid := LPAD((ABS(COALESCE(rec.member_id, rec.id)) % 10000)::text, 4, '0');
+              v_seq := GREATEST(1, rec.id::integer);
+              LOOP
+                v_new := 'SIG-' || v_svc || '-' || v_mid || '-' || LPAD((v_seq % 10000)::text, 4, '0');
+                EXIT WHEN NOT EXISTS (SELECT 1 FROM public.accounts WHERE account_number = v_new);
+                v_seq := v_seq + 1;
+              END LOOP;
+              UPDATE public.accounts SET account_number = v_new WHERE id = rec.id;
+              IF v_old <> '' THEN
+                UPDATE public.account_applications SET generated_account_number = v_new WHERE generated_account_number = v_old;
+                UPDATE public.transaction_requests SET account_number = v_new WHERE account_number = v_old;
+                UPDATE public.ledger_entries SET account_number = v_new WHERE account_number = v_old;
+                UPDATE public.receipts SET account_number = v_new WHERE account_number = v_old;
+              END IF;
+            END LOOP;
+          END $$;
+        `);
 
         // Idempotently replace generic placeholder social links in live Postgres site_settings
         const officialSocials: [string, string, string][] = [
@@ -3278,7 +3522,7 @@ export class DatabaseManager {
         await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
         await pool.query(
-          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_2') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_3') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
         try {
           await pool.query("NOTIFY pgrst, 'reload schema'");

@@ -1962,7 +1962,15 @@
           return apiFetch('/api/admin/overview')
             .then(function (data) {
               if (!data) return true;
+              var prevMembers = state.members || [];
+              var prevAccounts = state.accounts || [];
               state = Object.assign(state, data);
+              if ((!data.members || !data.members.length) && prevMembers.length) {
+                state.members = prevMembers;
+              }
+              if ((!data.accounts || !data.accounts.length) && prevAccounts.length) {
+                state.accounts = prevAccounts;
+              }
               if (isAdminNow) renderOverview();
               if (isAdminNow || roleNow === 'tech_market') {
                 renderSettings();
@@ -3237,6 +3245,19 @@
     renderStaffOverviewCharts();
   }
 
+  function syncTxChannelFields() {
+    var chanEl = document.getElementById('txChannelSelect');
+    var chan = String((chanEl && chanEl.value) || 'CASH').toUpperCase();
+    var momoWrap = document.getElementById('txPaymentPhoneWrap');
+    var momoInput = document.getElementById('txPaymentPhoneInput');
+    var bankWrap = document.getElementById('txBankAccWrap');
+    var bankInput = document.getElementById('txBankAccInput');
+    if (momoWrap) momoWrap.style.display = chan === 'MOMO' ? 'block' : 'none';
+    if (momoInput) momoInput.required = chan === 'MOMO';
+    if (bankWrap) bankWrap.style.display = chan === 'BANK' ? 'grid' : 'none';
+    if (bankInput) bankInput.required = chan === 'BANK';
+  }
+
   function updateTxSummaryCard() {
     var memSel = document.getElementById('txMemberSelect');
     var accSel = document.getElementById('txAccountSelect');
@@ -3244,10 +3265,16 @@
     var teamSel = document.getElementById('txServiceTeamSelect');
     var typeSel = document.getElementById('txTypeSelect');
     var chanSel = document.getElementById('txChannelSelect');
+    var momoEl = document.getElementById('txPaymentPhoneInput');
+    var bankEl = document.getElementById('txBankAccInput');
     var amtEl = document.getElementById('txAmountInput');
     var benEl = document.getElementById('txBeneficiaryInput');
     var simpleLimit = Number((state.opsLimits && state.opsLimits.finance_simple_tx_limit) || 1000000);
     var amtNum = Math.round(Number((amtEl && amtEl.value) || 0));
+    var chanVal = chanSel ? chanSel.value : '';
+    var srcSuffix = '';
+    if (chanVal === 'MOMO' && momoEl && momoEl.value.trim()) srcSuffix = ' (' + momoEl.value.trim() + ')';
+    else if (chanVal === 'BANK' && bankEl && bankEl.value.trim()) srcSuffix = ' (' + bankEl.value.trim() + ')';
 
     if (document.getElementById('txSumMember')) {
       document.getElementById('txSumMember').textContent = (memSel && memSel.selectedOptions[0]) ? memSel.selectedOptions[0].textContent : '--';
@@ -3261,7 +3288,7 @@
       document.getElementById('txSumService').textContent = srvTxt + teamTxt;
     }
     if (document.getElementById('txSumChannel')) {
-      document.getElementById('txSumChannel').textContent = (typeSel ? typeSel.value : '') + ' · ' + (chanSel ? chanSel.value : '');
+      document.getElementById('txSumChannel').textContent = (typeSel ? typeSel.value : '') + ' · ' + chanVal + srcSuffix;
     }
     if (document.getElementById('txSumAmount')) {
       document.getElementById('txSumAmount').textContent = site.formatUGX(amtNum);
@@ -3290,7 +3317,11 @@
       return '<option value="' + site.escapeHtml(a.id) + '" data-num="' + site.escapeHtml(a.account_number) + '">' +
         site.escapeHtml(a.account_number + ' (' + a.product_type + balSuffix + ')') + '</option>';
     }).join('');
-    if (presetAccountId) accSel.value = String(presetAccountId);
+    if (presetAccountId) {
+      accSel.value = String(presetAccountId);
+    } else if (memberId && accs.length === 1) {
+      accSel.value = String(accs[0].id);
+    }
     updateTxSummaryCard();
   }
 
@@ -3367,8 +3398,18 @@
         document.getElementById('txTypeSelect').value = req.transaction_type || 'DEPOSIT';
         document.getElementById('txAmountInput').value = req.amount || '';
         document.getElementById('txChannelSelect').value = req.proposed_channel || 'CASH';
+        syncTxChannelFields();
+        var payPhoneEl = document.getElementById('txPaymentPhoneInput');
+        var bankAccEl = document.getElementById('txBankAccInput');
+        var bankNameEl = document.getElementById('txBankNameInput');
+        var intakeStr = String(req.intake_reference || '');
+        var momoMatch = intakeStr.match(/MoMo:\s*([^|]+)/i);
+        var bankMatch = intakeStr.match(/Bank Acc:\s*([^|]+)/i);
+        if (payPhoneEl) payPhoneEl.value = req.payment_phone || (momoMatch ? momoMatch[1].trim() : '');
+        if (bankAccEl) bankAccEl.value = req.bank_account_no || (bankMatch ? bankMatch[1].trim() : '');
+        if (bankNameEl) bankNameEl.value = req.bank_name || '';
         document.getElementById('txBeneficiaryInput').value = req.proposed_beneficiary || '';
-        document.getElementById('txIntakeRefInput').value = req.intake_reference || '';
+        document.getElementById('txIntakeRefInput').value = intakeStr;
         document.getElementById('txPurposeInput').value = req.purpose || '';
         var rawDocs = req.supporting_docs || req.supporting_docs_json || '';
         if (typeof rawDocs === 'string' && rawDocs.trim().charAt(0) === '[') {
@@ -3397,11 +3438,30 @@
 
   function submitTxRequest(isSubmit) {
     var editId = document.getElementById('txEditId').value;
+    var memSel = document.getElementById('txMemberSelect');
+    if (!memSel || !memSel.value) {
+      showToast('Select or provision a client first before submitting a transaction request.', true);
+      return;
+    }
     var accSel = document.getElementById('txAccountSelect');
     var accOpt = accSel && accSel.selectedOptions ? accSel.selectedOptions[0] : null;
     var txTeamEl = document.getElementById('txServiceTeamSelect');
+    var chan = String((document.getElementById('txChannelSelect') || {}).value || 'CASH').toUpperCase();
+    var payPhone = ((document.getElementById('txPaymentPhoneInput') || {}).value || '').trim();
+    var bankAccNo = ((document.getElementById('txBankAccInput') || {}).value || '').trim();
+    var bankName = ((document.getElementById('txBankNameInput') || {}).value || '').trim();
+
+    if (isSubmit && chan === 'MOMO' && payPhone.replace(/\D/g, '').length < 9) {
+      showToast('Enter the Mobile Money phone number for Mobile Money transactions.', true);
+      return;
+    }
+    if (isSubmit && chan === 'BANK' && bankAccNo.length < 4) {
+      showToast('Enter the Bank Account Number for Bank Transfer transactions.', true);
+      return;
+    }
+
     var payload = {
-      member_id: Number(document.getElementById('txMemberSelect').value),
+      member_id: Number(memSel.value),
       account_id: accSel && accSel.value ? Number(accSel.value) : null,
       account_number: accOpt ? (accOpt.getAttribute('data-num') || '') : '',
       service_code: document.getElementById('txServiceSelect').value,
@@ -3410,7 +3470,10 @@
       amount: Math.round(Number(document.getElementById('txAmountInput').value)),
       purpose: document.getElementById('txPurposeInput').value.trim(),
       proposed_beneficiary: document.getElementById('txBeneficiaryInput').value.trim(),
-      proposed_channel: document.getElementById('txChannelSelect').value,
+      proposed_channel: chan,
+      payment_phone: chan === 'MOMO' ? payPhone : '',
+      bank_account_no: chan === 'BANK' ? bankAccNo : '',
+      bank_name: chan === 'BANK' ? bankName : '',
       supporting_docs: document.getElementById('txDocsInput').value.trim(),
       intake_reference: document.getElementById('txIntakeRefInput').value.trim(),
       submit: !!isSubmit
@@ -3430,6 +3493,8 @@
         document.getElementById('txEditId').value = '';
         document.getElementById('txFormTitle').textContent = 'Initiate Transaction Request';
         document.getElementById('txCancelEditBtn').style.display = 'none';
+        syncTxChannelFields();
+        populateTxAccountDropdown(memSel.value);
         loadOverview();
       })
       .catch(function (err) { showToast(err.message, true); });
@@ -3479,7 +3544,11 @@
       }
       var selfSignupTag = a.signup_source === 'self_signup'
         ? '<div style="margin-top:4px;"><span class="role-tag status-info">Self-Signup' + (a.auth_provider === 'google' ? ' &middot; Google' : '') + '</span></div>'
-        : '';
+        : a.signup_source === 'client_portal'
+          ? '<div style="margin-top:4px;"><span class="role-tag status-info">Client Portal</span></div>'
+          : a.signup_source === 'bulk_import'
+            ? '<div style="margin-top:4px;"><span class="role-tag status-ok">Bulk Import</span></div>'
+            : '';
       var inlineFeedbackInput = isPendingReview
         ? '<input type="text" class="oa-feedback-input" data-id="' + site.escapeHtml(a.id) + '" placeholder="Feedback / reason for client..." style="width:100%;min-width:150px;margin-bottom:6px;padding:6px 8px;font-size:0.78rem;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--surface-input);color:var(--text-main);" />'
         : '';
@@ -5256,7 +5325,12 @@
   function bindV2Events() {
     var txMem = document.getElementById('txMemberSelect');
     if (txMem) txMem.addEventListener('change', function () { populateTxAccountDropdown(txMem.value); });
-    ['txAccountSelect', 'txServiceSelect', 'txServiceTeamSelect', 'txTypeSelect', 'txChannelSelect', 'txAmountInput', 'txBeneficiaryInput'].forEach(function (id) {
+    var txChanEl = document.getElementById('txChannelSelect');
+    if (txChanEl) {
+      txChanEl.addEventListener('change', syncTxChannelFields);
+      syncTxChannelFields();
+    }
+    ['txAccountSelect', 'txServiceSelect', 'txServiceTeamSelect', 'txTypeSelect', 'txChannelSelect', 'txPaymentPhoneInput', 'txBankAccInput', 'txAmountInput', 'txBeneficiaryInput'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) {
         el.addEventListener('input', updateTxSummaryCard);
@@ -5273,6 +5347,7 @@
       document.getElementById('txEditId').value = '';
       document.getElementById('txFormTitle').textContent = 'Initiate Transaction Request';
       txCancelBtn.style.display = 'none';
+      syncTxChannelFields();
       updateTxSummaryCard();
     });
 
@@ -5318,6 +5393,274 @@
       oaForm.reset();
       document.getElementById('oaEditAppId').value = '';
       oaCancelBtn.style.display = 'none';
+    });
+
+    // Bulk Account Provisioning (Excel / CSV upload or pasted rows -> SIG-XXXX-XXXX-XXXX)
+    var bulkUploadedRows = null;
+    var bulkParsedRows = [];
+
+    function normalizeBulkKey(k) {
+      return String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    }
+
+    function splitDelimitedLine(line, delim) {
+      var out = [];
+      var cur = '';
+      var inQ = false;
+      for (var i = 0; i < line.length; i++) {
+        var ch = line.charAt(i);
+        if (ch === '"') {
+          if (inQ && line.charAt(i + 1) === '"') {
+            cur += '"';
+            i += 1;
+          } else {
+            inQ = !inQ;
+          }
+        } else if (ch === delim && !inQ) {
+          out.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur.trim());
+      return out;
+    }
+
+    function parsePastedTextToRawObjects(rawText) {
+      var lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(function (l) { return l.trim().length > 0; });
+      if (!lines.length) return [];
+      var first = lines[0];
+      var tabCount = (first.match(/\t/g) || []).length;
+      var commaCount = (first.match(/,/g) || []).length;
+      var semiCount = (first.match(/;/g) || []).length;
+      var delim = tabCount >= commaCount && tabCount > 0 ? '\t' : (semiCount > commaCount ? ';' : ',');
+      var cellsFirst = splitDelimitedLine(first, delim);
+      var joinedHdr = cellsFirst.map(normalizeBulkKey).join('|');
+      var hasHeader = joinedHdr.indexOf('name') !== -1 || joinedHdr.indexOf('phone') !== -1 || joinedHdr.indexOf('contact') !== -1 || joinedHdr.indexOf('product') !== -1;
+      var headers = hasHeader ? cellsFirst : ['full_legal_name', 'primary_phone', 'email', 'national_id', 'address_location', 'occupation', 'product_type', 'account_number'];
+      var startIdx = hasHeader ? 1 : 0;
+      var result = [];
+      for (var r = startIdx; r < lines.length; r++) {
+        var vals = splitDelimitedLine(lines[r], delim);
+        if (!vals.some(Boolean)) continue;
+        var obj = {};
+        for (var c = 0; c < headers.length; c++) {
+          obj[headers[c]] = vals[c] !== undefined ? String(vals[c]).trim() : '';
+        }
+        result.push(obj);
+      }
+      return result;
+    }
+
+    function normalizeBulkRows(rawList) {
+      return (rawList || []).map(function (item, idx) {
+        var norm = {};
+        Object.keys(item || {}).forEach(function (k) {
+          norm[normalizeBulkKey(k)] = String(item[k] !== undefined && item[k] !== null ? item[k] : '').trim();
+        });
+        var fullName = norm.fulllegalname || norm.fullname || norm.name || norm.clientname || norm.client || norm.membername || '';
+        var phone = norm.primaryphone || norm.phone || norm.phonenumber || norm.contact || norm.mobile || norm.tel || norm.telephone || '';
+        var email = norm.email || norm.emailaddress || '';
+        var nin = norm.nationalid || norm.nin || norm.idnumber || norm.nationalidnumber || '';
+        var location = norm.addresslocation || norm.location || norm.address || norm.physicaladdress || norm.residence || 'Kampala';
+        var occupation = norm.occupation || norm.job || norm.business || norm.businessactivity || '';
+        var rawProd = norm.producttype || norm.product || norm.accounttype || norm.service || 'Secure Savings';
+        var pLow = rawProd.toLowerCase();
+        var productType = 'Secure Savings';
+        if (pLow.indexOf('loan') !== -1) productType = 'Smart Loans';
+        else if (pLow.indexOf('invest') !== -1) productType = 'Smart Investment Opportunities';
+        else if (pLow.indexOf('cycle') !== -1) productType = 'Saving Cycles';
+        var accNo = (norm.accountnumber || norm.accountno || norm.sigaccount || norm.account || '').toUpperCase();
+        var digits = phone.replace(/\D/g, '');
+        var issues = [];
+        if (fullName.length < 2) issues.push('Missing Name');
+        if (digits.length < 9) issues.push('Invalid Phone');
+        if (accNo && !/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(accNo)) issues.push('Bad SIG Format (auto-assigned)');
+        return {
+          rowNum: idx + 1,
+          full_legal_name: fullName,
+          primary_phone: phone,
+          email: email,
+          national_id: nin,
+          address_location: location || 'Kampala',
+          occupation: occupation,
+          product_type: productType,
+          account_number: /^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(accNo) ? accNo : '',
+          valid: fullName.length >= 2 && digits.length >= 9,
+          issueText: issues.join(', ')
+        };
+      }).filter(function (x) {
+        return x.full_legal_name || x.primary_phone || x.email || x.national_id;
+      });
+    }
+
+    function renderBulkPreviewTable(rows) {
+      bulkParsedRows = rows || [];
+      var wrap = document.getElementById('oaBulkPreviewWrap');
+      var tbody = document.getElementById('oaBulkPreviewBody');
+      var summaryEl = document.getElementById('oaBulkValidationSummary');
+      var submitBtn = document.getElementById('oaSubmitBulkBtn');
+      if (!wrap || !tbody) return;
+      if (!bulkParsedRows.length) {
+        wrap.style.display = 'none';
+        showToast('No client rows found in the uploaded file or pasted text.', true);
+        return;
+      }
+      var validCount = bulkParsedRows.filter(function (r) { return r.valid; }).length;
+      var badCount = bulkParsedRows.length - validCount;
+      wrap.style.display = 'block';
+      if (summaryEl) {
+        summaryEl.innerHTML = '<span style="color:var(--success-text);">' + validCount + ' valid row(s) ready</span>' +
+          (badCount ? ' · <span style="color:var(--danger-text);">' + badCount + ' row(s) missing name/phone</span>' : '');
+      }
+      if (submitBtn) submitBtn.disabled = validCount === 0;
+      tbody.innerHTML = bulkParsedRows.slice(0, 100).map(function (r) {
+        var accDisp = r.account_number ? r.account_number : 'Auto SIG-XXXX-XXXX-XXXX';
+        var stBadge = r.valid
+          ? '<span class="role-tag status-ok">Ready</span>' + (r.issueText ? '<div style="font-size:0.72rem;color:var(--text-muted);">' + site.escapeHtml(r.issueText) + '</div>' : '')
+          : '<span class="role-tag status-danger">' + site.escapeHtml(r.issueText || 'Invalid') + '</span>';
+        return '<tr>' +
+          '<td>' + r.rowNum + '</td>' +
+          '<td><strong>' + site.escapeHtml(r.full_legal_name || '--') + '</strong></td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(r.primary_phone || '--') + '</td>' +
+          '<td>' + site.escapeHtml(r.email || '--') + (r.national_id ? '<div style="font-size:0.74rem;color:var(--text-muted);">NIN: ' + site.escapeHtml(r.national_id) + '</div>' : '') + '</td>' +
+          '<td>' + site.escapeHtml(r.address_location || 'Kampala') + '</td>' +
+          '<td>' + site.escapeHtml(r.product_type) + '</td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(accDisp) + '</td>' +
+          '<td>' + stBadge + '</td>' +
+        '</tr>';
+      }).join('') + (bulkParsedRows.length > 100 ? '<tr><td colspan="8">Showing first 100 of ' + bulkParsedRows.length + ' parsed rows.</td></tr>' : '');
+    }
+
+    var oaTplBtn = document.getElementById('oaDownloadTemplateBtn');
+    if (oaTplBtn) oaTplBtn.addEventListener('click', function () {
+      var csvSample = [
+        'Full Legal Name,Phone,Email,National ID,Location,Occupation,Product Type,Account Number',
+        'Jane Namukasa,0772112233,jane@example.com,CM90012345ABCD,Kampala,Retail Merchant,Secure Savings,',
+        'Peter Ssemakula,0752998877,peter@example.com,CM88054321WXYZ,Kawempe Tula,Farmer,Smart Investment Opportunities,SIG-0201-0001-0099'
+      ].join('\n');
+      var blob = new Blob([csvSample], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'shimogy_bulk_accounts_template.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    });
+
+    var oaBulkFile = document.getElementById('oaBulkFileInput');
+    if (oaBulkFile) oaBulkFile.addEventListener('change', function (e) {
+      var file = e.target && e.target.files && e.target.files[0];
+      if (!file) return;
+      var fname = String(file.name || '').toLowerCase();
+      var resBox = document.getElementById('oaBulkResultBox');
+      if (resBox) resBox.innerHTML = '';
+      var reader = new FileReader();
+      if (fname.endsWith('.csv') || fname.endsWith('.tsv') || fname.endsWith('.txt')) {
+        reader.onload = function (ev) {
+          var txt = String((ev && ev.target && ev.target.result) || '');
+          var pasteEl = document.getElementById('oaBulkPasteInput');
+          if (pasteEl) pasteEl.value = txt;
+          bulkUploadedRows = parsePastedTextToRawObjects(txt);
+          renderBulkPreviewTable(normalizeBulkRows(bulkUploadedRows));
+        };
+        reader.readAsText(file);
+      } else {
+        reader.onload = function (ev) {
+          try {
+            if (!window.XLSX || typeof window.XLSX.read !== 'function') {
+              showToast('Excel parser still loading or unavailable. Please paste CSV/Excel rows or upload a CSV file.', true);
+              return;
+            }
+            var data = new Uint8Array(ev.target.result);
+            var wb = window.XLSX.read(data, { type: 'array' });
+            var firstSheet = wb.SheetNames && wb.SheetNames[0];
+            if (!firstSheet) {
+              showToast('Uploaded workbook has no sheets.', true);
+              return;
+            }
+            var jsonRows = window.XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' });
+            bulkUploadedRows = jsonRows;
+            renderBulkPreviewTable(normalizeBulkRows(jsonRows));
+          } catch (parseErr) {
+            showToast('Could not read Excel file: ' + ((parseErr && parseErr.message) || 'Invalid workbook'), true);
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      }
+    });
+
+    var oaParseBtn = document.getElementById('oaParseBulkBtn');
+    if (oaParseBtn) oaParseBtn.addEventListener('click', function () {
+      var pasteText = (document.getElementById('oaBulkPasteInput') && document.getElementById('oaBulkPasteInput').value) || '';
+      if (pasteText.trim()) {
+        bulkUploadedRows = parsePastedTextToRawObjects(pasteText);
+      }
+      renderBulkPreviewTable(normalizeBulkRows(bulkUploadedRows || []));
+    });
+
+    var oaClearBtn = document.getElementById('oaClearBulkBtn');
+    if (oaClearBtn) oaClearBtn.addEventListener('click', function () {
+      bulkUploadedRows = null;
+      bulkParsedRows = [];
+      if (document.getElementById('oaBulkFileInput')) document.getElementById('oaBulkFileInput').value = '';
+      if (document.getElementById('oaBulkPasteInput')) document.getElementById('oaBulkPasteInput').value = '';
+      if (document.getElementById('oaBulkPreviewWrap')) document.getElementById('oaBulkPreviewWrap').style.display = 'none';
+      if (document.getElementById('oaBulkPreviewBody')) document.getElementById('oaBulkPreviewBody').innerHTML = '';
+      if (document.getElementById('oaBulkResultBox')) document.getElementById('oaBulkResultBox').innerHTML = '';
+    });
+
+    var oaSubmitBulkBtn = document.getElementById('oaSubmitBulkBtn');
+    if (oaSubmitBulkBtn) oaSubmitBulkBtn.addEventListener('click', function () {
+      var validRows = bulkParsedRows.filter(function (r) { return r.valid; });
+      if (!validRows.length) {
+        showToast('No valid rows ready to provision.', true);
+        return;
+      }
+      var mode = (document.getElementById('oaBulkModeSelect') && document.getElementById('oaBulkModeSelect').value) || 'activate_now';
+      var resBox = document.getElementById('oaBulkResultBox');
+      oaSubmitBulkBtn.disabled = true;
+      oaSubmitBulkBtn.textContent = 'Provisioning Batch...';
+      apiFetch('/api/staff/accounts/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({ mode: mode, rows: validRows })
+      })
+        .then(function (res) {
+          var created = (res && res.createdAccounts) || [];
+          var errs = (res && res.errors) || [];
+          showToast((res && res.message) || ('Provisioned ' + created.length + ' account(s).'), false);
+          if (resBox) {
+            var accList = created.slice(0, 12).map(function (c) {
+              return '<li><strong>' + site.escapeHtml(c.full_legal_name) + '</strong> (' + site.escapeHtml(c.primary_phone) + ') → <span class="font-mono-num">' + site.escapeHtml(c.account_number) + '</span> [' + site.escapeHtml(c.status) + ']</li>';
+            }).join('');
+            var errList = errs.slice(0, 8).map(function (er) {
+              return '<li>Row ' + site.escapeHtml(er.row) + ' (' + site.escapeHtml(er.name || er.phone || '') + '): ' + site.escapeHtml(er.reason) + '</li>';
+            }).join('');
+            resBox.innerHTML =
+              '<div class="alert-box alert-success">' +
+                '<strong>' + site.escapeHtml((res && res.message) || 'Batch complete.') + '</strong>' +
+                (accList ? '<ul style="margin:6px 0 0 18px;font-size:0.84rem;">' + accList + '</ul>' : '') +
+              '</div>' +
+              (errList ? '<div class="alert-box alert-error" style="margin-top:8px;"><strong>Skipped Rows (' + errs.length + '):</strong><ul style="margin:6px 0 0 18px;font-size:0.84rem;">' + errList + '</ul></div>' : '');
+          }
+          bulkUploadedRows = null;
+          bulkParsedRows = [];
+          if (document.getElementById('oaBulkFileInput')) document.getElementById('oaBulkFileInput').value = '';
+          if (document.getElementById('oaBulkPasteInput')) document.getElementById('oaBulkPasteInput').value = '';
+          if (document.getElementById('oaBulkPreviewWrap')) document.getElementById('oaBulkPreviewWrap').style.display = 'none';
+          loadOverview();
+        })
+        .catch(function (err) {
+          if (resBox) resBox.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Bulk import failed.') + '</div>';
+          showToast((err && err.message) || 'Bulk import failed.', true);
+        })
+        .finally(function () {
+          oaSubmitBulkBtn.disabled = false;
+          oaSubmitBulkBtn.textContent = 'Provision Valid Accounts Batch';
+        });
     });
 
     var mgrForm = document.getElementById('mgrDecisionForm');
@@ -5586,10 +5929,32 @@
             });
           }
           var ct = String((r.headers && r.headers.get && r.headers.get('content-type')) || '').toLowerCase();
-          if (fmt === 'csv' && ct.indexOf('application/json') !== -1) {
-            return r.json().then(function (d) {
-              return new Blob([String((d && d.csv) || '')], { type: 'text/csv;charset=utf-8' });
-            });
+          if (ct.indexOf('application/json') !== -1 || typeof r.blob !== 'function') {
+            if (typeof r.json === 'function' && ct.indexOf('application/json') !== -1) {
+              return r.json().then(function (d) {
+                if (fmt === 'json') {
+                  var rawJson = typeof d === 'string' ? d : JSON.stringify(d, null, 2);
+                  return new Blob([rawJson], { type: 'application/json;charset=utf-8' });
+                }
+                if (d && typeof d.csv === 'string') {
+                  var mimeMap = {
+                    word: 'application/msword;charset=utf-8',
+                    excel: 'application/vnd.ms-excel;charset=utf-8',
+                    csv: 'text/csv;charset=utf-8'
+                  };
+                  return new Blob([d.csv], { type: mimeMap[fmt] || 'text/csv;charset=utf-8' });
+                }
+                if (d && typeof d.content === 'string') {
+                  return new Blob([d.content], { type: 'application/octet-stream' });
+                }
+                return new Blob([JSON.stringify(d || {}, null, 2)], { type: 'application/json;charset=utf-8' });
+              });
+            }
+            if (typeof r.text === 'function') {
+              return r.text().then(function (txt) {
+                return new Blob([String(txt || '')], { type: 'application/octet-stream' });
+              });
+            }
           }
           return r.blob();
         })
@@ -5713,18 +6078,32 @@
       var phoneVal = (document.getElementById('opsPhoneLookupInput') && document.getElementById('opsPhoneLookupInput').value.trim()) || '';
       var out = document.getElementById('opsPhoneLookupResult');
       if (!phoneVal || !out) return;
-      out.innerHTML = '<div style="font-size:0.84rem;color:var(--text-muted);">Checking client phone registration...</div>';
-      apiFetch('/api/staff/ops/client-lookup?phone=' + encodeURIComponent(phoneVal))
+      out.innerHTML = '<div style="font-size:0.84rem;color:var(--text-muted);">Checking client phone or SIG account number...</div>';
+      apiFetch('/api/staff/ops/client-lookup?q=' + encodeURIComponent(phoneVal))
         .then(function (res) {
           var mem = (res && res.member) || {};
+          var accs = (res && res.accounts) || [];
           var last = res && res.last_transaction;
           var digits = normalizeWaDigits(mem.phone || phoneVal);
           var waAnchor = digits.length >= 10
             ? '<a class="wa-video-btn" href="https://wa.me/' + encodeURIComponent(digits) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">' +
                 '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.54 15.2L2 22l4.94-1.3A10 10 0 1 0 12 2zm4.8 13.7c-.2.6-1.2 1.1-1.7 1.2-.5.1-1 .1-1.7-.1-.4-.1-1-.3-1.7-.6-3-1.3-5-4.3-5.1-4.5-.2-.2-1.2-1.6-1.2-3 0-1.4.7-2.1 1-2.4.2-.3.6-.4.8-.4h.6c.2 0 .5 0 .7.5.2.6.8 2 .9 2.2.1.2.1.4 0 .6-.1.2-.2.4-.4.6l-.4.5c-.2.2-.3.4-.1.7.2.3.8 1.4 1.8 2.2 1.2 1.1 2.2 1.4 2.5 1.6.3.1.5.1.7-.1l.8-.9c.2-.3.5-.2.8-.1.3.1 2 .9 2.3 1.1.3.2.5.3.6.4.1.2.1.8-.1 1.4z"/></svg>' +
-                '<span>WhatsApp Video Verification</span>' +
+                '<span>WhatsApp Video</span>' +
               '</a>'
             : '';
+          var accsHtml = accs.length
+            ? '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle);font-size:0.83rem;">' +
+                '<strong>Client Accounts (' + accs.length + '):</strong>' +
+                '<ul style="margin:6px 0 0 16px;padding:0;display:grid;gap:6px;">' +
+                  accs.map(function (a) {
+                    return '<li style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                      '<span><strong class="font-mono-num">' + site.escapeHtml(a.account_number) + '</strong> · ' + site.escapeHtml(a.product_type || 'Savings') + ' · <strong class="tabular-nums">' + site.formatUGX(a.balance || 0) + '</strong></span>' +
+                      '<button type="button" class="btn btn-outline btn-sm ops-jump-tx-btn" data-member-id="' + site.escapeHtml(mem.id || '') + '" data-account-id="' + site.escapeHtml(a.id || '') + '" style="padding:3px 10px;min-height:28px;font-size:0.75rem;">Initiate Tx</button>' +
+                    '</li>';
+                  }).join('') +
+                '</ul>' +
+              '</div>'
+            : '<div style="margin-top:8px;font-size:0.82rem;color:var(--text-muted);">No SIG-... account linked yet. <button type="button" class="btn btn-outline btn-sm ops-jump-tx-btn" data-member-id="' + site.escapeHtml(mem.id || '') + '" data-account-id="" style="padding:3px 10px;min-height:28px;font-size:0.75rem;margin-left:6px;">Initiate Profile Tx</button></div>';
           var lastHtml = last
             ? '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle);font-size:0.84rem;">' +
                 '<strong>Last Transaction:</strong> ' + site.escapeHtml(last.type || '--') +
@@ -5733,22 +6112,35 @@
                 ' · ' + site.escapeHtml(last.service || '--') +
                 ' (' + site.escapeHtml(String(last.date || '').slice(0, 16).replace('T', ' ')) + ' · ' + site.escapeHtml(last.status || '') + ')' +
               '</div>'
-            : '<div style="margin-top:8px;font-size:0.84rem;color:var(--text-muted);">No posted or pending transactions recorded for this phone yet.</div>';
+            : '<div style="margin-top:8px;font-size:0.84rem;color:var(--text-muted);">No posted or pending transactions recorded for this client yet.</div>';
           out.innerHTML =
             '<div class="summary-confirm-box">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">' +
                 '<div>' +
                   '<strong>' + site.escapeHtml(mem.name || 'Verified Client') + '</strong>' +
                   ' <span class="font-mono-num" style="font-size:0.82rem;color:var(--text-muted);">(' + site.escapeHtml(mem.phone || phoneVal) + ')</span>' +
-                  '<div style="margin-top:4px;font-size:0.92rem;">Account Balance: <strong class="tabular-nums">' + site.formatUGX(mem.balance || 0) + '</strong></div>' +
+                  '<div style="margin-top:4px;font-size:0.92rem;">Portfolio Balance: <strong class="tabular-nums">' + site.formatUGX(mem.balance || 0) + '</strong></div>' +
                 '</div>' +
                 waAnchor +
               '</div>' +
+              accsHtml +
               lastHtml +
             '</div>';
+          out.querySelectorAll('.ops-jump-tx-btn').forEach(function (jBtn) {
+            jBtn.addEventListener('click', function () {
+              var mId = jBtn.getAttribute('data-member-id');
+              var aId = jBtn.getAttribute('data-account-id');
+              switchTab('tab-tx-initiate', 'Initiate Transaction');
+              var memSelectEl = document.getElementById('txMemberSelect');
+              if (memSelectEl && mId) {
+                memSelectEl.value = String(mId);
+                populateTxAccountDropdown(mId, aId || '');
+              }
+            });
+          });
         })
         .catch(function (err) {
-          out.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Wrong details — client phone not recognized. No support granted.') + '</div>';
+          out.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Client phone or account number not recognized.') + '</div>';
         });
     });
 

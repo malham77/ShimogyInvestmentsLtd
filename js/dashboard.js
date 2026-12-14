@@ -1475,7 +1475,34 @@
             '<td><span class="status-badge ' + (String(a.status).toUpperCase() === 'ACTIVE' ? 'status-active' : 'status-pending') + '">' + site.escapeHtml(a.status || 'ACTIVE') + '</span></td>' +
           '</tr>'
         );
-      }).join('') || '<tr><td colspan="5">No SHIMOGY account numbers assigned yet.</td></tr>';
+      }).join('') || '<tr><td colspan="5">No SHIMOGY account numbers assigned yet. Use Request New Account to apply.</td></tr>';
+    }
+
+    var appsWrap = document.getElementById('memberAccountAppsWrap');
+    var appsBody = document.getElementById('memberAccountAppsBody');
+    var appRows = m.account_applications || [];
+    if (appsWrap && appsBody) {
+      if (!appRows.length) {
+        appsWrap.style.display = 'none';
+        appsBody.innerHTML = '';
+      } else {
+        appsWrap.style.display = 'block';
+        appsBody.innerHTML = appRows.map(function (ap) {
+          var stUp = String(ap.status || 'PENDING_MANAGER').toUpperCase();
+          var stCls = stUp === 'ACTIVE' ? 'status-active' : (stUp === 'REJECTED' ? 'status-closed' : 'status-pending');
+          return (
+            '<tr>' +
+              '<td class="font-mono-num"><strong>' + site.escapeHtml(ap.application_code || ('APP-' + ap.id)) + '</strong></td>' +
+              '<td>' + site.escapeHtml(ap.product_type || 'Secure Savings') + '</td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(ap.generated_account_number || 'Pending Activation') + '</td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(String(ap.created_at || '').slice(0, 10) || '--') + '</td>' +
+              '<td><span class="status-text ' + stCls + '">' + site.escapeHtml(stUp) + '</span>' +
+                ((ap.review_feedback || ap.review_reason) ? '<div style="font-size:0.75rem;color:var(--text-muted);">' + site.escapeHtml(ap.review_feedback || ap.review_reason) + '</div>' : '') +
+              '</td>' +
+            '</tr>'
+          );
+        }).join('');
+      }
     }
 
     renderMemberRequestsTable(m);
@@ -2327,10 +2354,11 @@
     });
   }
 
-  // Deposit Funds, Withdraw Savings & Service Request Modals (Strict Ledger & No WhatsApp Opt-In)
+  // Deposit Funds, Withdraw Savings, New Account & Service Request Modals
   var depositModal = document.getElementById('depositModal');
   var withdrawModal = document.getElementById('withdrawModal');
   var memberServiceModal = document.getElementById('memberServiceModal');
+  var openAccountModal = document.getElementById('openAccountModal');
 
   function populateDepositAccountSelect() {
     var sel = document.getElementById('dpAccountSelect');
@@ -2342,9 +2370,44 @@
     }
     sel.innerHTML = accList.map(function (a) {
       return '<option value="' + site.escapeHtml(a.id) + '">' +
-        site.escapeHtml((a.account_number || 'SHM-ACC') + ' · ' + (a.product_type || 'Savings') + ' (' + site.formatUGX(a.balance || 0) + ')') +
+        site.escapeHtml((a.account_number || 'SIG-ACC') + ' · ' + (a.product_type || 'Savings') + ' (' + site.formatUGX(a.balance || 0) + ')') +
       '</option>';
     }).join('');
+  }
+
+  function syncDepositChannelFields() {
+    var chanEl = document.getElementById('dpChannelSelect');
+    var chan = String((chanEl && chanEl.value) || 'MOMO').toUpperCase();
+    var momoWrap = document.getElementById('dpMomoPhoneWrap');
+    var momoIn = document.getElementById('dpMomoPhoneInput');
+    var bankWrap = document.getElementById('dpBankAccWrap');
+    var bankIn = document.getElementById('dpBankAccInput');
+    if (momoWrap) momoWrap.style.display = chan === 'MOMO' ? 'block' : 'none';
+    if (momoIn) {
+      momoIn.required = chan === 'MOMO';
+      if (chan === 'MOMO' && !momoIn.value && currentMember && currentMember.phone) {
+        momoIn.value = currentMember.phone;
+      }
+    }
+    if (bankWrap) bankWrap.style.display = chan === 'BANK' ? 'grid' : 'none';
+    if (bankIn) bankIn.required = chan === 'BANK';
+  }
+
+  function syncWithdrawChannelLabel() {
+    var chanEl = document.getElementById('wdChannelSelect');
+    var destIn = document.getElementById('wdDestinationInput');
+    var lbl = document.querySelector('label[for="wdDestinationInput"]');
+    var chan = String((chanEl && chanEl.value) || 'MOMO').toUpperCase();
+    if (lbl) {
+      if (chan === 'BANK') lbl.textContent = 'Destination Bank Account Number & Bank Name';
+      else if (chan === 'CASH') lbl.textContent = 'Cash Desk Pickup Reference / Phone';
+      else lbl.textContent = 'Mobile Money Phone Number (MTN / Airtel)';
+    }
+    if (destIn) {
+      if (chan === 'BANK') destIn.placeholder = 'e.g., 9030012345678 (Stanbic Bank)';
+      else if (chan === 'CASH') destIn.placeholder = 'e.g., Self collection at Kawempe Tula';
+      else destIn.placeholder = 'e.g., 0772000000';
+    }
   }
 
   function openDepositModal() {
@@ -2352,6 +2415,7 @@
     var fb = document.getElementById('depositFeedback');
     if (fb) fb.innerHTML = '';
     populateDepositAccountSelect();
+    syncDepositChannelFields();
     site.openModal(depositModal);
   }
 
@@ -2378,6 +2442,7 @@
     populateWithdrawSavingsSelect();
     var dest = document.getElementById('wdDestinationInput');
     if (dest && currentMember && !dest.value) dest.value = currentMember.phone || '';
+    syncWithdrawChannelLabel();
     site.openModal(withdrawModal);
   }
 
@@ -2387,6 +2452,18 @@
     if (fb) fb.innerHTML = '';
     site.openModal(memberServiceModal);
   }
+
+  function openNewAccountModal() {
+    if (!openAccountModal) return;
+    var fb = document.getElementById('memberOpenAccountFeedback');
+    if (fb) fb.innerHTML = '';
+    site.openModal(openAccountModal);
+  }
+
+  var dpChanEl = document.getElementById('dpChannelSelect');
+  if (dpChanEl) dpChanEl.addEventListener('change', syncDepositChannelFields);
+  var wdChanEl = document.getElementById('wdChannelSelect');
+  if (wdChanEl) wdChanEl.addEventListener('change', syncWithdrawChannelLabel);
 
   ['openDepositModalBtn', 'openDepositModalBtn2'].forEach(function (id) {
     var b = document.getElementById(id);
@@ -2409,6 +2486,50 @@
   var closeMsBtn = document.getElementById('closeMemberServiceModalBtn');
   if (closeMsBtn && memberServiceModal) closeMsBtn.addEventListener('click', function () { site.closeModal(memberServiceModal); });
 
+  ['openNewAccountModalBtn', 'openNewAccountModalBtn2'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', openNewAccountModal);
+  });
+  var closeOaModalBtn = document.getElementById('closeOpenAccountModalBtn');
+  if (closeOaModalBtn && openAccountModal) closeOaModalBtn.addEventListener('click', function () { site.closeModal(openAccountModal); });
+
+  var memberOpenAccountForm = document.getElementById('memberOpenAccountForm');
+  if (memberOpenAccountForm) {
+    memberOpenAccountForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('memberOpenAccountFeedback');
+      if (fb) fb.innerHTML = '';
+      var token = getToken();
+      if (!token) return;
+      var productType = (document.getElementById('moaProductSelect') && document.getElementById('moaProductSelect').value) || 'Secure Savings';
+      var notes = (document.getElementById('moaNotesInput') && document.getElementById('moaNotesInput').value.trim()) || '';
+      var btn = document.getElementById('moaSubmitBtn');
+      if (btn) btn.disabled = true;
+
+      site.apiFetch('/api/member/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ product_type: productType, notes: notes })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not submit new account request.') + '</div>';
+            return;
+          }
+          memberOpenAccountForm.reset();
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Account request submitted! Your SIG account number will appear once approved.') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function () {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting account request.</div>';
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
+  }
+
   var depositForm = document.getElementById('depositForm');
   if (depositForm) {
     depositForm.addEventListener('submit', function (e) {
@@ -2419,12 +2540,23 @@
       if (!token) return;
       var accId = document.getElementById('dpAccountSelect').value;
       var amt = Math.round(Number(document.getElementById('dpAmountInput').value || 0));
-      var chan = document.getElementById('dpChannelSelect').value;
+      var chan = String((document.getElementById('dpChannelSelect') || {}).value || 'MOMO').toUpperCase();
+      var momoPhone = ((document.getElementById('dpMomoPhoneInput') || {}).value || '').trim();
+      var bankAccNo = ((document.getElementById('dpBankAccInput') || {}).value || '').trim();
+      var bankName = ((document.getElementById('dpBankNameInput') || {}).value || '').trim();
       var ref = (document.getElementById('dpRefInput').value || '').trim();
       var notes = (document.getElementById('dpNotesInput').value || '').trim();
       var btn = document.getElementById('dpSubmitBtn');
       if (amt < 1000) {
         if (fb) fb.innerHTML = '<div class="alert-box alert-error">Deposit amount must be at least UGX 1,000.</div>';
+        return;
+      }
+      if (chan === 'MOMO' && momoPhone.replace(/\D/g, '').length < 9) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter a valid Mobile Money phone number for Mobile Money deposits.</div>';
+        return;
+      }
+      if (chan === 'BANK' && bankAccNo.length < 4) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter the Bank Account Number for Bank Transfer deposits.</div>';
         return;
       }
       if (btn) btn.disabled = true;
@@ -2436,6 +2568,9 @@
           account_id: accId ? Number(accId) : null,
           amount: amt,
           channel: chan,
+          payment_phone: chan === 'MOMO' ? momoPhone : '',
+          bank_account_no: chan === 'BANK' ? bankAccNo : '',
+          bank_name: chan === 'BANK' ? bankName : '',
           reference: ref,
           notes: notes
         })
@@ -2447,6 +2582,7 @@
             return;
           }
           depositForm.reset();
+          syncDepositChannelFields();
           if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Deposit request submitted to Admin & Finance.') + '</div>';
           loadMemberProfile();
         })
@@ -2592,6 +2728,7 @@
       closeClientDrawer();
       if (action === 'deposit') openDepositModal();
       else if (action === 'withdraw') openWithdrawModal();
+      else if (action === 'open-account') openNewAccountModal();
       else if (action === 'service') openMemberServiceModal();
       else if (action === 'alerts') {
         var tBtn = document.getElementById('testClientPushBtn');
