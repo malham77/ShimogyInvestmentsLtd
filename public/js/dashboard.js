@@ -2382,6 +2382,8 @@
     var momoIn = document.getElementById('dpMomoPhoneInput');
     var bankWrap = document.getElementById('dpBankAccWrap');
     var bankIn = document.getElementById('dpBankAccInput');
+    var airtelCard = document.getElementById('dpDestAirtelCard');
+    var stanbicCard = document.getElementById('dpDestStanbicCard');
     if (momoWrap) momoWrap.style.display = chan === 'MOMO' ? 'block' : 'none';
     if (momoIn) {
       momoIn.required = chan === 'MOMO';
@@ -2391,7 +2393,45 @@
     }
     if (bankWrap) bankWrap.style.display = chan === 'BANK' ? 'grid' : 'none';
     if (bankIn) bankIn.required = chan === 'BANK';
+    if (airtelCard) airtelCard.classList.toggle('is-highlighted', chan === 'MOMO');
+    if (stanbicCard) stanbicCard.classList.toggle('is-highlighted', chan === 'BANK');
   }
+
+  function ensureOfficialDepositDestinationsReadonly() {
+    var airtelIn = document.getElementById('dpOfficialAirtelLine');
+    var stanbicIn = document.getElementById('dpOfficialStanbicAcc');
+    if (airtelIn) {
+      airtelIn.readOnly = true;
+      airtelIn.value = '0746788042';
+    }
+    if (stanbicIn) {
+      stanbicIn.readOnly = true;
+      stanbicIn.value = '9030029399920';
+    }
+  }
+
+  document.querySelectorAll('.deposit-copy-btn').forEach(function (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var targetId = copyBtn.getAttribute('data-copy-target');
+      var targetEl = targetId ? document.getElementById(targetId) : null;
+      var val = targetEl ? String(targetEl.value || '').trim() : '';
+      if (!val) return;
+      var finishCopyFeedback = function () {
+        var orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied';
+        setTimeout(function () { copyBtn.textContent = orig || 'Copy'; }, 1600);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(val).then(finishCopyFeedback).catch(function () {
+          try { targetEl.select(); document.execCommand('copy'); } catch (_e) {}
+          finishCopyFeedback();
+        });
+      } else {
+        try { targetEl.select(); document.execCommand('copy'); } catch (_e) {}
+        finishCopyFeedback();
+      }
+    });
+  });
 
   function syncWithdrawChannelLabel() {
     var chanEl = document.getElementById('wdChannelSelect');
@@ -2414,6 +2454,7 @@
     if (!depositModal) return;
     var fb = document.getElementById('depositFeedback');
     if (fb) fb.innerHTML = '';
+    ensureOfficialDepositDestinationsReadonly();
     populateDepositAccountSelect();
     syncDepositChannelFields();
     site.openModal(depositModal);

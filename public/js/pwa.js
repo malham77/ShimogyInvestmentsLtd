@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '3.8.0';
+  var APP_VERSION = '3.8.1';
   var APP_VERSION_KEY = 'shimogy_pwa_app_version';
   var APP_LOGO_SRC = 'assets/shimogy/shimogy_app_logo.jpg';
   var SEEN_FEED_KEY = 'shimogy_pwa_seen_feed_v1';

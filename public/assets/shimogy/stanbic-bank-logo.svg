@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 64" role="img" aria-label="Stanbic Bank logo">
+  <rect width="180" height="64" rx="10" fill="#0033A1"/>
+  <g transform="translate(14,12)">
+    <path d="M20 2L36 8.5V20c0 10.5-6.9 18.2-16 21.5C10.9 38.2 4 30.5 4 20V8.5L20 2z" fill="#FFFFFF"/>
+    <path d="M20 7.5L30.5 11.8V19.6c0 7.2-4.6 12.6-10.5 15.1-5.9-2.5-10.5-7.9-10.5-15.1v-7.8L20 7.5z" fill="#0033A1"/>
+    <path d="M14.5 18.5h11l-2.2 5.2h-6.6l-2.2-5.2zm5.5-6.5l4.2 4.5h-8.4l4.2-4.5z" fill="#FFFFFF"/>
+  </g>
+  <text x="58" y="29" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="18.5" font-weight="800" letter-spacing="-0.2">Stanbic</text>
+  <text x="58" y="47" fill="#BFDBFE" font-family="Arial, Helvetica, sans-serif" font-size="13.5" font-weight="700" letter-spacing="0.6">BANK</text>
+</svg>

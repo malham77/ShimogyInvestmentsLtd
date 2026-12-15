@@ -928,7 +928,7 @@
 
   <!-- Savings / Account Deposit Request Modal -->
   <div id="depositModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="depositModalTitle" aria-hidden="true">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-lg">
       <div class="modal-header">
         <h3 id="depositModalTitle">Deposit Funds to Account</h3>
         <button type="button" id="closeDepositModalBtn" class="modal-close-btn" aria-label="Close deposit modal">
@@ -936,7 +936,41 @@
         </button>
       </div>
       <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
-        <strong>Balance impact: NONE until verified.</strong> Deposit submissions go directly to the SHIMOGY Operations &amp; Finance Desks. Your posted balance updates and an official PDF receipt (<span class="font-mono-num">SIG-...</span>) is issued upon Finance execution.
+        <strong>Balance impact: NONE until verified.</strong> Deposit to either official SHIMOGY account below first, then submit your deposit details here. Your balance updates and an official PDF receipt (<span class="font-mono-num">SIG-...</span>) is issued upon Finance execution.
+      </div>
+      <div id="dpOfficialDestinations" class="deposit-destinations-box" aria-label="Official SHIMOGY deposit destinations">
+        <div class="deposit-destinations-head">
+          <strong>Where to Deposit Money (Official SHIMOGY Accounts)</strong>
+          <span class="deposit-readonly-note">Fixed · Not Editable</span>
+        </div>
+        <div class="deposit-destinations-grid">
+          <div id="dpDestAirtelCard" class="deposit-dest-card is-highlighted">
+            <div class="deposit-dest-brand">
+              <img src="assets/shimogy/airtel-money-logo.svg" alt="Airtel Money logo" class="deposit-dest-logo" width="96" height="34" />
+              <div>
+                <div class="deposit-dest-title">Airtel Money Transaction Line</div>
+                <div class="deposit-dest-sub">SHIMOGY Investment Group Ltd</div>
+              </div>
+            </div>
+            <div class="deposit-dest-readonly-row">
+              <input type="text" id="dpOfficialAirtelLine" class="deposit-dest-readonly-input font-mono-num" value="0746788042" readonly aria-readonly="true" aria-label="Official SHIMOGY Airtel Money Transaction Line 0746788042 (not editable)" />
+              <button type="button" class="btn btn-outline btn-sm deposit-copy-btn" data-copy-target="dpOfficialAirtelLine">Copy</button>
+            </div>
+          </div>
+          <div id="dpDestStanbicCard" class="deposit-dest-card">
+            <div class="deposit-dest-brand">
+              <img src="assets/shimogy/stanbic-bank-logo.svg" alt="Stanbic Bank logo" class="deposit-dest-logo" width="96" height="34" />
+              <div>
+                <div class="deposit-dest-title">Stanbic Bank Account No.</div>
+                <div class="deposit-dest-sub">SHIMOGY Investment Group Ltd</div>
+              </div>
+            </div>
+            <div class="deposit-dest-readonly-row">
+              <input type="text" id="dpOfficialStanbicAcc" class="deposit-dest-readonly-input font-mono-num" value="9030029399920" readonly aria-readonly="true" aria-label="Official SHIMOGY Stanbic Bank Account Number 9030029399920 (not editable)" />
+              <button type="button" class="btn btn-outline btn-sm deposit-copy-btn" data-copy-target="dpOfficialStanbicAcc">Copy</button>
+            </div>
+          </div>
+        </div>
       </div>
       <form id="depositForm">
         <div class="form-field">
@@ -958,12 +992,12 @@
           </div>
         </div>
         <div id="dpMomoPhoneWrap" class="form-field">
-          <label for="dpMomoPhoneInput">Mobile Money Phone Number (MTN / Airtel)</label>
+          <label for="dpMomoPhoneInput">Your Sending Mobile Money Phone Number (MTN / Airtel)</label>
           <input type="tel" id="dpMomoPhoneInput" required placeholder="e.g., 0772000000 or +256752000000" />
         </div>
         <div id="dpBankAccWrap" class="form-grid" style="display:none;">
           <div class="form-field">
-            <label for="dpBankAccInput">Sender Bank Account Number</label>
+            <label for="dpBankAccInput">Your Sending Bank Account Number</label>
             <input type="text" id="dpBankAccInput" class="font-mono-num" placeholder="e.g., 9030012345678" />
           </div>
           <div class="form-field">
@@ -973,7 +1007,7 @@
         </div>
         <div class="form-field">
           <label for="dpRefInput">Transaction / Payment Reference (Optional)</label>
-          <input type="text" id="dpRefInput" maxlength="120" placeholder="e.g., MTN MoMo ID or Bank Slip Reference" />
+          <input type="text" id="dpRefInput" maxlength="120" placeholder="e.g., Airtel/MTN MoMo ID or Bank Slip Reference" />
         </div>
         <div class="form-field">
           <label for="dpNotesInput">Deposit Notes (Optional)</label>
@@ -1087,9 +1121,9 @@
   <script defer src="js/supabase-bridge.js?v=20261214a"></script>
   <script defer src="js/standalone-db.js?v=20261214a"></script>
   <script defer src="js/site.js?v=20261214a"></script>
-  <script defer src="js/pwa.js?v=20261214a"></script>
+  <script defer src="js/pwa.js?v=20261215a"></script>
   <script defer src="js/chart.umd.min.js"></script>
   <script defer src="js/jspdf.umd.min.js"></script>
-  <script defer src="js/dashboard.js?v=20261214a"></script>
+  <script defer src="js/dashboard.js?v=20261215a"></script>
 </body>
 </html>
