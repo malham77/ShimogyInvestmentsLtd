@@ -2,11 +2,12 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '3.8.1';
+  var APP_VERSION = '4.0.0';
   var APP_VERSION_KEY = 'shimogy_pwa_app_version';
   var APP_LOGO_SRC = 'assets/shimogy/shimogy_app_logo.jpg';
   var SEEN_FEED_KEY = 'shimogy_pwa_seen_feed_v1';
   var NOTIFIED_IDS_KEY = 'shimogy_pwa_notified_ids_v1';
+  var READ_NOTIFS_KEY = 'shimogy_read_notifs_v1';
   var LOAN_OS_ALERT_PREFIX = 'shimogy_loan_os_alert_';
 
   var deferredPrompt = null;
@@ -371,7 +372,7 @@
 
   function getAuthHeaderForPush() {
     try {
-      var mTok = localStorage.getItem('shimogy_member_token') || '';
+      var mTok = sessionStorage.getItem('shimogy_member_token') || localStorage.getItem('shimogy_member_token') || '';
       if (mTok && mTok.indexOf('cloud_') !== 0) {
         return { Authorization: 'Bearer ' + mTok };
       }
@@ -528,12 +529,13 @@
     if (!member) return;
     var notifs = Array.isArray(member.notifications) ? member.notifications : [];
     var seenNotifs = getStoredJson(NOTIFIED_IDS_KEY, {});
+    var dismissedNotifs = getStoredJson(READ_NOTIFS_KEY, {});
     var changed = false;
 
     notifs.forEach(function (n) {
       if (Number(n.is_read) === 1) return;
       var key = String(n.id || '');
-      if (!key || seenNotifs[key]) return;
+      if (!key || seenNotifs[key] || dismissedNotifs[key]) return;
       seenNotifs[key] = Date.now();
       changed = true;
       notifyLive(
@@ -547,7 +549,7 @@
 
     if (changed) {
       var trimmed = {};
-      Object.keys(seenNotifs).slice(-120).forEach(function (k) { trimmed[k] = seenNotifs[k]; });
+      Object.keys(seenNotifs).slice(-300).forEach(function (k) { trimmed[k] = seenNotifs[k]; });
       setStoredJson(NOTIFIED_IDS_KEY, trimmed);
     }
 
@@ -683,12 +685,34 @@
       });
   }
 
+  function initOneSignalIfConfigured() {
+    if (!isHttpOrigin()) return;
+    var apiFetch = (window.ShimogySite && window.ShimogySite.apiFetch) || window.fetch.bind(window);
+    apiFetch('/api/public/push-config', { cache: 'no-store' })
+      .then(function (r) { return r && r.ok ? r.json().catch(function () { return {}; }) : {}; })
+      .then(function (cfg) {
+        if (!cfg || !cfg.onesignalAppId) return;
+        if (window.__shimogyOneSignalLoaded) return;
+        window.__shimogyOneSignalLoaded = true;
+        window.OneSignalDeferred = window.OneSignalDeferred || [];
+        window.OneSignalDeferred.push(function (OneSignal) {
+          OneSignal.init({ appId: String(cfg.onesignalAppId), allowLocalhostAsSecureOrigin: true });
+        });
+        var sc = document.createElement('script');
+        sc.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+        sc.defer = true;
+        document.head.appendChild(sc);
+      })
+      .catch(function () {});
+  }
+
   function init() {
     detectPlatform();
     bindInstallButtons();
     syncOfflineIndicator();
     registerServiceWorker();
     checkReturningUserUpdate();
+    initOneSignalIfConfigured();
 
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();

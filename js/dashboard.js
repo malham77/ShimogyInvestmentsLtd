@@ -5,6 +5,16 @@
   var site = window.ShimogySite;
   var TOKEN_KEY = 'shimogy_member_token';
   var REFRESH_TOKEN_KEY = 'shimogy_member_refresh_token';
+  var READ_NOTIFS_KEY = 'shimogy_read_notifs_v1';
+  var IDLE_LIMIT_MS = 10 * 60 * 1000;
+  var idleTimer = null;
+  var lastIdleNotice = '';
+  var pendingWithdrawPayload = null;
+  var verifiedOtherRecipient = null;
+  var depositToMode = 'self';
+  var withdrawDestMode = 'self';
+  var withdrawalChargePct = 5;
+  var cachedSiteData = null;
   var memoryToken = '';
   var memoryRefreshToken = '';
   var refreshInFlightPromise = null;
@@ -30,6 +40,102 @@
   var clientRealtimeUnsub = null;
   var clientPollInFlight = false;
   var activeClientReceipt = null;
+
+  function formatTime12Hr(iso) {
+    var raw = String(iso || '').trim();
+    if (!raw) return '--';
+    var d = new Date(raw.indexOf('T') === -1 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw);
+    if (isNaN(d.getTime())) return raw.replace('T', ' ').slice(0, 16);
+    var yr = d.getFullYear();
+    var mo = String(d.getMonth() + 1).padStart(2, '0');
+    var dy = String(d.getDate()).padStart(2, '0');
+    var hr = d.getHours();
+    var ampm = hr >= 12 ? 'PM' : 'AM';
+    var hr12 = hr % 12 || 12;
+    var min = String(d.getMinutes()).padStart(2, '0');
+    return yr + '-' + mo + '-' + dy + ' ' + String(hr12).padStart(2, '0') + ':' + min + ' ' + ampm;
+  }
+
+  function formatClock12Hr(iso) {
+    var full = formatTime12Hr(iso);
+    if (!full || full === '--') return 'Now';
+    var parts = full.split(' ');
+    return parts.length >= 3 ? (parts[1] + ' ' + parts[2]) : full;
+  }
+
+  function normalizeReceiptNo(num) {
+    var s = String(num || '').trim();
+    if (!s) return '--';
+    return s.replace(/^SIG-(?=0)/i, '');
+  }
+
+  function normalizeReceiptStatus(st) {
+    var u = String(st || 'Success').trim().toUpperCase();
+    if (u === 'EXECUTED_POSTED' || u === 'ISSUED' || u === 'COMPLETED' || u === 'SUCCESS') return 'Success';
+    if (u === 'REJECTED' || u === 'FAILED' || u === 'CANCELLED' || u === 'RETURNED') return 'Failed';
+    if (u === 'ROUTED' || u === 'PENDING_MANAGER' || u === 'PENDING_FINANCE' || u === 'IN_REVIEW' || u === 'CONFIRMED') return 'Being Reviewed';
+    if (u === 'PENDING' || u === 'SUBMITTED') return 'Pending';
+    return st || 'Success';
+  }
+
+  function simplifyClientRequestStatus(st) {
+    var u = String(st || 'PENDING').trim().toUpperCase();
+    if (u === 'EXECUTED_POSTED' || u === 'SUCCESS' || u === 'APPROVED' || u === 'COMPLETED' || u === 'ACTIVE' || u === 'ISSUED') {
+      return 'Success';
+    }
+    if (u === 'REJECTED' || u === 'FAILED' || u === 'CANCELLED' || u === 'DENIED') {
+      return 'Failed';
+    }
+    if (u === 'ROUTED' || u === 'PENDING_MANAGER' || u === 'PENDING_FINANCE' || u === 'IN_REVIEW' || u === 'UNDER_REVIEW' || u === 'RETURNED_FOR_CORRECTION' || u === 'RETURNED' || u === 'CONFIRMED') {
+      return 'Being Reviewed';
+    }
+    return 'Pending';
+  }
+
+  function getDismissedNotifIds() {
+    try {
+      var raw = localStorage.getItem(READ_NOTIFS_KEY);
+      var parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function markNotifIdDismissedLocal(id) {
+    if (!id && id !== 0) return;
+    var map = getDismissedNotifIds();
+    map[String(id)] = Date.now();
+    try {
+      var keys = Object.keys(map).slice(-300);
+      var trimmed = {};
+      keys.forEach(function (k) { trimmed[k] = map[k]; });
+      localStorage.setItem(READ_NOTIFS_KEY, JSON.stringify(trimmed));
+    } catch (_e) {}
+  }
+
+  function resetIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (!getToken()) return;
+    idleTimer = setTimeout(function () {
+      if (!getToken()) return;
+      lastIdleNotice = 'For your security, you were automatically logged out due to inactivity.';
+      var tok = getToken();
+      if (tok) {
+        site.apiFetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + tok } }).catch(function () {});
+      }
+      showLogin(lastIdleNotice);
+    }, IDLE_LIMIT_MS);
+  }
+
+  ['click', 'keydown', 'mousemove', 'touchstart', 'scroll'].forEach(function (evtName) {
+    document.addEventListener(evtName, function () {
+      if (getToken()) resetIdleTimer();
+    }, { passive: true });
+  });
 
   function syncClientAlertControls() {
     var statusEl = document.getElementById('clientAlertStatusText');
@@ -84,12 +190,18 @@
       clearInterval(portalPollTimer);
       portalPollTimer = null;
     }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
   }
 
   function getToken() {
     if (memoryToken) return memoryToken;
     try {
-      memoryToken = localStorage.getItem(TOKEN_KEY) || '';
+      memoryToken = sessionStorage.getItem(TOKEN_KEY) || '';
+      // Clear any legacy persistent localStorage tokens for quick auto-logout security
+      if (localStorage.getItem(TOKEN_KEY)) localStorage.removeItem(TOKEN_KEY);
       return memoryToken;
     } catch (_e) {
       return '';
@@ -99,15 +211,18 @@
   function setToken(token) {
     memoryToken = token || '';
     try {
-      if (token) localStorage.setItem(TOKEN_KEY, token);
-      else localStorage.removeItem(TOKEN_KEY);
+      if (token) sessionStorage.setItem(TOKEN_KEY, token);
+      else sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
     } catch (_e) {}
+    if (token) resetIdleTimer();
   }
 
   function getRefreshToken() {
     if (memoryRefreshToken) return memoryRefreshToken;
     try {
-      memoryRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY) || '';
+      memoryRefreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY) || '';
+      if (localStorage.getItem(REFRESH_TOKEN_KEY)) localStorage.removeItem(REFRESH_TOKEN_KEY);
       return memoryRefreshToken;
     } catch (_e) {
       return '';
@@ -117,8 +232,9 @@
   function setRefreshToken(rt) {
     memoryRefreshToken = rt || '';
     try {
-      if (rt) localStorage.setItem(REFRESH_TOKEN_KEY, rt);
-      else localStorage.removeItem(REFRESH_TOKEN_KEY);
+      if (rt) sessionStorage.setItem(REFRESH_TOKEN_KEY, rt);
+      else sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
     } catch (_e) {}
   }
 
@@ -270,41 +386,41 @@
     if (!clientChatMessages.length) {
       box.innerHTML =
         '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
-          '<h3 style="margin-bottom:6px;">Direct Support with SHIMOGY Admin</h3>' +
-          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Send a message here anytime to speak directly with the SHIMOGY Managing Director / Administration Desk in real time.</p>' +
+          '<h3 style="margin-bottom:6px;">Shimo Chat — Direct Support</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Chat directly with our Operations, Finance, and Management team in real time.</p>' +
         '</div>';
       return;
     }
-    box.innerHTML = clientChatMessages.map(function (msg) {
+    var visibleMsgs = clientChatMessages.filter(function (m) { return Number(m.is_deleted || 0) !== 1; });
+    if (!visibleMsgs.length) {
+      box.innerHTML =
+        '<div class="panel-card" style="margin:auto;max-width:440px;text-align:center;">' +
+          '<h3 style="margin-bottom:6px;">Shimo Chat — Direct Support</h3>' +
+          '<p style="font-size:0.86rem;color:var(--text-muted);margin:0;">Send a message here anytime to speak directly with our team.</p>' +
+        '</div>';
+      return;
+    }
+    box.innerHTML = visibleMsgs.map(function (msg) {
       var mine = String(msg.sender_type || '').toLowerCase() === 'member';
-      var senderLabel = mine ? 'You' : (msg.sender_name || 'SHIMOGY Admin');
-      var timeLabel = String(msg.created_at || '').replace('T', ' ').slice(11, 16) || 'Now';
-      var isDeleted = Number(msg.is_deleted || 0) === 1;
-      var isEdited = !isDeleted && Number(msg.is_edited || 0) === 1;
-      var isEditing = !isDeleted && clientEditingMsgId && msg.id && String(clientEditingMsgId) === String(msg.id);
-      var canEdit = mine && !isDeleted && !!msg.id && !msg._pending;
-      var canDelete = mine && !isDeleted && !!msg.id && !msg._pending;
-      var receiptTick = !isDeleted && mine ? (Number(msg.is_read_by_admin) ? ' · Read' : (msg._pending ? ' · Sending' : ' · Sent')) : '';
+      var senderLabel = mine ? 'You' : (msg.sender_name || 'SHIMOGY Team');
+      var timeLabel = formatClock12Hr(msg.created_at);
+      var isEdited = Number(msg.is_edited || 0) === 1;
+      var isEditing = clientEditingMsgId && msg.id && String(clientEditingMsgId) === String(msg.id);
+      var canEdit = mine && !!msg.id && !msg._pending;
+      var canDelete = mine && !!msg.id && !msg._pending;
+      var receiptTick = mine ? (Number(msg.is_read_by_admin) ? ' · Read' : (msg._pending ? ' · Sending' : ' · Sent')) : '';
 
-      var bodyHtml = '';
-      if (isDeleted) {
-        bodyHtml = '<div class="wa-msg-deleted">This message was deleted</div>';
-      } else if (isEditing) {
-        bodyHtml =
-          '<form class="wa-inline-edit-form client-inline-edit-form" data-id="' + site.escapeHtml(msg.id) + '">' +
+      var bodyHtml = isEditing
+        ? '<form class="wa-inline-edit-form client-inline-edit-form" data-id="' + site.escapeHtml(msg.id) + '">' +
             '<input type="text" class="wa-inline-edit-input" maxlength="2000" required value="' + site.escapeHtml(msg.message || '') + '" />' +
             '<div class="wa-inline-edit-controls">' +
               '<button type="button" class="btn btn-outline btn-sm client-edit-cancel-btn">Cancel</button>' +
               '<button type="submit" class="btn btn-primary btn-sm">Save</button>' +
             '</div>' +
-          '</form>';
-      } else {
-        bodyHtml = '<div>' + site.escapeHtml(msg.message || '') + '</div>';
-      }
+          '</form>'
+        : '<div>' + site.escapeHtml(msg.message || '') + '</div>';
 
-      var badgeHtml = isDeleted
-        ? '<span class="wa-modified-badge">Modified · Deleted</span>'
-        : (isEdited ? '<span class="wa-modified-badge">Modified · Edited</span>' : '');
+      var badgeHtml = isEdited ? '<span class="wa-modified-badge">Edited</span>' : '';
 
       var actionsHtml = (canEdit || canDelete) && !isEditing
         ? '<div class="wa-msg-actions">' +
@@ -318,7 +434,6 @@
           '<div class="wa-msg-bubble">' +
             '<div class="wa-msg-sender">' +
               '<span>' + site.escapeHtml(senderLabel) + '</span>' +
-              (!mine ? '<span class="role-tag role-md_board" style="font-size:0.65rem;padding:1px 5px;">Admin</span>' : '') +
               badgeHtml +
             '</div>' +
             bodyHtml +
@@ -404,7 +519,7 @@
           .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
           .then(function (res) {
             if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not delete message');
-            if (res.data && res.data.message) upsertClientChatMessage(res.data.message);
+            clientChatMessages = clientChatMessages.filter(function (m) { return String(m.id) !== String(mid); });
             renderClientChatMessages();
           })
           .catch(function (err) {
@@ -569,7 +684,13 @@
           clientWsEverOpened = true;
           return;
         }
-        if ((data.type === 'support:chat:message' || data.type === 'support:chat:updated' || data.type === 'support:chat:deleted') && data.message) {
+        if (data.type === 'support:chat:deleted') {
+          var delId = data.messageId || (data.message && data.message.id);
+          if (delId !== undefined && delId !== null) {
+            clientChatMessages = clientChatMessages.filter(function (m) { return String(m.id) !== String(delId); });
+            renderClientChatMessages();
+          }
+        } else if ((data.type === 'support:chat:message' || data.type === 'support:chat:updated') && data.message) {
           upsertClientChatMessage(data.message);
           renderClientChatMessages();
           var el = document.getElementById('clientChatTypingIndicator');
@@ -875,66 +996,126 @@
       }).join('');
     }
 
-    // Loans Table (Returning Date & Daily Countdown)
+    // Populate My Profile & Registered Name line
+    var regNameLine = document.getElementById('memberRegisteredNameLine');
+    if (regNameLine) regNameLine.textContent = m.name || '--';
+    var pfName = document.getElementById('profFullName');
+    var pfEmail = document.getElementById('profEmail');
+    var pfNin = document.getElementById('profNationalId');
+    var pfJoined = document.getElementById('profJoinedDate');
+    var pfPhone = document.getElementById('profEditPhone');
+    var pfLoc = document.getElementById('profEditLocation');
+    var pfComm = document.getElementById('profEditCommPref');
+    var pfPhotoIn = document.getElementById('profEditPhotoUrl');
+    var pfPhotoImg = document.getElementById('memProfilePhotoPreview');
+    if (pfName) pfName.textContent = m.name || '--';
+    if (pfEmail) pfEmail.textContent = m.email || '--';
+    if (pfNin) pfNin.textContent = m.national_id || '--';
+    if (pfJoined) pfJoined.textContent = String(m.created_at || m.joined_date || '--').slice(0, 10);
+    if (pfPhone) pfPhone.value = m.phone || '';
+    if (pfLoc) pfLoc.value = m.location || '';
+    if (pfComm) pfComm.value = String(m.comm_pref || (m.comm_consent && m.comm_consent.preferred_channel) || 'SMS').toUpperCase();
+    if (pfPhotoIn && m.photo_url) pfPhotoIn.value = m.photo_url;
+    if (pfPhotoImg && m.photo_url) pfPhotoImg.src = site.assetUrl(m.photo_url);
+
+    // Loans Table (Installment No., Installment Amount, Penalty Amount, Repay Loan)
     var loanBody = document.getElementById('memberLoansBody');
     if (!loans.length) {
-      loanBody.innerHTML = '<tr><td colspan="7">No loans on record for your account.</td></tr>';
+      loanBody.innerHTML = '<tr><td colspan="11">No loans on record for your account.</td></tr>';
     } else {
       loanBody.innerHTML = loans.map(function (ln) {
         var cd = site.computeLoanCountdown(ln);
+        var stLow = String(ln.status || 'active').toLowerCase();
+        var isPaid = stLow === 'paid' || stLow === 'settled' || stLow === 'closed';
+        var instNo = ln.installment_number || 1;
+        var totalInst = ln.total_installments || 3;
+        var instAmt = Number(ln.installment_amount || 0);
+        var penAmt = Number(ln.penalty_amount || 0);
+        var actionBtn = isPaid
+          ? '<span style="color:var(--text-muted);font-size:0.8rem;">Settled</span>'
+          : '<button type="button" class="btn btn-primary btn-sm client-repay-loan-btn" data-id="' + site.escapeHtml(ln.id) + '" data-amt="' + site.escapeHtml(Math.max(1000, Math.round(instAmt + penAmt))) + '">Repay Loan</button>';
         return (
           '<tr>' +
             '<td class="tabular-nums"><strong>' + site.formatUGX(ln.amount) + '</strong></td>' +
             '<td>' + site.escapeHtml(ln.purpose || 'Client Loan') + '</td>' +
             '<td>' + site.escapeHtml(ln.duration || '--') + '</td>' +
-            '<td>' + site.escapeHtml(ln.interest_rate || '10%') + '</td>' +
+            '<td>' + site.escapeHtml(ln.interest_rate || '20%') + '</td>' +
+            '<td class="font-mono-num">' + site.escapeHtml(instNo + ' / ' + totalInst) + '</td>' +
+            '<td class="tabular-nums">' + (instAmt > 0 ? site.formatUGX(instAmt) : '--') + '</td>' +
+            '<td class="tabular-nums" style="' + (penAmt > 0 ? 'color:#ef4444;font-weight:700;' : '') + '">' + (penAmt > 0 ? site.formatUGX(penAmt) : 'UGX 0') + '</td>' +
             '<td class="font-mono-num">' + site.escapeHtml(cd.returnDate || '--') + '</td>' +
             '<td><span class="countdown-text countdown-' + cd.tone + '">' + site.escapeHtml(cd.label) + '</span></td>' +
-            '<td><span class="status-text ' + statusClass(ln.status) + '">' + site.escapeHtml(ln.status || 'pending') + '</span></td>' +
+            '<td><span class="status-text ' + statusClass(ln.status) + '">' + site.escapeHtml(ln.status || 'active') + '</span></td>' +
+            '<td>' + actionBtn + '</td>' +
           '</tr>'
         );
       }).join('');
+
+      loanBody.querySelectorAll('.client-repay-loan-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var lid = btn.getAttribute('data-id');
+          var amt = Number(btn.getAttribute('data-amt') || 0);
+          var fb = document.getElementById('memberPortalFeedback') || document.getElementById('memberCycleFeedback');
+          btn.disabled = true;
+          site.apiFetch('/api/member/loans/' + encodeURIComponent(lid) + '/repay', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + getToken()
+            },
+            body: JSON.stringify({ amount: amt, channel: 'MOMO' })
+          })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+              if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not submit loan repayment.');
+              if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Loan repayment request submitted.') + '</div>';
+              switchPortalSubtab('mem-tab-requests');
+              loadMemberProfile();
+            })
+            .catch(function (err) {
+              if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Error submitting repayment.') + '</div>';
+            })
+            .finally(function () { btn.disabled = false; });
+        });
+      });
     }
 
-    // Cycles Table (Shared Co-Clients + My Cycle Number + Exit Approval Flow)
+    // Cycles Table (Removed SHARED WITH, Added Resume & Delete for custom cycles; all actions require approval)
     var cycBody = document.getElementById('memberCyclesBody');
     if (!cycles.length) {
-      cycBody.innerHTML = '<tr><td colspan="8">You are not enrolled in any savings cycles yet.</td></tr>';
+      cycBody.innerHTML = '<tr><td colspan="7">You are not enrolled in any savings cycles yet.</td></tr>';
     } else {
       cycBody.innerHTML = cycles.map(function (cy) {
         var turnState = site.computeCycleTurnState(cy);
-        var isClosed = turnState.status === 'exited' || turnState.status === 'stopped' || turnState.status === 'completed';
-        var isExitPending = turnState.status === 'exit_pending';
-        var actType = turnState.cycleType === 'custom' ? 'stop' : 'exit';
-        var actLabel = turnState.cycleType === 'custom' ? 'Stop Cycle' : 'Exit Cycle';
+        var stLow = String(turnState.status || 'active').toLowerCase();
+        var isStopped = stLow === 'stopped' || stLow === 'paused' || stLow === 'exited';
+        var isCompleted = stLow === 'completed';
+        var isPending = stLow === 'exit_pending' || stLow === 'pending';
+        var isCustom = turnState.cycleType === 'custom';
+        var actType = isCustom ? 'stop' : 'exit';
+        var actLabel = isCustom ? 'Stop Cycle' : 'Exit Cycle';
 
-        var coList = Array.isArray(cy.co_members) ? cy.co_members : [];
-        var coHtml = coList.length
-          ? '<div class="shared-clients-cell">' +
-              '<span class="shared-clients-names">' + coList.map(function (n) { return site.escapeHtml(n); }).join(', ') + '</span>' +
-              '<span class="shared-clients-meta">' + coList.length + ' other client' + (coList.length === 1 ? '' : 's') + '</span>' +
-            '</div>'
-          : '<span style="color:var(--text-muted);font-size:0.82rem;">No other clients yet</span>';
-
-        var actionHtml;
-        if (isClosed) {
-          actionHtml = '<span style="color:var(--text-muted);font-size:0.8rem;">No action</span>';
-        } else if (isExitPending) {
-          actionHtml = '<span class="status-text status-pending" style="font-size:0.8rem;">Awaiting Admin Approval</span>';
+        var actionHtml = '';
+        if (isCompleted) {
+          actionHtml = '<span style="color:var(--text-muted);font-size:0.8rem;">Completed</span>';
+        } else if (isPending) {
+          actionHtml = '<span class="status-text status-pending" style="font-size:0.8rem;">Awaiting Approval</span>';
+        } else if (isStopped) {
+          actionHtml =
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<button type="button" class="btn btn-primary btn-sm client-cycle-resume-btn" data-id="' + site.escapeHtml(cy.id) + '">Resume Cycle</button>' +
+              (isCustom ? '<button type="button" class="btn btn-danger btn-sm client-cycle-delete-btn" data-id="' + site.escapeHtml(cy.id) + '">Delete</button>' : '') +
+            '</div>';
         } else {
-          actionHtml = '<button type="button" class="btn btn-danger btn-sm client-cycle-action-btn" data-id="' +
-            site.escapeHtml(cy.id) +
-            '" data-action="' +
-            actType +
-            '">' +
-            actLabel +
-          '</button>';
+          actionHtml =
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<button type="button" class="btn btn-danger btn-sm client-cycle-action-btn" data-id="' + site.escapeHtml(cy.id) + '" data-action="' + actType + '">' + actLabel + '</button>' +
+            '</div>';
         }
 
         return (
           '<tr>' +
-            '<td><strong>' + site.escapeHtml(cy.cycle_name) + '</strong><div style="font-size:0.75rem;color:var(--text-muted);">' + (turnState.cycleType === 'custom' ? 'Custom Cycle' : 'Public Cycle') + '</div></td>' +
-            '<td>' + coHtml + '</td>' +
+            '<td><strong>' + site.escapeHtml(cy.cycle_name) + '</strong><div style="font-size:0.75rem;color:var(--text-muted);">' + (isCustom ? 'Custom Cycle' : 'Public Cycle') + '</div></td>' +
             '<td class="tabular-nums">' + site.formatUGX(cy.contribution) + '</td>' +
             '<td>' + site.escapeHtml(cy.payout_duration || 'Monthly') + '</td>' +
             '<td class="tabular-nums">' + site.escapeHtml(turnState.totalClients) + '</td>' +
@@ -976,20 +1157,74 @@
                 if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml(res.data.error || 'Unable to update cycle.') + '</div>';
                 return;
               }
-              if (fb) {
-                var defaultMsg = act === 'stop'
-                  ? 'Custom cycle updated.'
-                  : 'Cycle exit request sent for admin approval.';
-                fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || defaultMsg) + '</div>';
-              }
+              if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Cycle action request submitted for admin approval.') + '</div>';
               loadMemberProfile();
             })
             .catch(function () {
               if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error updating cycle.</div>';
             })
-            .finally(function () {
-              btn.disabled = false;
-            });
+            .finally(function () { btn.disabled = false; });
+        });
+      });
+
+      cycBody.querySelectorAll('.client-cycle-resume-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cid = btn.getAttribute('data-id');
+          var fb = document.getElementById('memberCycleFeedback');
+          btn.disabled = true;
+          site.apiFetch('/api/member/cycles/' + encodeURIComponent(cid) + '/resume', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + getToken() }
+          })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+              if (!res.ok) {
+                if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not request resume.') + '</div>';
+                return;
+              }
+              if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Cycle resume request submitted for approval.') + '</div>';
+              loadMemberProfile();
+            })
+            .catch(function () {
+              if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error requesting resume.</div>';
+            })
+            .finally(function () { btn.disabled = false; });
+        });
+      });
+
+      cycBody.querySelectorAll('.client-cycle-delete-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cid = btn.getAttribute('data-id');
+          var fb = document.getElementById('memberCycleFeedback');
+          if (!btn.dataset.confirmed) {
+            btn.dataset.confirmed = '1';
+            btn.textContent = 'Confirm Delete?';
+            setTimeout(function () {
+              if (btn && btn.dataset) {
+                delete btn.dataset.confirmed;
+                btn.textContent = 'Delete';
+              }
+            }, 4000);
+            return;
+          }
+          btn.disabled = true;
+          site.apiFetch('/api/member/cycles/' + encodeURIComponent(cid), {
+            method: 'DELETE',
+            headers: { Authorization: 'Bearer ' + getToken() }
+          })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+              if (!res.ok) {
+                if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Could not delete custom cycle.') + '</div>';
+                return;
+              }
+              if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Cycle delete request submitted for approval.') + '</div>';
+              loadMemberProfile();
+            })
+            .catch(function () {
+              if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error deleting cycle.</div>';
+            })
+            .finally(function () { btn.disabled = false; });
         });
       });
     }
@@ -1012,12 +1247,15 @@
 
   function classifyClientReceiptServiceCheck(rec) {
     var sCode = String((rec && rec.service_code) || '').toUpperCase();
-    var txType = String((rec && rec.transaction_type) || '').toUpperCase();
+    var txType = String((rec && rec.transaction_type) || '').toLowerCase();
     var sName = String((rec && rec.service_name) || '').toLowerCase();
-    if (sCode === '0203' || txType.indexOf('LOAN') !== -1 || sName.indexOf('loan') !== -1) return 'loan_repayment';
-    if (sCode === '0202' || sName.indexOf('saving') !== -1 && sName.indexOf('cycle') === -1) return 'saving_deposit';
+    if (sName.indexOf('partner') !== -1 || txType.indexOf('partner') !== -1 || sCode === '0205') return 'business_partnership';
+    if (sName.indexOf('consult') !== -1 || txType.indexOf('consult') !== -1 || sCode === '0206') return 'business_consultation';
+    if (txType.indexOf('withdraw') !== -1) return 'savings_withdrawal';
+    if (sCode === '0203' || txType.indexOf('loan') !== -1 || sName.indexOf('loan') !== -1) return 'loan_repayment';
     if (sCode === '0201' || sName.indexOf('invest') !== -1) return 'investment_deposit';
     if (sCode === '0204' || sName.indexOf('cycle') !== -1) return 'cycle_contributions';
+    if (sCode === '0202' || sName.indexOf('saving') !== -1 || txType.indexOf('deposit') !== -1) return 'saving_deposit';
     return 'others';
   }
 
@@ -1062,17 +1300,20 @@
     if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
       return;
     }
+    var recNo = normalizeReceiptNo(rec.receipt_number);
     var holderName = rec.member_name || (currentMember && currentMember.name) || '--';
     var holderPhone = rec.member_phone || (currentMember && currentMember.phone) || '--';
-    var holderAcc = rec.account_number || holderPhone || '--';
-    var holderNid = rec.client_national_id || (currentMember && currentMember.national_id) || '--';
+    var memberAccs = (currentMember && currentMember.accounts) || [];
+    var holderAcc = (rec.account_number && /^SIG-/i.test(rec.account_number)) ? rec.account_number : ((memberAccs[0] && memberAccs[0].account_number) || rec.account_number || '--');
     var dateOnly = String(rec.issued_at || '').replace('T', ' ').slice(0, 10) || '--';
-    var balText = rec.balance_after !== undefined && rec.balance_after !== null
+    var balBefore = rec.balance_before !== undefined && rec.balance_before !== null ? Number(rec.balance_before).toLocaleString('en-US') : '--';
+    var balAfter = rec.balance_after !== undefined && rec.balance_after !== null
       ? Number(rec.balance_after).toLocaleString('en-US')
       : (currentMember && currentMember.balance !== undefined ? Number(currentMember.balance).toLocaleString('en-US') : '--');
     var amtFmt = Number(rec.amount || 0).toLocaleString('en-US');
-    var refVal = rec.payment_reference || '--';
-    var txIdVal = rec.provider_tx_id || rec.receipt_number || '--';
+    var refVal = rec.payment_reference || rec.member_phone || holderPhone || '--';
+    var txIdVal = rec.provider_tx_id || recNo || '--';
+    var statusLabel = normalizeReceiptStatus(rec.status);
 
     loadClientLogoDataUrlForPdf(function (logoDataUrl) {
       var doc = new jspdfNs.jsPDF({ unit: 'pt', format: 'a4' });
@@ -1127,12 +1368,11 @@
         doc.line(fx + lw, fy + 3, fx + lineW, fy + 3);
       };
 
-      drawLineField('RECEIPT NO.:', rec.receipt_number || '--', x, 208, 315);
+      drawLineField('RECEIPT NO.:', recNo, x, 208, 315);
       drawLineField('DATE:', dateOnly, x + 335, 208, 172);
       drawLineField('NAME:', holderName, x, 234, w);
       drawLineField('ACCOUNT NO.:', holderAcc, x, 260, w);
-      drawLineField('CONTACTS:', holderPhone, x, 286, 280);
-      drawLineField('ID NO.:', holderNid, x + 298, 286, 209);
+      drawLineField('CONTACTS:', holderPhone, x, 286, w);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
@@ -1140,81 +1380,90 @@
       var srvKey = classifyClientReceiptServiceCheck(rec);
       var srvOpts = [
         { key: 'saving_deposit', label: 'Saving Deposit' },
+        { key: 'savings_withdrawal', label: 'Savings Withdrawal' },
         { key: 'loan_repayment', label: 'Loan Repayment' },
         { key: 'investment_deposit', label: 'Investment Deposit' },
         { key: 'cycle_contributions', label: 'Cycle Contributions' },
+        { key: 'business_partnership', label: 'Business Partnership' },
+        { key: 'business_consultation', label: 'Business Consultation' },
         { key: 'others', label: 'Others' }
       ];
-      var cy = 334;
-      srvOpts.forEach(function (opt) {
+      srvOpts.forEach(function (opt, idx) {
+        var col = idx < 4 ? 0 : 1;
+        var row = idx % 4;
+        var ox = x + (col === 0 ? 6 : 210);
+        var oy = 334 + row * 16;
         var checked = opt.key === srvKey;
         doc.setDrawColor(navy[0], navy[1], navy[2]);
-        doc.rect(x + 6, cy - 8, 9, 9);
+        doc.rect(ox, oy - 8, 9, 9);
         if (checked) {
           doc.setFillColor(red[0], red[1], red[2]);
-          doc.rect(x + 8, cy - 6, 5, 5, 'F');
+          doc.rect(ox + 2, oy - 6, 5, 5, 'F');
         }
         doc.setFont('helvetica', checked ? 'bold' : 'normal');
         doc.setFontSize(9.5);
-        doc.text(opt.label, x + 22, cy);
-        cy += 16;
+        doc.text(opt.label, ox + 16, oy);
       });
 
-      var ty = 424;
-      var cols = [72, 165, 92, 92, 86];
-      var hdrs = ['DATE', 'SERVICE / ACCOUNT NO.', 'AMOUNT (UGX)', 'BALANCE (UGX)', 'PAID BY'];
+      var ty = 414;
+      var cols = [68, 96, 98, 82, 88, 75];
+      var hdrs = ['DATE', 'SERVICE', 'ACCOUNT NO.', 'AMOUNT (UGX)', 'BALANCE (UGX)', 'PAID BY'];
       doc.setFillColor(navy[0], navy[1], navy[2]);
       doc.rect(x, ty, w, 24, 'F');
       doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(7.5);
       var cx = x;
       hdrs.forEach(function (h, i) {
-        doc.text(h, cx + 6, ty + 15);
+        doc.text(h, cx + 5, ty + 15);
         cx += cols[i];
       });
 
       var rowY = ty + 24;
-      var rowH = 24;
+      var rowH = 34;
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      for (var r = 0; r < 4; r++) {
+      doc.setFontSize(8);
+      for (var r = 0; r < 3; r++) {
         doc.setDrawColor(148, 163, 184);
         var rx = x;
         cols.forEach(function (cw) {
-          doc.rect(rx, rowY, cw, rowH);
+          doc.rect(rx, rowY, cw, r === 0 ? rowH : 22);
           rx += cw;
         });
         if (r === 0) {
-          doc.text(dateOnly, x + 6, rowY + 15);
-          doc.text(String((rec.service_name || rec.service_code || '') + ' / ' + holderAcc).slice(0, 30), x + cols[0] + 6, rowY + 15);
+          doc.text(dateOnly, x + 5, rowY + 18);
+          doc.text(String(rec.service_name || rec.transaction_type || rec.service_code || '--').slice(0, 18), x + cols[0] + 5, rowY + 18);
+          doc.text(String(holderAcc).slice(0, 19), x + cols[0] + cols[1] + 5, rowY + 18);
           doc.setFont('helvetica', 'bold');
-          doc.text(amtFmt, x + cols[0] + cols[1] + 6, rowY + 15);
+          doc.text(amtFmt, x + cols[0] + cols[1] + cols[2] + 5, rowY + 18);
           doc.setFont('helvetica', 'normal');
-          doc.text(balText, x + cols[0] + cols[1] + cols[2] + 6, rowY + 15);
-          doc.text(String(holderName).slice(0, 16), x + cols[0] + cols[1] + cols[2] + cols[3] + 6, rowY + 15);
+          doc.setFontSize(7.5);
+          doc.text('Bef: ' + balBefore, x + cols[0] + cols[1] + cols[2] + cols[3] + 4, rowY + 13);
+          doc.text('Aft: ' + balAfter, x + cols[0] + cols[1] + cols[2] + cols[3] + 4, rowY + 26);
+          doc.setFontSize(8);
+          doc.text(String(holderName).slice(0, 14), x + cols[0] + cols[1] + cols[2] + cols[3] + cols[4] + 4, rowY + 18);
         }
-        rowY += rowH;
+        rowY += (r === 0 ? rowH : 22);
       }
 
       doc.setFillColor(navy[0], navy[1], navy[2]);
-      doc.rect(x, rowY, cols[0], rowH, 'F');
+      doc.rect(x, rowY, cols[0] + cols[1], 24, 'F');
       doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
       doc.text('TOTAL', x + 18, rowY + 15);
       doc.setTextColor(15, 23, 42);
       doc.setDrawColor(148, 163, 184);
-      var tx2 = x + cols[0];
-      for (var j = 1; j < cols.length; j++) {
-        doc.rect(tx2, rowY, cols[j], rowH);
+      var tx2 = x + cols[0] + cols[1];
+      for (var j = 2; j < cols.length; j++) {
+        doc.rect(tx2, rowY, cols[j], 24);
         tx2 += cols[j];
       }
-      doc.text(amtFmt + ' UGX', x + cols[0] + cols[1] + 6, rowY + 15);
-      doc.text(balText, x + cols[0] + cols[1] + cols[2] + 6, rowY + 15);
-      doc.text(String(rec.status || 'ISSUED'), x + cols[0] + cols[1] + cols[2] + cols[3] + 6, rowY + 15);
+      doc.text(amtFmt + ' UGX', x + cols[0] + cols[1] + cols[2] + 5, rowY + 15);
+      doc.text(balAfter, x + cols[0] + cols[1] + cols[2] + cols[3] + 4, rowY + 15);
+      doc.text(statusLabel, x + cols[0] + cols[1] + cols[2] + cols[3] + cols[4] + 4, rowY + 15);
 
-      var fy2 = rowY + 52;
+      var fy2 = rowY + 54;
       drawLineField('REFERENCE NO.:', refVal, x, fy2, w);
       drawLineField('TRANSACTION ID:', txIdVal, x, fy2 + 26, w);
 
@@ -1246,7 +1495,7 @@
       doc.text('Approved By: ' + String(rec.approved_by_name || 'Auto/Manager'), x + 280, fy2 + 92);
       doc.text('Saved as PDF — SHIMOGY Investment Group Ltd Digital Receipt', 297.5, 768, { align: 'center' });
 
-      doc.save((rec.receipt_number || 'SHIMOGY-Receipt') + '.pdf');
+      doc.save((recNo || 'SHIMOGY-Receipt') + '.pdf');
     });
   }
 
@@ -1255,19 +1504,22 @@
     var bodyEl = document.getElementById('clientReceiptBody');
     if (!modal || !bodyEl || !rec) return;
     activeClientReceipt = rec;
+    var recNo = normalizeReceiptNo(rec.receipt_number);
     var srvKey = classifyClientReceiptServiceCheck(rec);
     var payKey = classifyClientReceiptPaymentMethod(rec);
     var holderName = rec.member_name || (currentMember && currentMember.name) || '--';
     var holderPhone = rec.member_phone || (currentMember && currentMember.phone) || '--';
-    var holderAcc = rec.account_number || holderPhone || '--';
-    var holderNid = rec.client_national_id || (currentMember && currentMember.national_id) || '--';
+    var memberAccs = (currentMember && currentMember.accounts) || [];
+    var holderAcc = (rec.account_number && /^SIG-/i.test(rec.account_number)) ? rec.account_number : ((memberAccs[0] && memberAccs[0].account_number) || rec.account_number || '--');
     var dateOnly = String(rec.issued_at || '').replace('T', ' ').slice(0, 10) || '--';
-    var balText = rec.balance_after !== undefined && rec.balance_after !== null
+    var balBefore = rec.balance_before !== undefined && rec.balance_before !== null ? Number(rec.balance_before).toLocaleString('en-US') : '--';
+    var balAfter = rec.balance_after !== undefined && rec.balance_after !== null
       ? Number(rec.balance_after).toLocaleString('en-US')
       : (currentMember && currentMember.balance !== undefined ? Number(currentMember.balance).toLocaleString('en-US') : '--');
     var amtFmt = Number(rec.amount || 0).toLocaleString('en-US');
-    var refVal = rec.payment_reference || '--';
-    var txIdVal = rec.provider_tx_id || rec.receipt_number || '--';
+    var refVal = rec.payment_reference || holderPhone || '--';
+    var txIdVal = rec.provider_tx_id || recNo || '--';
+    var statusLabel = normalizeReceiptStatus(rec.status);
     var checkBox = function (checked, label) {
       return '<span class="receipt-check-item"><span class="receipt-chk-box' + (checked ? ' checked' : '') + '">' + (checked ? '&#10003;' : '') + '</span><span>' + label + '</span></span>';
     };
@@ -1288,39 +1540,40 @@
         '</div>' +
         '<div class="receipt-pill-banner">OFFICIAL RECEIPT</div>' +
         '<div class="receipt-line-row">' +
-          '<div class="receipt-line-pair"><strong>RECEIPT NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(rec.receipt_number || '--') + '</span></div>' +
+          '<div class="receipt-line-pair"><strong>RECEIPT NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(recNo) + '</span></div>' +
           '<div class="receipt-line-pair"><strong>DATE:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(dateOnly) + '</span></div>' +
         '</div>' +
         '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>NAME:</strong><span class="receipt-line-fill">' + site.escapeHtml(holderName) + '</span></div></div>' +
         '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>ACCOUNT NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(holderAcc) + '</span></div></div>' +
-        '<div class="receipt-line-row">' +
-          '<div class="receipt-line-pair"><strong>CONTACTS:</strong><span class="receipt-line-fill">' + site.escapeHtml(holderPhone) + '</span></div>' +
-          '<div class="receipt-line-pair"><strong>ID NO.:</strong><span class="receipt-line-fill font-mono-num">' + site.escapeHtml(holderNid) + '</span></div>' +
-        '</div>' +
+        '<div class="receipt-line-row"><div class="receipt-line-pair"><strong>CONTACTS:</strong><span class="receipt-line-fill">' + site.escapeHtml(holderPhone) + '</span></div></div>' +
         '<div style="font-size:0.78rem;font-weight:800;margin-top:6px;">SERVICE TYPE:</div>' +
         '<div class="receipt-check-list">' +
           checkBox(srvKey === 'saving_deposit', 'Saving Deposit') +
+          checkBox(srvKey === 'savings_withdrawal', 'Savings Withdrawal') +
           checkBox(srvKey === 'loan_repayment', 'Loan Repayment') +
           checkBox(srvKey === 'investment_deposit', 'Investment Deposit') +
           checkBox(srvKey === 'cycle_contributions', 'Cycle Contributions') +
+          checkBox(srvKey === 'business_partnership', 'Business Partnership') +
+          checkBox(srvKey === 'business_consultation', 'Business Consultation') +
           checkBox(srvKey === 'others', 'Others') +
         '</div>' +
         '<table class="receipt-items-table">' +
-          '<thead><tr><th>DATE</th><th>SERVICE / ACCOUNT NO.</th><th>AMOUNT (UGX)</th><th>BALANCE (UGX)</th><th>PAID BY</th></tr></thead>' +
+          '<thead><tr><th>DATE</th><th>SERVICE</th><th>ACCOUNT NO.</th><th>AMOUNT (UGX)</th><th>BALANCE (UGX)</th><th>PAID BY</th></tr></thead>' +
           '<tbody>' +
             '<tr>' +
               '<td class="font-mono-num">' + site.escapeHtml(dateOnly) + '</td>' +
-              '<td>' + site.escapeHtml((rec.service_name || rec.service_code || '--') + ' / ' + holderAcc) + '</td>' +
+              '<td>' + site.escapeHtml(rec.service_name || rec.transaction_type || rec.service_code || '--') + '</td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(holderAcc) + '</td>' +
               '<td class="font-mono-num"><strong>' + site.escapeHtml(amtFmt) + '</strong></td>' +
-              '<td class="font-mono-num">' + site.escapeHtml(balText) + '</td>' +
+              '<td class="font-mono-num" style="line-height:1.25;"><div><small style="color:#64748b;">Before:</small> ' + site.escapeHtml(balBefore) + '</div><div><small style="color:#64748b;">After:</small> <strong>' + site.escapeHtml(balAfter) + '</strong></div></td>' +
               '<td>' + site.escapeHtml(holderName) + '</td>' +
             '</tr>' +
             '<tr class="receipt-total-row">' +
-              '<td class="total-label-cell">TOTAL</td>' +
+              '<td class="total-label-cell" colspan="2">TOTAL</td>' +
               '<td></td>' +
               '<td class="font-mono-num">' + site.escapeHtml(amtFmt) + ' UGX</td>' +
-              '<td class="font-mono-num">' + site.escapeHtml(balText) + '</td>' +
-              '<td>' + site.escapeHtml(rec.status || 'ISSUED') + '</td>' +
+              '<td class="font-mono-num">' + site.escapeHtml(balAfter) + '</td>' +
+              '<td>' + site.escapeHtml(statusLabel) + '</td>' +
             '</tr>' +
           '</tbody>' +
         '</table>' +
@@ -1350,17 +1603,33 @@
     });
     if (invMeta) invMeta.textContent = filtered.length + ' record' + (filtered.length === 1 ? '' : 's');
     if (!filtered.length) {
-      invBody.innerHTML = '<tr><td colspan="6">No matching investment plans found.</td></tr>';
+      invBody.innerHTML = '<tr><td colspan="7">No matching investment plans found.</td></tr>';
       return;
     }
     invBody.innerHTML = filtered.map(function (inv) {
       var retDate = site.computeReturnsDate(inv);
+      var countdownLabel = '--';
+      var cdTone = 'info';
+      if (retDate && retDate !== '--') {
+        var targetMs = new Date(retDate + 'T23:59:59').getTime();
+        if (!isNaN(targetMs)) {
+          var diffDays = Math.ceil((targetMs - Date.now()) / 86400000);
+          countdownLabel = diffDays > 0 ? (diffDays + ' day' + (diffDays === 1 ? '' : 's') + ' left') : (diffDays === 0 ? 'Due Today' : ('Matured ' + Math.abs(diffDays) + 'd ago'));
+          cdTone = diffDays <= 0 ? 'active' : (diffDays <= 7 ? 'pending' : 'info');
+        }
+      }
+      var minR = Number(inv.min_return || 0);
+      var maxR = Number(inv.max_return || 0);
+      var rangeHtml = (minR > 0 && maxR > 0)
+        ? ('UGX ' + minR.toLocaleString('en-US') + ' &le; X &le; UGX ' + maxR.toLocaleString('en-US'))
+        : site.formatUGX(inv.expected_return);
       return (
         '<tr>' +
           '<td><strong>' + site.escapeHtml(inv.plan_name || 'Investment Plan') + '</strong></td>' +
           '<td class="tabular-nums">' + site.formatUGX(inv.amount) + '</td>' +
-          '<td class="tabular-nums">' + site.formatUGX(inv.expected_return) + '</td>' +
+          '<td class="tabular-nums" style="font-size:0.84rem;">' + rangeHtml + '</td>' +
           '<td>' + site.escapeHtml(inv.duration || '--') + '</td>' +
+          '<td><span class="countdown-text countdown-' + cdTone + '">' + site.escapeHtml(countdownLabel) + '</span></td>' +
           '<td><span class="status-text ' + statusClass(inv.status) + '">' + site.escapeHtml(inv.status || 'active') + '</span></td>' +
           '<td class="font-mono-num">' + site.escapeHtml(retDate || '--') + '</td>' +
         '</tr>'
@@ -1376,58 +1645,63 @@
     var flt = (document.getElementById('memReqFilter') && document.getElementById('memReqFilter').value) || 'all';
 
     var txRows = (m.transaction_requests || []).map(function (t) {
+      var stSimple = simplifyClientRequestStatus(t.status);
       return {
         kind: 'withdrawals',
         code: t.request_code || ('REQ-' + t.id),
-        category: t.transaction_type || 'WITHDRAWAL',
-        summary: (t.proposed_channel || 'MOMO') + ' · ' + (t.proposed_beneficiary || '') + (t.purpose ? ' — ' + t.purpose : ''),
+        category: String(t.transaction_type || 'WITHDRAWAL').toUpperCase(),
         amount: site.formatUGX(t.amount || 0),
-        date: String(t.created_at || '').slice(0, 10) || '--',
-        status: String(t.status || 'SUBMITTED')
+        rawDate: String(t.created_at || ''),
+        date: formatTime12Hr(t.created_at),
+        status: stSimple,
+        statusTime: t.updated_at ? formatTime12Hr(t.updated_at) : ''
       };
     });
 
     var srvRows = (m.service_requests || []).map(function (s) {
-      var summaryTxt = s.title || s.details_json || 'Portal Service Request';
+      var amt = Number(s.amount || 0);
       try {
         var parsed = JSON.parse(s.details_json || '{}');
-        if (parsed && (parsed.title || parsed.notes)) {
-          summaryTxt = [parsed.title, parsed.notes].filter(Boolean).join(' — ');
+        if (!amt && parsed && (parsed.amount || parsed.requested_amount || parsed.capital)) {
+          amt = Number(parsed.amount || parsed.requested_amount || parsed.capital || 0);
         }
       } catch (_e) {}
-      var amt = Number(s.amount || 0);
+      var stSimple = simplifyClientRequestStatus(s.status);
       return {
         kind: 'services',
         code: 'SRV-' + s.id,
         category: String(s.request_type || 'SERVICE').toUpperCase(),
-        summary: summaryTxt,
         amount: amt > 0 ? site.formatUGX(amt) : '--',
-        date: String(s.created_at || '').slice(0, 10) || '--',
-        status: String(s.status || 'pending').toUpperCase()
+        rawDate: String(s.created_at || ''),
+        date: formatTime12Hr(s.created_at),
+        status: stSimple,
+        statusTime: s.updated_at ? formatTime12Hr(s.updated_at) : ''
       };
     });
 
     var combined = txRows.concat(srvRows).sort(function (a, b) {
-      return String(b.date).localeCompare(String(a.date));
+      return String(b.rawDate).localeCompare(String(a.rawDate));
     }).filter(function (row) {
       if (flt !== 'all' && row.kind !== flt) return false;
       if (!q) return true;
-      return (row.code + ' ' + row.category + ' ' + row.summary + ' ' + row.status).toLowerCase().indexOf(q) !== -1;
+      return (row.code + ' ' + row.category + ' ' + row.status + ' ' + row.amount).toLowerCase().indexOf(q) !== -1;
     });
 
     if (reqMeta) reqMeta.textContent = combined.length + ' record' + (combined.length === 1 ? '' : 's');
     reqBody.innerHTML = combined.map(function (r) {
+      var stCls = r.status === 'Success' ? 'status-active' : (r.status === 'Failed' ? 'status-closed' : 'status-pending');
       return (
         '<tr>' +
           '<td class="font-mono-num"><strong>' + site.escapeHtml(r.code) + '</strong></td>' +
           '<td>' + site.escapeHtml(r.category) + '</td>' +
-          '<td style="max-width:280px;overflow-wrap:anywhere;">' + site.escapeHtml(r.summary) + '</td>' +
           '<td class="tabular-nums">' + site.escapeHtml(r.amount) + '</td>' +
-          '<td class="font-mono-num">' + site.escapeHtml(r.date) + '</td>' +
-          '<td><span class="status-text ' + statusClass(r.status) + '">' + site.escapeHtml(r.status) + '</span></td>' +
+          '<td class="font-mono-num" style="font-size:0.82rem;">' + site.escapeHtml(r.date) + '</td>' +
+          '<td><span class="status-text ' + stCls + '">' + site.escapeHtml(r.status) + '</span>' +
+            (r.statusTime ? '<div class="font-mono-num" style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">' + site.escapeHtml(r.statusTime) + '</div>' : '') +
+          '</td>' +
         '</tr>'
       );
-    }).join('') || '<tr><td colspan="6">No portal withdrawals or service requests submitted yet.</td></tr>';
+    }).join('') || '<tr><td colspan="5">No portal withdrawals or service requests submitted yet.</td></tr>';
   }
 
   function renderMemberReceiptsTable(receipts) {
@@ -1441,13 +1715,14 @@
     });
     if (recMeta) recMeta.textContent = list.length + ' receipt' + (list.length === 1 ? '' : 's');
     recBody.innerHTML = list.map(function (r, idx) {
+      var recNo = normalizeReceiptNo(r.receipt_number);
       return (
         '<tr>' +
-          '<td class="font-mono-num"><strong>' + site.escapeHtml(r.receipt_number || '') + '</strong></td>' +
+          '<td class="font-mono-num"><strong>' + site.escapeHtml(recNo) + '</strong></td>' +
           '<td>' + site.escapeHtml(r.service_name || '') + '<div style="font-size:0.78rem;color:var(--text-muted);">' + site.escapeHtml(r.transaction_type || '') + '</div></td>' +
           '<td class="tabular-nums"><strong>' + site.formatUGX(r.amount || 0) + '</strong></td>' +
           '<td>' + site.escapeHtml((r.channel || '') + (r.payment_reference ? ' · ' + r.payment_reference : '')) + '</td>' +
-          '<td class="font-mono-num">' + site.escapeHtml(String(r.issued_at || '').slice(0, 10) || '--') + '</td>' +
+          '<td class="font-mono-num">' + site.escapeHtml(formatTime12Hr(r.issued_at)) + '</td>' +
           '<td><button type="button" class="btn btn-outline btn-sm mem-view-receipt-btn" data-idx="' + idx + '">View / Save PDF</button></td>' +
         '</tr>'
       );
@@ -1469,13 +1744,12 @@
         return (
           '<tr>' +
             '<td class="font-mono-num"><strong>' + site.escapeHtml(a.account_number || '') + '</strong></td>' +
-            '<td>' + site.escapeHtml(a.product_type || '') + '</td>' +
             '<td class="tabular-nums"><strong>' + site.formatUGX(a.balance || 0) + '</strong></td>' +
             '<td class="font-mono-num">' + site.escapeHtml(String(a.activated_at || '').slice(0, 10) || '--') + '</td>' +
             '<td><span class="status-badge ' + (String(a.status).toUpperCase() === 'ACTIVE' ? 'status-active' : 'status-pending') + '">' + site.escapeHtml(a.status || 'ACTIVE') + '</span></td>' +
           '</tr>'
         );
-      }).join('') || '<tr><td colspan="5">No SHIMOGY account numbers assigned yet. Use Request New Account to apply.</td></tr>';
+      }).join('') || '<tr><td colspan="4">No SHIMOGY account numbers assigned yet. Use Request New Account to apply.</td></tr>';
     }
 
     var appsWrap = document.getElementById('memberAccountAppsWrap');
@@ -1527,7 +1801,10 @@
     var markAllBtn = document.getElementById('markAllNotifsReadBtn');
     if (!sec || !listEl) return;
 
-    var unread = (notifications || []).filter(function (n) { return !Number(n.is_read); });
+    var dismissedLocal = getDismissedNotifIds();
+    var unread = (notifications || []).filter(function (n) {
+      return !Number(n.is_read) && !dismissedLocal[String(n.id)];
+    });
     if (!unread.length) {
       sec.style.display = 'none';
       listEl.innerHTML = '';
@@ -1540,6 +1817,9 @@
       markAllBtn.style.display = unread.length > 1 ? 'inline-flex' : 'none';
       markAllBtn.onclick = function () {
         markAllBtn.disabled = true;
+        unread.forEach(function (n) { markNotifIdDismissedLocal(n.id); });
+        sec.style.display = 'none';
+        listEl.innerHTML = '';
         site.apiFetch('/api/member/notifications/read-all', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + getToken() }
@@ -1553,9 +1833,9 @@
       return (
         '<div class="notif-item">' +
           '<div class="notif-body">' +
-            '<div class="notif-title">' + site.escapeHtml(n.title || 'Cycle Notification') + '</div>' +
+            '<div class="notif-title">' + site.escapeHtml(n.title || 'Notification') + '</div>' +
             '<div class="notif-message">' + site.escapeHtml(n.message || '') + '</div>' +
-            '<div class="notif-meta">' + site.escapeHtml(String(n.created_at || '').slice(0, 16)) + '</div>' +
+            '<div class="notif-meta">' + site.escapeHtml(formatTime12Hr(n.created_at)) + '</div>' +
           '</div>' +
           '<button type="button" class="btn btn-outline btn-sm dismiss-notif-btn" data-id="' + site.escapeHtml(n.id) + '">Dismiss</button>' +
         '</div>'
@@ -1565,18 +1845,19 @@
     listEl.querySelectorAll('.dismiss-notif-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var nid = btn.getAttribute('data-id');
-        btn.disabled = true;
+        markNotifIdDismissedLocal(nid);
+        var item = btn.closest('.notif-item');
+        if (item && item.parentNode) item.parentNode.removeChild(item);
+        if (!listEl.children.length) sec.style.display = 'none';
         site.apiFetch('/api/member/notifications/' + encodeURIComponent(nid) + '/read', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + getToken() }
-        })
-          .then(function () { loadMemberProfile(); })
-          .catch(function () { btn.disabled = false; });
+        }).catch(function () {});
       });
     });
   }
 
-  function showLogin() {
+  function showLogin(noticeMsg) {
     stopPortalPolling();
     disconnectClientWebSocket();
     closeClientDrawer();
@@ -1588,6 +1869,10 @@
     document.getElementById('memberLoginSection').style.display = 'block';
     document.getElementById('memberPortalSection').style.display = 'none';
     document.getElementById('memberLogoutBtn').style.display = 'none';
+    if (noticeMsg) {
+      var fb = document.getElementById('memberLoginFeedback');
+      if (fb) fb.innerHTML = '<div class="alert-box alert-info">' + site.escapeHtml(noticeMsg) + '</div>';
+    }
   }
 
   function loadMemberProfile(isInteractiveLogin, retriedRefresh) {
@@ -2290,8 +2575,15 @@
     }
   });
 
-  // Hydrate updates list
+  // Hydrate updates list & cache site data for dynamic Service Request dropdown & fee %
   site.fetchSiteData().then(function (data) {
+    cachedSiteData = data || {};
+    var settings = (data && data.settings) || {};
+    if (settings.withdrawal_charge_pct !== undefined && !isNaN(Number(settings.withdrawal_charge_pct))) {
+      withdrawalChargePct = Math.max(0, Math.min(50, Number(settings.withdrawal_charge_pct)));
+      var pctEl = document.getElementById('wdChargePctText');
+      if (pctEl) pctEl.textContent = String(withdrawalChargePct);
+    }
     var listEl = document.getElementById('portalUpdatesList');
     var updates = (data && data.updates) || [];
     if (!updates.length) {
@@ -2302,6 +2594,110 @@
       return '<li><strong>' + site.escapeHtml(u.title) + '</strong> (' + site.escapeHtml(u.published_date) + ') — ' + site.escapeHtml(u.excerpt) + '</li>';
     }).join('');
   });
+
+  // Handle URL hash shortcuts (#signup, #requests, #chat)
+  (function handlePortalHashShortcut() {
+    var h = String(window.location.hash || '').toLowerCase();
+    if (h === '#signup') switchClientAuthTab('authTabSignup');
+    else if (h === '#status') switchClientAuthTab('authTabStatus');
+  })();
+
+  // Signup OTP Send & Verify (EgoSMS / Email)
+  var suSendOtpBtn = document.getElementById('suSendOtpBtn');
+  var suVerifyOtpBtn = document.getElementById('suVerifyOtpBtn');
+  if (suSendOtpBtn) {
+    suSendOtpBtn.addEventListener('click', function () {
+      var ch = (document.getElementById('suOtpChannel') && document.getElementById('suOtpChannel').value) || 'sms';
+      var target = ch === 'email'
+        ? ((document.getElementById('suEmail') && document.getElementById('suEmail').value) || '').trim()
+        : ((document.getElementById('suPhone') && document.getElementById('suPhone').value) || '').trim();
+      var fb = document.getElementById('suOtpFeedback');
+      if (!target) {
+        if (fb) fb.innerHTML = '<span style="color:#ef4444;">Enter your ' + (ch === 'email' ? 'email address' : 'phone number') + ' first.</span>';
+        return;
+      }
+      suSendOtpBtn.disabled = true;
+      site.apiFetch('/api/public/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: ch, target: target, purpose: 'signup' })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not send OTP.');
+          if (fb) fb.innerHTML = '<span style="color:#10b981;">' + site.escapeHtml((res.data && res.data.message) || 'OTP sent.') + '</span>';
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<span style="color:#ef4444;">' + site.escapeHtml((err && err.message) || 'OTP error.') + '</span>';
+        })
+        .finally(function () { suSendOtpBtn.disabled = false; });
+    });
+  }
+  if (suVerifyOtpBtn) {
+    suVerifyOtpBtn.addEventListener('click', function () {
+      var ch = (document.getElementById('suOtpChannel') && document.getElementById('suOtpChannel').value) || 'sms';
+      var target = ch === 'email'
+        ? ((document.getElementById('suEmail') && document.getElementById('suEmail').value) || '').trim()
+        : ((document.getElementById('suPhone') && document.getElementById('suPhone').value) || '').trim();
+      var code = ((document.getElementById('suOtpCodeInput') && document.getElementById('suOtpCodeInput').value) || '').trim();
+      var fb = document.getElementById('suOtpFeedback');
+      if (!target || !code) {
+        if (fb) fb.innerHTML = '<span style="color:#ef4444;">Enter the OTP code sent to you.</span>';
+        return;
+      }
+      suVerifyOtpBtn.disabled = true;
+      site.apiFetch('/api/public/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: ch, target: target, code: code })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Invalid OTP code.');
+          if (fb) fb.innerHTML = '<span style="color:#10b981;font-weight:700;">Verified &#10003;</span>';
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<span style="color:#ef4444;">' + site.escapeHtml((err && err.message) || 'Verification failed.') + '</span>';
+        })
+        .finally(function () { suVerifyOtpBtn.disabled = false; });
+    });
+  }
+
+  // My Profile Update Request Form (password required)
+  var profileUpdateForm = document.getElementById('memberProfileUpdateForm');
+  if (profileUpdateForm) {
+    profileUpdateForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('memberProfileFeedback');
+      if (fb) fb.innerHTML = '';
+      var btn = document.getElementById('profSaveBtn');
+      var payload = {
+        phone: ((document.getElementById('profEditPhone') && document.getElementById('profEditPhone').value) || '').trim(),
+        location: ((document.getElementById('profEditLocation') && document.getElementById('profEditLocation').value) || '').trim(),
+        comm_pref: (document.getElementById('profEditCommPref') && document.getElementById('profEditCommPref').value) || 'SMS',
+        photo_url: ((document.getElementById('profEditPhotoUrl') && document.getElementById('profEditPhotoUrl').value) || '').trim(),
+        password: (document.getElementById('profConfirmPassword') && document.getElementById('profConfirmPassword').value) || ''
+      };
+      if (btn) btn.disabled = true;
+      site.apiFetch('/api/member/profile-update-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
+        body: JSON.stringify(payload)
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not submit profile update request.');
+          var pwEl = document.getElementById('profConfirmPassword');
+          if (pwEl) pwEl.value = '';
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Profile update request submitted for review.') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error.') + '</div>';
+        })
+        .finally(function () { if (btn) btn.disabled = false; });
+    });
+  }
 
   // Client Receipt Modal & Communication Preferences Bindings
   var closeClientRecBtn = document.getElementById('closeClientReceiptModal');
@@ -2433,22 +2829,151 @@
     });
   });
 
-  function syncWithdrawChannelLabel() {
-    var chanEl = document.getElementById('wdChannelSelect');
-    var destIn = document.getElementById('wdDestinationInput');
-    var lbl = document.querySelector('label[for="wdDestinationInput"]');
-    var chan = String((chanEl && chanEl.value) || 'MOMO').toUpperCase();
-    if (lbl) {
-      if (chan === 'BANK') lbl.textContent = 'Destination Bank Account Number & Bank Name';
-      else if (chan === 'CASH') lbl.textContent = 'Cash Desk Pickup Reference / Phone';
-      else lbl.textContent = 'Mobile Money Phone Number (MTN / Airtel)';
+  function setDepositToMode(mode) {
+    depositToMode = mode === 'other' ? 'other' : 'self';
+    verifiedOtherRecipient = null;
+    var myBtn = document.getElementById('dpToMyAccBtn');
+    var otBtn = document.getElementById('dpToOtherAccBtn');
+    var myWrap = document.getElementById('dpMyAccWrap');
+    var otWrap = document.getElementById('dpOtherAccWrap');
+    var lookupBox = document.getElementById('dpRecipientLookupBox');
+    if (myBtn) {
+      myBtn.classList.toggle('btn-primary', depositToMode === 'self');
+      myBtn.classList.toggle('btn-outline', depositToMode !== 'self');
     }
+    if (otBtn) {
+      otBtn.classList.toggle('btn-primary', depositToMode === 'other');
+      otBtn.classList.toggle('btn-outline', depositToMode !== 'other');
+    }
+    if (myWrap) myWrap.style.display = depositToMode === 'self' ? 'block' : 'none';
+    if (otWrap) otWrap.style.display = depositToMode === 'other' ? 'block' : 'none';
+    if (lookupBox && depositToMode !== 'other') lookupBox.style.display = 'none';
+  }
+
+  var dpToMyBtn = document.getElementById('dpToMyAccBtn');
+  var dpToOtherBtn = document.getElementById('dpToOtherAccBtn');
+  if (dpToMyBtn) dpToMyBtn.addEventListener('click', function () { setDepositToMode('self'); });
+  if (dpToOtherBtn) dpToOtherBtn.addEventListener('click', function () { setDepositToMode('other'); });
+
+  var dpLookupTimer = null;
+  var dpOtherAccDigits = document.getElementById('dpOtherAccDigits');
+  if (dpOtherAccDigits) {
+    dpOtherAccDigits.addEventListener('input', function () {
+      var raw = dpOtherAccDigits.value.toUpperCase().replace(/^SIG-?/i, '').replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      var chunks = raw.match(/.{1,4}/g) || [];
+      dpOtherAccDigits.value = chunks.join('-');
+      verifiedOtherRecipient = null;
+      var box = document.getElementById('dpRecipientLookupBox');
+      var msg = document.getElementById('dpRecipientLookupMsg');
+      if (raw.length < 12) {
+        if (box) box.style.display = 'none';
+        return;
+      }
+      var fullAcc = 'SIG-' + dpOtherAccDigits.value;
+      if (dpLookupTimer) clearTimeout(dpLookupTimer);
+      dpLookupTimer = setTimeout(function () {
+        var amtVal = Math.round(Number((document.getElementById('dpAmountInput') && document.getElementById('dpAmountInput').value) || 0));
+        site.apiFetch('/api/member/account-lookup?account=' + encodeURIComponent(fullAcc), {
+          headers: { Authorization: 'Bearer ' + getToken() }
+        })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (!box || !msg) return;
+            box.style.display = 'block';
+            if (!res.ok) {
+              box.style.background = 'rgba(239,68,68,0.12)';
+              box.style.borderColor = 'rgba(239,68,68,0.35)';
+              msg.textContent = (res.data && res.data.error) || 'Account not found.';
+              return;
+            }
+            verifiedOtherRecipient = {
+              account_number: res.data.account_number,
+              recipient_name: res.data.recipient_name,
+              confirmed: false
+            };
+            box.style.background = 'rgba(16,185,129,0.12)';
+            box.style.borderColor = 'rgba(16,185,129,0.35)';
+            var amtDisplay = amtVal > 0 ? ('UGX ' + amtVal.toLocaleString('en-US')) : 'this amount';
+            msg.textContent = "You're depositing " + amtDisplay + ' to ' + res.data.recipient_name + ', ' + res.data.account_number + '.';
+          })
+          .catch(function () {});
+      }, 280);
+    });
+  }
+  var dpRecConfirmBtn = document.getElementById('dpRecipientConfirmBtn');
+  var dpRecCancelBtn = document.getElementById('dpRecipientCancelBtn');
+  if (dpRecConfirmBtn) {
+    dpRecConfirmBtn.addEventListener('click', function () {
+      if (!verifiedOtherRecipient) return;
+      verifiedOtherRecipient.confirmed = true;
+      var msg = document.getElementById('dpRecipientLookupMsg');
+      if (msg) msg.textContent = 'Confirmed: ' + verifiedOtherRecipient.recipient_name + ' (' + verifiedOtherRecipient.account_number + ')';
+    });
+  }
+  if (dpRecCancelBtn) {
+    dpRecCancelBtn.addEventListener('click', function () {
+      verifiedOtherRecipient = null;
+      if (dpOtherAccDigits) dpOtherAccDigits.value = '';
+      var box = document.getElementById('dpRecipientLookupBox');
+      if (box) box.style.display = 'none';
+    });
+  }
+
+  function setWithdrawDestMode(mode) {
+    withdrawDestMode = mode === 'other' ? 'other' : 'self';
+    var selfBtn = document.getElementById('wdDestSelfBtn');
+    var otherBtn = document.getElementById('wdDestOtherBtn');
+    var wrap = document.getElementById('wdOtherDestWrap');
+    var destIn = document.getElementById('wdDestinationInput');
+    if (selfBtn) {
+      selfBtn.classList.toggle('btn-primary', withdrawDestMode === 'self');
+      selfBtn.classList.toggle('btn-outline', withdrawDestMode !== 'self');
+    }
+    if (otherBtn) {
+      otherBtn.classList.toggle('btn-primary', withdrawDestMode === 'other');
+      otherBtn.classList.toggle('btn-outline', withdrawDestMode !== 'other');
+    }
+    if (wrap) wrap.style.display = withdrawDestMode === 'other' ? 'block' : 'none';
     if (destIn) {
-      if (chan === 'BANK') destIn.placeholder = 'e.g., 9030012345678 (Stanbic Bank)';
-      else if (chan === 'CASH') destIn.placeholder = 'e.g., Self collection at Kawempe Tula';
-      else destIn.placeholder = 'e.g., 0772000000';
+      if (withdrawDestMode === 'self' && currentMember) {
+        destIn.value = currentMember.phone || '';
+        destIn.required = false;
+      } else {
+        destIn.value = '';
+        destIn.required = true;
+      }
     }
   }
+  var wdSelfBtn = document.getElementById('wdDestSelfBtn');
+  var wdOtherBtn = document.getElementById('wdDestOtherBtn');
+  if (wdSelfBtn) wdSelfBtn.addEventListener('click', function () { setWithdrawDestMode('self'); });
+  if (wdOtherBtn) wdOtherBtn.addEventListener('click', function () { setWithdrawDestMode('other'); });
+
+  function updateWithdrawChargeSummary() {
+    var amt = Math.max(0, Math.round(Number((document.getElementById('wdAmountInput') && document.getElementById('wdAmountInput').value) || 0)));
+    var chargeAmt = Math.round((amt * withdrawalChargePct) / 100);
+    var recAmt = Math.max(0, amt - chargeAmt);
+    var pctEl = document.getElementById('wdChargePctText');
+    var chgEl = document.getElementById('wdChargeAmtText');
+    var netEl = document.getElementById('wdReceivableAmtText');
+    if (pctEl) pctEl.textContent = String(withdrawalChargePct);
+    if (chgEl) chgEl.textContent = 'UGX ' + chargeAmt.toLocaleString('en-US');
+    if (netEl) netEl.textContent = 'UGX ' + recAmt.toLocaleString('en-US');
+  }
+  var wdAmtIn = document.getElementById('wdAmountInput');
+  if (wdAmtIn) wdAmtIn.addEventListener('input', updateWithdrawChargeSummary);
+
+  function updateWithdrawAvailableBalanceDisplay() {
+    var balText = document.getElementById('wdAvailBalanceText');
+    var sel = document.getElementById('wdSavingsSelect');
+    if (!balText || !currentMember) return;
+    var savList = currentMember.savings || [];
+    var chosen = savList.find(function (s) { return String(s.id) === String(sel && sel.value); });
+    var amt = chosen ? Number(chosen.balance || 0) : Number(currentMember.balance || 0);
+    balText.textContent = 'UGX ' + Math.round(amt).toLocaleString('en-US');
+  }
+  var wdSavSel = document.getElementById('wdSavingsSelect');
+  if (wdSavSel) wdSavSel.addEventListener('change', updateWithdrawAvailableBalanceDisplay);
 
   function openDepositModal() {
     if (!depositModal) return;
@@ -2456,6 +2981,9 @@
     if (fb) fb.innerHTML = '';
     ensureOfficialDepositDestinationsReadonly();
     populateDepositAccountSelect();
+    setDepositToMode('self');
+    var fromIn = document.getElementById('dpFromInput');
+    if (fromIn && currentMember && !fromIn.value) fromIn.value = currentMember.phone || '';
     syncDepositChannelFields();
     site.openModal(depositModal);
   }
@@ -2465,15 +2993,16 @@
     if (!sel || !currentMember) return;
     var savList = currentMember.savings || [];
     if (!savList.length) {
-      sel.innerHTML = '<option value="">General Available Balance (' + site.formatUGX(currentMember.balance || 0) + ')</option>';
-      return;
+      sel.innerHTML = '<option value="">General Account</option>';
+    } else {
+      sel.innerHTML = savList.map(function (s) {
+        var st = site.normalizeSavingsStatus(s.account_type, s.status);
+        return '<option value="' + site.escapeHtml(s.id) + '">' +
+          site.escapeHtml((s.account_type || 'Current Account') + ' [' + st + ']') +
+        '</option>';
+      }).join('');
     }
-    sel.innerHTML = savList.map(function (s) {
-      var st = site.normalizeSavingsStatus(s.account_type, s.status);
-      return '<option value="' + site.escapeHtml(s.id) + '">' +
-        site.escapeHtml((s.account_type || 'Current Account') + ' · ' + site.formatUGX(s.balance || 0) + ' [' + st + ']') +
-      '</option>';
-    }).join('');
+    updateWithdrawAvailableBalanceDisplay();
   }
 
   function openWithdrawModal() {
@@ -2481,17 +3010,96 @@
     var fb = document.getElementById('withdrawFeedback');
     if (fb) fb.innerHTML = '';
     populateWithdrawSavingsSelect();
-    var dest = document.getElementById('wdDestinationInput');
-    if (dest && currentMember && !dest.value) dest.value = currentMember.phone || '';
-    syncWithdrawChannelLabel();
+    setWithdrawDestMode('self');
+    updateWithdrawChargeSummary();
     site.openModal(withdrawModal);
+  }
+
+  function populateServicePlanDropdown() {
+    var typeSel = document.getElementById('msTypeSelect');
+    var planSel = document.getElementById('msPlanSelect');
+    if (!typeSel || !planSel) return;
+    var t = String(typeSel.value || '').toLowerCase();
+    var data = cachedSiteData || {};
+    var opts = [];
+    if (t.indexOf('invest') !== -1) {
+      opts = (data.plans || []).map(function (p) {
+        return {
+          label: p.name + ' (' + (p.duration || 'Term') + ')',
+          title: p.name,
+          amount: Number(p.min_capital || p.amount || 0),
+          notes: 'Smart Investment: ' + p.name + ' | Duration: ' + (p.duration || '--') + ' | Expected Return: ' + (p.expected_return_pct || p.expected_return || '--')
+        };
+      });
+    } else if (t.indexOf('cycle') !== -1) {
+      opts = (data.publicCycles || []).map(function (c) {
+        return {
+          label: c.name + ' — UGX ' + Number(c.contribution || 0).toLocaleString('en-US') + ' (' + (c.payout_duration || 'Monthly') + ')',
+          title: 'Join Cycle: ' + c.name,
+          amount: Number(c.contribution || 0),
+          notes: 'Public Saving Cycle: ' + c.name + ' | Payout: ' + (c.payout_duration || 'Monthly')
+        };
+      });
+    } else if (t.indexOf('saving') !== -1) {
+      opts = [
+        { label: 'Current Savings Account (Withdrawable)', title: 'Open Current Savings Account', amount: 0, notes: 'Flexible withdrawable Current Savings account.' },
+        { label: 'Fixed Deposit Account (Locked Term)', title: 'Open Fixed Deposit Account', amount: 0, notes: 'Locked term Fixed Deposit savings account.' }
+      ];
+    } else if (t.indexOf('loan') !== -1) {
+      opts = [
+        { label: '3 Months Smart Loan (20% fixed)', title: 'Smart Loan — 3 Months', amount: 300000, notes: 'Smart Loan at 20% fixed interest rate over 3 monthly installments.' },
+        { label: '6 Months Smart Loan (20% fixed)', title: 'Smart Loan — 6 Months', amount: 600000, notes: 'Smart Loan at 20% fixed interest rate over 6 monthly installments.' }
+      ];
+    } else if (t.indexOf('partner') !== -1) {
+      opts = [
+        { label: 'Equity Share Partnership', title: 'Business Partnership — Equity Share', amount: 0, notes: 'Equity Share business partnership proposal.' },
+        { label: 'Profit Share Partnership', title: 'Business Partnership — Profit Share', amount: 0, notes: 'Profit Share business partnership proposal.' },
+        { label: 'Strategic Investment Partnership', title: 'Business Partnership — Investment', amount: 0, notes: 'Direct investment partnership proposal.' }
+      ];
+    } else if (t.indexOf('consult') !== -1) {
+      opts = [
+        { label: 'Business Strategy Consultation', title: 'Business Consultation — Strategy', amount: 0, notes: 'Advisory session on business growth and financial planning.' },
+        { label: 'Investment Portfolio Review', title: 'Business Consultation — Portfolio', amount: 0, notes: 'Review of savings, loans, and investment options.' }
+      ];
+    }
+    planSel.innerHTML = '<option value="">-- Select available plan / option --</option>' + opts.map(function (o, i) {
+      return '<option value="' + i + '">' + site.escapeHtml(o.label) + '</option>';
+    }).join('');
+    planSel._opts = opts;
+  }
+
+  var msTypeSelEl = document.getElementById('msTypeSelect');
+  var msPlanSelEl = document.getElementById('msPlanSelect');
+  if (msTypeSelEl) msTypeSelEl.addEventListener('change', populateServicePlanDropdown);
+  if (msPlanSelEl) {
+    msPlanSelEl.addEventListener('change', function () {
+      var opts = msPlanSelEl._opts || [];
+      var picked = opts[Number(msPlanSelEl.value)];
+      if (!picked) return;
+      var tIn = document.getElementById('msTitleInput');
+      var aIn = document.getElementById('msAmountInput');
+      var nIn = document.getElementById('msNotesInput');
+      if (tIn) tIn.value = picked.title || '';
+      if (aIn && picked.amount > 0) aIn.value = String(picked.amount);
+      if (nIn) nIn.value = picked.notes || '';
+    });
   }
 
   function openMemberServiceModal() {
     if (!memberServiceModal) return;
     var fb = document.getElementById('memberServiceFeedback');
     if (fb) fb.innerHTML = '';
+    populateServicePlanDropdown();
     site.openModal(memberServiceModal);
+  }
+
+  var msJumpLink = document.getElementById('msJumpToRequestsLink');
+  if (msJumpLink) {
+    msJumpLink.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (memberServiceModal) site.closeModal(memberServiceModal);
+      switchPortalSubtab('mem-tab-requests');
+    });
   }
 
   function openNewAccountModal() {
@@ -2501,10 +3109,53 @@
     site.openModal(openAccountModal);
   }
 
+  // Create New Cycle Modal bindings
+  var createCycleModal = document.getElementById('createCycleModal');
+  var openCreateCycleBtn = document.getElementById('openCreateCycleModalBtn');
+  var closeCreateCycleBtn = document.getElementById('closeCreateCycleModalBtn');
+  if (openCreateCycleBtn && createCycleModal) {
+    openCreateCycleBtn.addEventListener('click', function () {
+      var fb = document.getElementById('createCycleFeedback');
+      if (fb) fb.innerHTML = '';
+      site.openModal(createCycleModal);
+    });
+  }
+  if (closeCreateCycleBtn && createCycleModal) {
+    closeCreateCycleBtn.addEventListener('click', function () { site.closeModal(createCycleModal); });
+  }
+  var createCycleForm = document.getElementById('createCycleForm');
+  if (createCycleForm) {
+    createCycleForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var fb = document.getElementById('createCycleFeedback');
+      var btn = document.getElementById('ccSubmitBtn');
+      if (fb) fb.innerHTML = '';
+      if (btn) btn.disabled = true;
+      site.apiFetch('/api/member/cycles/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
+        body: JSON.stringify({
+          cycle_name: ((document.getElementById('ccNameInput') && document.getElementById('ccNameInput').value) || '').trim(),
+          contribution: Number((document.getElementById('ccContribInput') && document.getElementById('ccContribInput').value) || 0),
+          payout_duration: (document.getElementById('ccDurationSelect') && document.getElementById('ccDurationSelect').value) || 'Monthly'
+        })
+      })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not submit cycle request.');
+          createCycleForm.reset();
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Cycle request submitted for approval.') + '</div>';
+          loadMemberProfile();
+        })
+        .catch(function (err) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((err && err.message) || 'Network error.') + '</div>';
+        })
+        .finally(function () { if (btn) btn.disabled = false; });
+    });
+  }
+
   var dpChanEl = document.getElementById('dpChannelSelect');
   if (dpChanEl) dpChanEl.addEventListener('change', syncDepositChannelFields);
-  var wdChanEl = document.getElementById('wdChannelSelect');
-  if (wdChanEl) wdChanEl.addEventListener('change', syncWithdrawChannelLabel);
 
   ['openDepositModalBtn', 'openDepositModalBtn2'].forEach(function (id) {
     var b = document.getElementById(id);
@@ -2579,6 +3230,7 @@
       if (fb) fb.innerHTML = '';
       var token = getToken();
       if (!token) return;
+      var fromAcc = ((document.getElementById('dpFromInput') && document.getElementById('dpFromInput').value) || '').trim();
       var accId = document.getElementById('dpAccountSelect').value;
       var amt = Math.round(Number(document.getElementById('dpAmountInput').value || 0));
       var chan = String((document.getElementById('dpChannelSelect') || {}).value || 'MOMO').toUpperCase();
@@ -2592,8 +3244,14 @@
         if (fb) fb.innerHTML = '<div class="alert-box alert-error">Deposit amount must be at least UGX 1,000.</div>';
         return;
       }
+      if (depositToMode === 'other') {
+        if (!verifiedOtherRecipient || !verifiedOtherRecipient.confirmed) {
+          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Please enter a valid SIG-XXXX-XXXX-XXXX recipient account and click Confirm first.</div>';
+          return;
+        }
+      }
       if (chan === 'MOMO' && momoPhone.replace(/\D/g, '').length < 9) {
-        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter a valid Mobile Money phone number for Mobile Money deposits.</div>';
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter a valid depositing number (Airtel/MTN).</div>';
         return;
       }
       if (chan === 'BANK' && bankAccNo.length < 4) {
@@ -2606,7 +3264,10 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
         body: JSON.stringify({
-          account_id: accId ? Number(accId) : null,
+          from_account: fromAcc,
+          to_other_account: depositToMode === 'other',
+          other_account_number: depositToMode === 'other' && verifiedOtherRecipient ? verifiedOtherRecipient.account_number : '',
+          account_id: depositToMode === 'self' && accId ? Number(accId) : null,
           amount: amt,
           channel: chan,
           payment_phone: chan === 'MOMO' ? momoPhone : '',
@@ -2623,8 +3284,9 @@
             return;
           }
           depositForm.reset();
+          setDepositToMode('self');
           syncDepositChannelFields();
-          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Deposit request submitted to Admin & Finance.') + '</div>';
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Deposit request submitted to Operations & Finance.') + '</div>';
           loadMemberProfile();
         })
         .catch(function () {
@@ -2633,6 +3295,16 @@
         .finally(function () {
           if (btn) btn.disabled = false;
         });
+    });
+  }
+
+  // Withdraw -> Password Confirm Modal flow
+  var wdConfirmPassModal = document.getElementById('wdConfirmPassModal');
+  var closeWdConfirmBtn = document.getElementById('closeWdConfirmPassModalBtn');
+  if (closeWdConfirmBtn && wdConfirmPassModal) {
+    closeWdConfirmBtn.addEventListener('click', function () {
+      pendingWithdrawPayload = null;
+      site.closeModal(wdConfirmPassModal);
     });
   }
 
@@ -2647,38 +3319,76 @@
       var savId = document.getElementById('wdSavingsSelect').value;
       var amt = Math.round(Number(document.getElementById('wdAmountInput').value || 0));
       var chan = document.getElementById('wdChannelSelect').value;
-      var dest = document.getElementById('wdDestinationInput').value.trim();
-      var purpose = document.getElementById('wdPurposeInput').value.trim();
-      var btn = document.getElementById('wdSubmitBtn');
-      if (btn) btn.disabled = true;
+      var dest = withdrawDestMode === 'self'
+        ? ((currentMember && currentMember.phone) || '')
+        : ((document.getElementById('wdDestinationInput') && document.getElementById('wdDestinationInput').value.trim()) || '');
+      var purpose = (document.getElementById('wdPurposeInput') && document.getElementById('wdPurposeInput').value) || 'Personal';
+      if (amt < 1000) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Withdrawal amount must be at least UGX 1,000.</div>';
+        return;
+      }
+      if (!dest) {
+        if (fb) fb.innerHTML = '<div class="alert-box alert-error">Enter the payout phone number or bank account.</div>';
+        return;
+      }
+      pendingWithdrawPayload = {
+        savings_id: savId ? Number(savId) : null,
+        amount: amt,
+        channel: chan,
+        destination: dest,
+        purpose: purpose
+      };
+      var chargeAmt = Math.round((amt * withdrawalChargePct) / 100);
+      var netAmt = Math.max(0, amt - chargeAmt);
+      var sumEl = document.getElementById('wdConfirmPassSummary');
+      if (sumEl) {
+        sumEl.textContent = 'Confirm withdrawal of UGX ' + amt.toLocaleString('en-US') + ' (Charge: UGX ' + chargeAmt.toLocaleString('en-US') + ', Receivable: UGX ' + netAmt.toLocaleString('en-US') + ') to ' + dest + '.';
+      }
+      var pwFb = document.getElementById('wdConfirmPassFeedback');
+      if (pwFb) pwFb.innerHTML = '';
+      var pwIn = document.getElementById('wdConfirmPassInput');
+      if (pwIn) pwIn.value = '';
+      if (wdConfirmPassModal) site.openModal(wdConfirmPassModal);
+    });
+  }
 
+  var wdConfirmPassForm = document.getElementById('wdConfirmPassForm');
+  if (wdConfirmPassForm) {
+    wdConfirmPassForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!pendingWithdrawPayload) return;
+      var pwIn = document.getElementById('wdConfirmPassInput');
+      var pwFb = document.getElementById('wdConfirmPassFeedback');
+      var pw = pwIn ? pwIn.value : '';
+      if (!pw) return;
+      if (pwFb) pwFb.innerHTML = '';
+      var submitBtn = wdConfirmPassForm.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+
+      var body = Object.assign({}, pendingWithdrawPayload, { confirm_password: pw });
       site.apiFetch('/api/member/withdraw', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-        body: JSON.stringify({
-          savings_id: savId ? Number(savId) : null,
-          amount: amt,
-          channel: chan,
-          destination: dest,
-          purpose: purpose
-        })
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
+        body: JSON.stringify(body)
       })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (res) {
           if (!res.ok) {
-            if (fb) fb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Unable to submit withdrawal request.') + '</div>';
+            if (pwFb) pwFb.innerHTML = '<div class="alert-box alert-error">' + site.escapeHtml((res.data && res.data.error) || 'Password confirmation failed.') + '</div>';
             return;
           }
-          withdrawForm.reset();
-          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Withdrawal request submitted for Manager approval (Ledger impact: NONE).') + '</div>';
+          pendingWithdrawPayload = null;
+          if (wdConfirmPassModal) site.closeModal(wdConfirmPassModal);
+          if (withdrawForm) withdrawForm.reset();
+          updateWithdrawChargeSummary();
+          var fb = document.getElementById('withdrawFeedback');
+          if (fb) fb.innerHTML = '<div class="alert-box alert-success">' + site.escapeHtml((res.data && res.data.message) || 'Withdrawal request submitted for verification.') + '</div>';
           loadMemberProfile();
         })
         .catch(function () {
-          if (fb) fb.innerHTML = '<div class="alert-box alert-error">Network error submitting withdrawal request.</div>';
+          if (pwFb) pwFb.innerHTML = '<div class="alert-box alert-error">Network error submitting withdrawal request.</div>';
         })
-        .finally(function () {
-          if (btn) btn.disabled = false;
-        });
+        .finally(function () { if (submitBtn) submitBtn.disabled = false; });
     });
   }
 
@@ -2789,6 +3499,20 @@
       switchPortalSubtab('mem-tab-admin-chat');
     });
   }
+  var floatingShimoBtn = document.getElementById('floatingShimoChatBtn');
+  if (floatingShimoBtn) {
+    floatingShimoBtn.addEventListener('click', function () {
+      if (!getToken()) {
+        switchClientAuthTab('authTabLogin');
+        var loginEl = document.getElementById('memberPhoneInput');
+        if (loginEl) loginEl.focus();
+        return;
+      }
+      switchPortalSubtab('mem-tab-admin-chat');
+      var chatSec = document.getElementById('mem-tab-admin-chat');
+      if (chatSec) chatSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 
   var refreshChatBtn = document.getElementById('refreshClientChatBtn');
   if (refreshChatBtn) {
@@ -2870,4 +3594,7 @@
   }
 
   loadMemberProfile();
+  if (String(window.location.hash || '').toLowerCase() === '#requests' && getToken()) {
+    setTimeout(function () { switchPortalSubtab('mem-tab-requests'); }, 350);
+  }
 })();

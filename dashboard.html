@@ -18,7 +18,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261228e" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" /></noscript>
 </head>
@@ -273,6 +273,23 @@
                   <input type="password" id="suConfirmPassword" required minlength="6" placeholder="Repeat password" autocomplete="new-password" />
                 </div>
               </div>
+              <div style="padding:12px;border-radius:10px;border:1px solid var(--border-light);background:var(--surface-elevated);margin:8px 0 14px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <strong style="font-size:0.84rem;color:var(--text-heading);">Verify Phone or Email (OTP)</strong>
+                  <div style="display:flex;gap:6px;">
+                    <select id="suOtpChannel" aria-label="Verification channel" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border-light);background:var(--surface-input);color:var(--text-main);font-size:0.82rem;">
+                      <option value="sms">Phone SMS (EgoSMS)</option>
+                      <option value="email">Email Address</option>
+                    </select>
+                    <button type="button" id="suSendOtpBtn" class="btn btn-outline btn-sm">Send OTP</button>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <input type="text" id="suOtpCodeInput" maxlength="8" placeholder="Enter 6-digit OTP code" class="font-mono-num" style="flex:1;min-width:150px;padding:8px 10px;border-radius:6px;border:1px solid var(--border-light);background:var(--surface-input);color:var(--text-main);font-size:0.86rem;" />
+                  <button type="button" id="suVerifyOtpBtn" class="btn btn-primary btn-sm">Verify Code</button>
+                </div>
+                <div id="suOtpFeedback" role="status" aria-live="polite" style="font-size:0.8rem;margin-top:6px;"></div>
+              </div>
               <label style="display:flex;align-items:flex-start;gap:10px;font-size:0.84rem;color:var(--text-secondary);margin:8px 0 14px;cursor:pointer;">
                 <input type="checkbox" id="suTermsCheck" required style="margin-top:3px;" />
                 <span>I confirm I am 18+ years old (or have guardian consent), the KYC details above are accurate, and I accept the SHIMOGY Terms &amp; Privacy Policy.</span>
@@ -337,9 +354,9 @@
             <button type="button" id="openWithdrawModalBtn" class="btn btn-accent btn-sm">Withdraw Savings</button>
             <button type="button" id="openNewAccountModalBtn2" class="btn btn-outline btn-sm">Open Account</button>
             <button type="button" id="openMemberServiceBtn" class="btn btn-outline btn-sm">Request Service</button>
-            <button type="button" id="openQuickChatBtn" class="btn btn-outline btn-sm">Chat Admin</button>
+            <button type="button" id="openQuickChatBtn" class="btn btn-outline btn-sm">Shimo Chat</button>
             <button type="button" id="refreshPortalBtn" class="btn btn-outline btn-sm">Refresh</button>
-            <button type="button" id="portalSignOutBtn" class="btn btn-outline btn-sm">Sign Out</button>
+            <button type="button" id="portalSignOutBtn" class="btn btn-danger btn-sm">Quick Log Out</button>
           </div>
         </div>
 
@@ -387,11 +404,11 @@
         <!-- Organized Client Portal Workspace Navigation -->
         <div class="workspace-subtabs" role="tablist" aria-label="Client Portal Workspaces">
           <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="mem-tab-overview">Overview &amp; Graphs</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-savings">Savings &amp; Withdraw <span class="subtab-count" id="memCountSavings">0</span></button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-investments">Investments &amp; Cycles <span class="subtab-count" id="memCountInv">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-savings">My Account <span class="subtab-count" id="memCountSavings">0</span></button>
+          <button type="button" class="subtab-btn subtab-highlight" role="tab" aria-selected="false" data-subtab="mem-tab-investments">Investments &amp; Cycles <span class="subtab-count" id="memCountInv">0</span></button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-loans">Loans <span class="subtab-count" id="memCountLoans">0</span></button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-requests">Requests &amp; Receipts <span class="subtab-count" id="memCountReq">0</span></button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-admin-chat">Chat Admin <span class="subtab-count" id="memChatUnreadBadge">0</span></button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-admin-chat">Shimo Chat <span class="subtab-count" id="memChatUnreadBadge">0</span></button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="mem-tab-settings">Alerts &amp; Settings</button>
         </div>
 
@@ -481,7 +498,8 @@
             <div class="panel-header-bar">
               <div>
                 <h2>My SHIMOGY Accounts (<span class="font-mono-num">SIG-XXXX-XXXX-XXXX</span>)</h2>
-                <span style="font-size:0.82rem;color:var(--text-muted);">Official posted ledger account balances &amp; new account requests</span>
+                <span id="memberRegisteredNameLine" style="font-size:0.88rem;color:var(--text-primary);font-weight:700;display:block;margin-top:2px;">--</span>
+                <span style="font-size:0.82rem;color:var(--text-muted);">Official available account balances &amp; new account requests</span>
               </div>
               <button type="button" id="openNewAccountModalBtn" class="btn btn-primary btn-sm">Request New Account</button>
             </div>
@@ -490,8 +508,7 @@
                 <thead>
                   <tr>
                     <th>Account Number</th>
-                    <th>Product Category</th>
-                    <th>Posted Balance</th>
+                    <th>Available Balance</th>
                     <th>Activated</th>
                     <th>Status</th>
                   </tr>
@@ -499,7 +516,7 @@
                 <tbody id="memberAccountsBody"></tbody>
               </table>
             </div>
-            <div id="memberAccountAppsWrap" style="display:none;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+            <div id="memberAccountAppsWrap" style="display:none;margin-top:16px;padding-top:14px;">
               <h3 style="font-size:0.98rem;margin:0 0 8px;">My New Account Applications</h3>
               <div class="table-wrap">
                 <table class="data-table">
@@ -508,6 +525,55 @@
                 </table>
               </div>
             </div>
+          </div>
+
+          <div class="panel-card" id="memberProfileCard">
+            <div class="panel-header-bar">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <img id="memProfilePhotoPreview" src="assets/shimogy/shimogy_app_logo.jpg" alt="Profile headshot" width="52" height="52" style="border-radius:50%;object-fit:cover;border:2px solid var(--border-subtle);background:#ffffff;" />
+                <div>
+                  <h2 style="margin:0;">My Profile</h2>
+                  <span style="font-size:0.82rem;color:var(--text-muted);">View registered details &amp; request updates to Phone, Location, or Communication Preference.</span>
+                </div>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-bottom:14px;font-size:0.9rem;">
+              <div><span style="color:var(--text-muted);display:block;font-size:0.78rem;">Registered Legal Name</span><strong id="profFullName">--</strong></div>
+              <div><span style="color:var(--text-muted);display:block;font-size:0.78rem;">Email Address</span><strong id="profEmail">--</strong></div>
+              <div><span style="color:var(--text-muted);display:block;font-size:0.78rem;">National ID / NIN</span><strong id="profNationalId" class="font-mono-num">--</strong></div>
+              <div><span style="color:var(--text-muted);display:block;font-size:0.78rem;">Joined Date</span><strong id="profJoinedDate" class="font-mono-num">--</strong></div>
+            </div>
+            <form id="memberProfileUpdateForm">
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="profEditPhone">Phone Number (Editable)</label>
+                  <input type="tel" id="profEditPhone" placeholder="e.g., 0752259416" />
+                </div>
+                <div class="form-field">
+                  <label for="profEditLocation">Current Location (Editable)</label>
+                  <input type="text" id="profEditLocation" maxlength="180" placeholder="e.g., Kawempe Tula, Kampala" />
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="profEditCommPref">Communication Preference (Editable)</label>
+                  <select id="profEditCommPref">
+                    <option value="SMS">SMS</option>
+                    <option value="WHATSAPP">WhatsApp</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="profEditPhotoUrl">Headshot Photo URL (Optional)</label>
+                  <input type="url" id="profEditPhotoUrl" placeholder="https://... (optional profile photo)" />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="profConfirmPassword">Enter Password to Confirm Update Request</label>
+                <input type="password" id="profConfirmPassword" required placeholder="Current account password" autocomplete="current-password" />
+              </div>
+              <div id="memberProfileFeedback" role="status" aria-live="polite" style="margin-bottom:8px;"></div>
+              <button type="submit" id="profSaveBtn" class="btn btn-primary btn-sm">Submit Profile Update Request</button>
+            </form>
           </div>
         </div>
 
@@ -530,8 +596,9 @@
                   <tr>
                     <th>Investment Plan</th>
                     <th>Capital Amount</th>
-                    <th>Expected Return</th>
+                    <th>Expected Returns Range</th>
                     <th>Duration</th>
+                    <th>Countdown</th>
                     <th>Status</th>
                     <th>Returns Date</th>
                   </tr>
@@ -544,7 +611,10 @@
           <div class="panel-card">
             <div class="panel-header-bar">
               <h2>My Savings Cycles</h2>
-              <a href="cycles.html" class="btn btn-outline btn-sm">View Public Cycles</a>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="openCreateCycleModalBtn" class="btn btn-primary btn-sm">Create New Cycle</button>
+                <a href="cycles.html" class="btn btn-outline btn-sm">View Public Cycles</a>
+              </div>
             </div>
             <div id="memberCycleFeedback" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
             <div class="table-wrap">
@@ -552,7 +622,6 @@
                 <thead>
                   <tr>
                     <th>Cycle Name</th>
-                    <th>Shared With (Clients)</th>
                     <th>Contribution</th>
                     <th>Pay Out Duration</th>
                     <th>Clients</th>
@@ -582,9 +651,13 @@
                     <th>Purpose</th>
                     <th>Repayment Duration</th>
                     <th>Interest Rate</th>
+                    <th>Installment No.</th>
+                    <th>Installment Amount</th>
+                    <th>Penalty Amount</th>
                     <th>Returning Date</th>
                     <th>Daily Countdown</th>
                     <th>Status</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody id="memberLoansBody"></tbody>
@@ -620,7 +693,6 @@
                   <tr>
                     <th>Reference</th>
                     <th>Category</th>
-                    <th>Summary / Destination</th>
                     <th>Amount</th>
                     <th>Submitted</th>
                     <th>Status</th>
@@ -633,7 +705,7 @@
 
           <div class="panel-card">
             <div class="panel-header-bar">
-              <h2>Official Payment Receipts (<span class="font-mono-num">SIG-...</span>)</h2>
+              <h2>Official Payment Receipts (<span class="font-mono-num">0...</span>)</h2>
               <span style="font-size:0.82rem;color:var(--text-muted);">Issued strictly after Finance execution confirmation</span>
             </div>
             <div class="table-toolbar">
@@ -668,8 +740,8 @@
                 <div style="display:flex;align-items:center;gap:10px;">
                   <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY Admin" width="38" height="38" style="border-radius:6px;object-fit:contain;border:1px solid var(--border-light);background:#FFFFFF;" />
                   <div>
-                    <h3>SHIMOGY Administration Support</h3>
-                    <div class="wa-chat-header-sub">Private real-time chat directly with SHIMOGY Admin (MD &amp; Management)</div>
+                    <h3>Shimo Chat · Chat with us</h3>
+                    <div class="wa-chat-header-sub">Private real-time chat with the SHIMOGY team (Operations, Finance &amp; Management)</div>
                   </div>
                 </div>
                 <button type="button" id="refreshClientChatBtn" class="btn btn-outline btn-sm">Refresh Chat</button>
@@ -678,7 +750,7 @@
               <div id="clientChatTypingIndicator" class="wa-chat-typing"></div>
               <form id="clientAdminChatForm" class="wa-chat-composer">
                 <div class="wa-composer-main">
-                  <input type="text" id="clientAdminChatInput" required maxlength="2000" placeholder="Write a direct message to SHIMOGY Admin..." autocomplete="off" />
+                  <input type="text" id="clientAdminChatInput" required maxlength="2000" placeholder="Write a message to Shimo Chat..." autocomplete="off" />
                   <button type="submit" id="clientAdminChatSendBtn" class="btn btn-primary">Send</button>
                 </div>
               </form>
@@ -745,12 +817,12 @@
       <div class="client-drawer-body">
         <div class="drawer-group-label">Portfolio Sections</div>
         <button type="button" class="drawer-nav-btn active" data-drawer-subtab="mem-tab-overview">Overview &amp; Graphs</button>
-        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-savings">Savings &amp; Withdraw</button>
+        <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-savings">My Account</button>
         <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-investments">Investments &amp; Cycles</button>
         <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-loans">Loans &amp; Countdowns</button>
         <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-requests">Requests &amp; Receipts</button>
         <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-admin-chat">
-          <span>Chat Admin (Live)</span>
+          <span>Shimo Chat</span>
           <span class="wa-unread-count is-zero" id="drawerUnreadChatCount">0</span>
         </button>
         <button type="button" class="drawer-nav-btn" data-drawer-subtab="mem-tab-settings">Alerts &amp; Settings</button>
@@ -891,12 +963,15 @@
         </button>
       </div>
       <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
-        <strong>Balance impact: NONE on submission.</strong> Withdrawals require verification and Finance Execution before funds are disbursed and a PDF receipt (<span class="font-mono-num">SIG-...</span>) is issued. Locked Fixed accounts cannot be withdrawn early.
+        Withdraws require verification before disbursement. Withdraws are processed during working hours ONLY. A PDF receipt is issued for every transaction (check Receipts). Funds in fixed accounts cannot be withdrawn early.
       </div>
       <form id="withdrawForm">
         <div class="form-field">
-          <label for="wdSavingsSelect">Savings Account</label>
+          <label for="wdSavingsSelect">Saving Account</label>
           <select id="wdSavingsSelect" required></select>
+          <div style="margin-top:8px;font-size:0.86rem;color:var(--text-muted);">
+            Available Balance: <strong id="wdAvailBalanceText" class="font-mono-num" style="color:var(--text-primary);font-size:1rem;">UGX 0</strong>
+          </div>
         </div>
         <div class="form-grid">
           <div class="form-field">
@@ -912,16 +987,63 @@
             </select>
           </div>
         </div>
-        <div class="form-field">
-          <label for="wdDestinationInput">Payout Number / Destination</label>
-          <input type="text" id="wdDestinationInput" placeholder="Mobile money number, bank account, or Self Cash Desk" />
+        <div id="wdChargeSummary" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px 12px;border-radius:8px;background:rgba(15,23,42,0.45);border:1px solid var(--border-subtle);margin-bottom:12px;font-size:0.84rem;">
+          <div>
+            <span style="color:var(--text-muted);display:block;font-size:0.75rem;">Withdrawal Charge (<span id="wdChargePctText">5</span>%)</span>
+            <strong id="wdChargeAmtText" class="font-mono-num">UGX 0</strong>
+          </div>
+          <div>
+            <span style="color:var(--text-muted);display:block;font-size:0.75rem;">Actual Receivable Balance</span>
+            <strong id="wdReceivableAmtText" class="font-mono-num" style="color:#10b981;">UGX 0</strong>
+          </div>
         </div>
         <div class="form-field">
-          <label for="wdPurposeInput">Reason / Notes</label>
-          <input type="text" id="wdPurposeInput" placeholder="Optional withdrawal note" />
+          <label>Destination</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button type="button" id="wdDestSelfBtn" class="btn btn-primary btn-sm" data-dest-mode="self">Self</button>
+            <button type="button" id="wdDestOtherBtn" class="btn btn-outline btn-sm" data-dest-mode="other">Other Number</button>
+          </div>
+        </div>
+        <div class="form-field" id="wdOtherDestWrap" style="display:none;">
+          <label for="wdDestinationInput">Other Number / Bank Account</label>
+          <input type="text" id="wdDestinationInput" placeholder="Enter payout phone number or bank account" />
+        </div>
+        <div class="form-field">
+          <label for="wdPurposeInput">Reason</label>
+          <select id="wdPurposeInput" required>
+            <option value="Business">Business</option>
+            <option value="Family">Family</option>
+            <option value="Personal">Personal</option>
+            <option value="Emergency">Emergency</option>
+            <option value="Education">Education</option>
+          </select>
         </div>
         <div id="withdrawFeedback" role="status" aria-live="polite"></div>
         <button type="submit" id="wdSubmitBtn" class="btn btn-primary btn-full">Submit Withdrawal Request</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Password Confirmation Modal for Withdrawals -->
+  <div id="wdConfirmPassModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wdConfirmPassTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="wdConfirmPassTitle">Enter Password to confirm</h3>
+        <button type="button" id="closeWdConfirmPassBtn" class="modal-close-btn" aria-label="Close password confirmation modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p id="wdConfirmPassSummary" style="font-size:0.88rem;color:var(--text-muted);margin-bottom:12px;">Enter your account password to authorize this withdrawal request.</p>
+      <form id="wdConfirmPassForm">
+        <div class="form-field">
+          <label for="wdConfirmPassInput">Account Password</label>
+          <input type="password" id="wdConfirmPassInput" required autocomplete="current-password" placeholder="Enter Password to confirm" />
+        </div>
+        <div id="wdConfirmPassFeedback" role="status" aria-live="polite"></div>
+        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
+          <button type="button" id="cancelWdConfirmPassBtn" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="submit" id="submitWdConfirmPassBtn" class="btn btn-primary btn-sm">Confirm &amp; Submit</button>
+        </div>
       </form>
     </div>
   </div>
@@ -936,11 +1058,11 @@
         </button>
       </div>
       <div class="no-ledger-impact-callout" style="margin-bottom:14px;">
-        <strong>Balance impact: NONE until verified.</strong> Deposit to either official SHIMOGY account below first, then submit your deposit details here. Your balance updates and an official PDF receipt (<span class="font-mono-num">SIG-...</span>) is issued upon Finance execution.
+        Make deposit to ONLY the Official Accounts of SIG below. A PDF receipt is issued for every transaction (check Receipts).
       </div>
-      <div id="dpOfficialDestinations" class="deposit-destinations-box" aria-label="Official SHIMOGY deposit destinations">
+      <div id="dpOfficialDestinations" class="deposit-destinations-box" aria-label="Official SIG deposit destinations">
         <div class="deposit-destinations-head">
-          <strong>Where to Deposit Money (Official SHIMOGY Accounts)</strong>
+          <strong>Where to Deposit Money (Official SIG Accounts)</strong>
         </div>
         <div class="deposit-destinations-grid">
           <div id="dpDestAirtelCard" class="deposit-dest-card is-highlighted">
@@ -952,7 +1074,7 @@
               </div>
             </div>
             <div class="deposit-dest-readonly-row">
-              <input type="text" id="dpOfficialAirtelLine" class="deposit-dest-readonly-input font-mono-num" value="0746788042" readonly aria-readonly="true" aria-label="Official SHIMOGY Airtel Money Transaction Line 0746788042 (not editable)" />
+              <input type="text" id="dpOfficialAirtelLine" class="deposit-dest-readonly-input font-mono-num" value="0746788042" readonly aria-readonly="true" aria-label="Official SIG Airtel Money Transaction Line 0746788042" />
               <button type="button" class="btn btn-outline btn-sm deposit-copy-btn" data-copy-target="dpOfficialAirtelLine">Copy</button>
             </div>
           </div>
@@ -965,7 +1087,7 @@
               </div>
             </div>
             <div class="deposit-dest-readonly-row">
-              <input type="text" id="dpOfficialStanbicAcc" class="deposit-dest-readonly-input font-mono-num" value="9030029399920" readonly aria-readonly="true" aria-label="Official SHIMOGY Stanbic Bank Account Number 9030029399920 (not editable)" />
+              <input type="text" id="dpOfficialStanbicAcc" class="deposit-dest-readonly-input font-mono-num" value="9030029399920" readonly aria-readonly="true" aria-label="Official SIG Stanbic Bank Account Number 9030029399920" />
               <button type="button" class="btn btn-outline btn-sm deposit-copy-btn" data-copy-target="dpOfficialStanbicAcc">Copy</button>
             </div>
           </div>
@@ -973,8 +1095,31 @@
       </div>
       <form id="depositForm">
         <div class="form-field">
-          <label for="dpAccountSelect">Target SHIMOGY Account</label>
-          <select id="dpAccountSelect"></select>
+          <label for="dpFromInput">From: <span style="font-weight:400;color:var(--text-muted);">Depositing Number / Account</span></label>
+          <input type="text" id="dpFromInput" placeholder="e.g., 0772000000 or bank account number" />
+        </div>
+        <div class="form-field">
+          <label>To:</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <button type="button" id="dpToMyAccBtn" class="btn btn-primary btn-sm">My Account</button>
+            <button type="button" id="dpToOtherAccBtn" class="btn btn-outline btn-sm">Other Account</button>
+          </div>
+          <div id="dpMyAccWrap">
+            <select id="dpAccountSelect"></select>
+          </div>
+          <div id="dpOtherAccWrap" style="display:none;">
+            <div style="display:flex;align-items:center;border:1px solid var(--border-subtle);border-radius:8px;overflow:hidden;background:var(--surface-input, rgba(15,23,42,0.55));">
+              <span class="font-mono-num" style="padding:10px 12px;font-weight:800;color:#60a5fa;background:rgba(37,99,235,0.16);border-right:1px solid var(--border-subtle);user-select:none;">SIG-</span>
+              <input type="text" id="dpOtherAccDigits" class="font-mono-num" maxlength="14" placeholder="XXXX-XXXX-XXXX" style="border:none;outline:none;background:transparent;flex:1;padding:10px 12px;text-transform:uppercase;letter-spacing:0.06em;" />
+            </div>
+            <div id="dpRecipientLookupBox" style="display:none;margin-top:8px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:0.86rem;">
+              <div id="dpRecipientLookupMsg" style="margin-bottom:8px;font-weight:600;"></div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="dpRecipientConfirmBtn" class="btn btn-primary btn-sm">Confirm</button>
+                <button type="button" id="dpRecipientCancelBtn" class="btn btn-outline btn-sm">Cancel</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="form-grid">
           <div class="form-field">
@@ -991,7 +1136,7 @@
           </div>
         </div>
         <div id="dpMomoPhoneWrap" class="form-field">
-          <label for="dpMomoPhoneInput">Your Sending Mobile Money Phone Number (MTN / Airtel)</label>
+          <label for="dpMomoPhoneInput">Depositing number (Airtel/MTN)</label>
           <input type="tel" id="dpMomoPhoneInput" required placeholder="e.g., 0772000000 or +256752000000" />
         </div>
         <div id="dpBankAccWrap" class="form-grid" style="display:none;">
@@ -1018,7 +1163,7 @@
     </div>
   </div>
 
-  <!-- Client Portal Service Request Modal (No WhatsApp opt-in) -->
+  <!-- Client Portal Service Request Modal -->
   <div id="memberServiceModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="memberServiceModalTitle" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-header">
@@ -1028,17 +1173,19 @@
         </button>
       </div>
       <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:14px;">
-        Send a direct request to the Operations Desk for a new Investment Plan, Savings Account, Savings Cycle, or Loan. Updates appear immediately in <strong>Requests &amp; Receipts</strong>.
+        Send a direct request to the Operations Desk for any SHIMOGY service. Updates appear immediately in <a href="#requests" id="msJumpToRequestsLink" style="color:#60a5fa;font-weight:700;text-decoration:underline;">Requests &amp; Receipts</a>.
       </p>
       <form id="memberServiceForm">
         <div class="form-grid">
           <div class="form-field">
-            <label for="msTypeSelect">Service Category</label>
+            <label for="msTypeSelect">Select Service</label>
             <select id="msTypeSelect" required>
-              <option value="investment">Investment Plan</option>
-              <option value="savings">Savings Account</option>
-              <option value="cycle">Savings Cycle</option>
-              <option value="loan">Client Loan</option>
+              <option value="savings">Secure Savings</option>
+              <option value="loan">Smart Loans</option>
+              <option value="investment">Smart Investment Opportunities</option>
+              <option value="cycle">Saving Cycles</option>
+              <option value="consultation">Business Consultation</option>
+              <option value="partnership">Business Partnership</option>
             </select>
           </div>
           <div class="form-field">
@@ -1047,15 +1194,56 @@
           </div>
         </div>
         <div class="form-field">
+          <label for="msPlanSelect">Available Plan / Product</label>
+          <select id="msPlanSelect">
+            <option value="">Select a plan or product...</option>
+          </select>
+        </div>
+        <div class="form-field">
           <label for="msTitleInput">Request Title / Plan or Product</label>
-          <input type="text" id="msTitleInput" required placeholder="e.g., Join Agribusiness Plan or Open Current Savings" />
+          <input type="text" id="msTitleInput" required placeholder="Auto-filled on selection or type custom request" />
         </div>
         <div class="form-field">
           <label for="msNotesInput">Details &amp; Preferred Terms</label>
-          <textarea id="msNotesInput" rows="3" placeholder="Share preferred duration, cycle, or payout details..."></textarea>
+          <textarea id="msNotesInput" rows="3" placeholder="Auto-filled on plan selection or share preferred terms..."></textarea>
         </div>
         <div id="memberServiceFeedback" role="status" aria-live="polite"></div>
         <button type="submit" id="msSubmitBtn" class="btn btn-primary btn-full">Submit Service Request</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Create New Saving Cycle Modal -->
+  <div id="createCycleModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="createCycleTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="createCycleTitle">Create New Saving Cycle</h3>
+        <button type="button" id="closeCreateCycleModalBtn" class="modal-close-btn" aria-label="Close modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:12px;">All new cycle requests are submitted for approval and become active once approved.</p>
+      <form id="createCycleForm">
+        <div class="form-field">
+          <label for="ccNameInput">Cycle Name</label>
+          <input type="text" id="ccNameInput" required maxlength="100" placeholder="e.g., Family Land Saving Circle" />
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="ccContribInput">Contribution (UGX)</label>
+            <input type="number" id="ccContribInput" min="1000" step="500" required placeholder="e.g., 50000" />
+          </div>
+          <div class="form-field">
+            <label for="ccDurationSelect">Pay Out Duration</label>
+            <select id="ccDurationSelect">
+              <option value="Daily">Daily</option>
+              <option value="Weekly">Weekly</option>
+              <option value="Monthly" selected>Monthly</option>
+            </select>
+          </div>
+        </div>
+        <div id="createCycleFeedback" role="status" aria-live="polite"></div>
+        <button type="submit" id="ccSubmitBtn" class="btn btn-primary btn-full">Submit Cycle Request for Approval</button>
       </form>
     </div>
   </div>
@@ -1096,6 +1284,10 @@
   </div>
 
 
+  <button type="button" id="floatingShimoChatBtn" class="shimo-chat-float" aria-label="Open Shimo Chat">
+    <img src="assets/shimogy/shimogy_app_logo.jpg" alt="SHIMOGY logo" width="22" height="22" style="border-radius:50%;object-fit:cover;" />
+    <span>Shimo Chat</span>
+  </button>
   <a href="https://wa.me/256752259416" target="_blank" rel="noopener noreferrer" class="whatsapp-float wa-direct-link" aria-label="Chat directly with SHIMOGY on WhatsApp">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.54 15.2L2 22l4.94-1.3A10 10 0 1 0 12 2zm5.47 14.12c-.23.64-1.33 1.22-1.84 1.29-.47.07-1.07.1-1.73-.11-.4-.13-.91-.3-1.57-.58-2.76-1.19-4.56-3.97-4.7-4.15-.14-.18-1.12-1.49-1.12-2.85 0-1.36.71-2.03.96-2.31.25-.27.55-.34.73-.34h.53c.17 0 .4-.06.62.47.23.55.78 1.91.85 2.05.07.14.11.3.02.48-.09.18-.14.3-.27.46-.14.16-.29.36-.41.48-.14.14-.28.29-.12.56.16.27.71 1.17 1.53 1.9 1.05.94 1.94 1.23 2.21 1.37.27.14.43.11.59-.07.16-.18.68-.79.86-1.06.18-.27.36-.23.61-.14.25.09 1.6.76 1.87.89.27.14.45.21.52.32.07.11.07.66-.16 1.3z"/></svg>
     <span>WhatsApp Us</span>

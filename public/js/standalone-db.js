@@ -287,10 +287,10 @@
         logo_url: 'assets/shimogy/shimogy_app_logo.jpg',
         about_mission: 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.',
         about_vision: 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.',
-        about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
+        about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2025, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
         stats_members: '200+',
         stats_capital: 'UGX 50M+',
-        stats_years: 'Since 2023',
+        stats_years: 'Since 2025',
         stats_hours: 'Mon - Sat, 8AM - 6PM',
         risk_disclosure: 'All investments carry operational and market risk. Projected returns are estimates based on business cycle performance and are not unconditionally guaranteed.',
         age_consent_policy: 'Account holders must be at least 18 years old. Savings accounts for minors under 18 require verified parent or legal guardian consent and supervision.',
@@ -310,7 +310,7 @@
       heroSlides: [
         {
           id: 1,
-          badge_text: 'Kawempe Tula, Kampala · Established 2023',
+          badge_text: 'Kawempe Tula, Kampala · Established 2025',
           title: 'Structured Investments for Steady Financial Growth',
           subtitle: 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.',
           cta_text: 'Explore Investment Plans',
@@ -2055,19 +2055,28 @@
         if (!matchedMem) {
           return jsonResp(409, { error: 'No active Client profile found. Route as Open Account first.' });
         }
+        var parsedDetSt = {};
+        try { parsedDetSt = JSON.parse(String(srRow.details_json || '{}')); } catch (e) {}
+        var rawAmtSt = (body.amount !== undefined && body.amount !== null && String(body.amount).trim() !== '') ? body.amount : (parsedDetSt.amount !== undefined ? parsedDetSt.amount : parsedDetSt.requested_amount);
+        var cleanAmtSt = rawAmtSt !== undefined && rawAmtSt !== null ? Number(String(rawAmtSt).replace(/[^\d.]/g, '')) : NaN;
+        if (!isFinite(cleanAmtSt) || cleanAmtSt <= 0) {
+          return jsonResp(400, { error: 'Cannot route request without a valid amount. Enter the exact UGX amount first.' });
+        }
+        var srTypeSt = String(srRow.request_type || '').toLowerCase();
         var rtTxObj = {
           id: nextId(db),
-          request_code: 'SG-RT-' + String(Date.now()).slice(-5),
+          request_code: parsedDetSt.request_code && /^SG-/i.test(String(parsedDetSt.request_code)) ? String(parsedDetSt.request_code).toUpperCase() : ('SG-RT-' + String(Date.now()).slice(-5)),
           member_id: matchedMem.id,
           member_name: matchedMem.name,
           member_phone: matchedMem.phone,
           account_number: '',
-          service_code: 'secure_savings',
-          transaction_type: 'deposit',
-          amount: Math.max(1000, Number(body.amount || 50000)),
-          purpose: 'Routed from Service Request #' + srId,
-          proposed_beneficiary: matchedMem.name,
-          proposed_channel: 'MOMO',
+          service_code: srTypeSt.indexOf('loan') !== -1 ? 'smart_loans' : (srTypeSt.indexOf('invest') !== -1 ? 'smart_investments' : 'secure_savings'),
+          transaction_type: srTypeSt.indexOf('withdraw') !== -1 ? 'withdrawal' : (srTypeSt.indexOf('loan') !== -1 ? 'loan_disbursement' : 'deposit'),
+          amount: Math.round(cleanAmtSt),
+          purpose: String(parsedDetSt.purpose || parsedDetSt.title || ('Routed from Service Request #' + srId)),
+          proposed_beneficiary: String(parsedDetSt.destination || matchedMem.name),
+          proposed_channel: String(parsedDetSt.channel || 'MOMO').toUpperCase(),
+          intake_reference: 'SR-' + srId,
           status: 'PENDING',
           created_by_id: curStaff.id,
           created_by_name: curStaff.name,

@@ -30,7 +30,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preload" as="image" href="assets/shimogy/partnership_65dac3a6.jpg" fetchpriority="high" />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261228e" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" /></noscript>
   <script type="application/ld+json">
@@ -43,7 +43,7 @@
       "image": "assets/shimogy/shimogy_app_logo.jpg",
       "telephone": "+256752259416",
       "email": "shimogygroup@gmail.com",
-      "foundingDate": "2023",
+      "foundingDate": "2025",
       "address": {
         "@type": "PostalAddress",
         "streetAddress": "Kawempe Tula",
@@ -248,7 +248,7 @@
           <div class="hero-slide-scrim" aria-hidden="true"></div>
           <div class="hero-slide-inner">
             <div class="hero-slide-content">
-              <span class="eyebrow-text">Kawempe Tula, Kampala · Established 2023</span>
+              <span class="eyebrow-text">Kawempe Tula, Kampala · Established 2025</span>
               <h1>Structured Investments for Steady Financial Growth</h1>
               <p>Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.</p>
               <div class="hero-cta-row">
@@ -287,7 +287,7 @@
           <a href="investments.html" class="btn btn-outline btn-sm">View All Investment Plans</a>
         </div>
 
-        <div id="trendingGrid" class="trending-grid">
+        <div id="trendingGrid" class="trending-marquee" role="region" aria-label="Active investment plans">
           <p class="metric-label">Loading current investment plans...</p>
         </div>
       </div>
@@ -400,7 +400,7 @@
             <div class="kpi-label">Active Pool Volume</div>
           </div>
           <div class="kpi-box accent-emerald">
-            <div class="kpi-num" id="statYears">Since 2023</div>
+            <div class="kpi-num" id="statYears">Since 2025</div>
             <div class="kpi-label">Established in Kampala</div>
           </div>
           <div class="kpi-box accent-amber">
@@ -561,11 +561,11 @@
     </div>
   </div>
 
-  <script defer src="js/runtime-config.js?v=20261214a"></script>
-  <script defer src="js/supabase-bridge.js?v=20261214a"></script>
-  <script defer src="js/standalone-db.js?v=20261214a"></script>
-  <script defer src="js/site.js?v=20261214a"></script>
-  <script defer src="js/pwa.js?v=20261214a"></script>
+  <script defer src="js/runtime-config.js?v=20261228b"></script>
+  <script defer src="js/supabase-bridge.js?v=20261228b"></script>
+  <script defer src="js/standalone-db.js?v=20261228b"></script>
+  <script defer src="js/site.js?v=20261228b"></script>
+  <script defer src="js/pwa.js?v=20261228b"></script>
   <script>
     window.addEventListener('DOMContentLoaded', function () {
       'use strict';
@@ -685,42 +685,86 @@
         carousel.addEventListener('mouseleave', startTimer);
       }
 
+      var lastPlansSignature = '';
+
+      function buildPlanCardHtml(p, isClone) {
+        var isFull = p.status === 'closed' || Number(p.slots_left) <= 0;
+        var tabAttr = isClone ? ' tabindex="-1"' : '';
+        return (
+          '<article class="plan-card">' +
+            '<div class="card-media">' +
+              '<img src="' + site.escapeHtml(site.assetUrl(p.image_url)) + '" alt="' + site.escapeHtml(p.image_alt || p.name) + '" loading="eager" />' +
+              (p.badge ? '<span class="card-tag-corner">' + site.escapeHtml(p.badge) + '</span>' : '') +
+            '</div>' +
+            '<div class="card-body">' +
+              '<div class="card-meta-line">' +
+                '<span>' + site.escapeHtml(p.duration) + '</span>' +
+                '<span>·</span>' +
+                '<span>Risk: ' + site.escapeHtml(p.risk) + '</span>' +
+              '</div>' +
+              '<h3 class="card-title">' + site.escapeHtml(p.name) + '</h3>' +
+              '<div class="metric-pair">' +
+                '<div><span class="metric-label">Capital</span><span class="metric-value tabular-nums">' + site.formatUGX(p.price) + '</span></div>' +
+                '<div><span class="metric-label">Est. Return</span><span class="metric-value return tabular-nums">' + site.formatUGX(p.expected_return) + '</span></div>' +
+              '</div>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:auto;padding-top:6px;">' +
+                '<span class="status-text ' + (isFull ? 'status-closed' : 'status-active') + '">' + (isFull ? 'Slots Filled' : Number(p.slots_left) + ' Slots Open') + '</span>' +
+                '<a href="investments.html" class="btn btn-primary btn-sm"' + tabAttr + '>View Plan</a>' +
+              '</div>' +
+            '</div>' +
+          '</article>'
+        );
+      }
+
+      function computePlansSignature(plans) {
+        return (plans || []).map(function (p) {
+          return [p.id, p.name, p.price, p.expected_return, p.slots_left, p.status, p.badge, p.duration, p.risk, p.image_url].join('|');
+        }).join(';;');
+      }
+
       function renderTrending(plans) {
         var grid = document.getElementById('trendingGrid');
         if (!grid) return;
-        if (!plans || !plans.length) {
+        var list = Array.isArray(plans) ? plans.filter(Boolean) : [];
+        var sig = computePlansSignature(list);
+        if (sig === lastPlansSignature && grid.querySelector('.trending-marquee-track')) return;
+        lastPlansSignature = sig;
+
+        if (!list.length) {
           grid.innerHTML = '<p class="metric-label">No active plans posted yet.</p>';
           return;
         }
-        var featured = plans.slice(0, 4);
-        grid.innerHTML = featured.map(function (p) {
-          var isFull = p.status === 'closed' || Number(p.slots_left) <= 0;
-          return (
-            '<article class="plan-card">' +
-              '<div class="card-media">' +
-                '<img src="' + site.escapeHtml(site.assetUrl(p.image_url)) + '" alt="' + site.escapeHtml(p.image_alt || p.name) + '" loading="lazy" />' +
-                (p.badge ? '<span class="card-tag-corner">' + site.escapeHtml(p.badge) + '</span>' : '') +
-              '</div>' +
-              '<div class="card-body">' +
-                '<div class="card-meta-line">' +
-                  '<span>' + site.escapeHtml(p.duration) + '</span>' +
-                  '<span>·</span>' +
-                  '<span>Risk: ' + site.escapeHtml(p.risk) + '</span>' +
-                '</div>' +
-                '<h3 class="card-title">' + site.escapeHtml(p.name) + '</h3>' +
-                '<div class="metric-pair">' +
-                  '<div><span class="metric-label">Capital</span><span class="metric-value tabular-nums">' + site.formatUGX(p.price) + '</span></div>' +
-                  '<div><span class="metric-label">Est. Return</span><span class="metric-value return tabular-nums">' + site.formatUGX(p.expected_return) + '</span></div>' +
-                '</div>' +
-                '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:auto;padding-top:6px;">' +
-                  '<span class="status-text ' + (isFull ? 'status-closed' : 'status-active') + '">' + (isFull ? 'Slots Filled' : Number(p.slots_left) + ' Slots Open') + '</span>' +
-                  '<a href="investments.html" class="btn btn-primary btn-sm">View Plan</a>' +
-                '</div>' +
-              '</div>' +
-            '</article>'
-          );
-        }).join('');
-        site.observeReveals(grid);
+
+        // Build a wide half-track (repeating plans if needed) and duplicate it once, matching the Quick Updates ticker loop
+        var halfPlans = list.slice();
+        while (halfPlans.length < 6) {
+          halfPlans = halfPlans.concat(list);
+        }
+
+        var firstHalfHtml = halfPlans.map(function (p) { return buildPlanCardHtml(p, false); }).join('');
+        var secondHalfHtml = halfPlans.map(function (p) { return buildPlanCardHtml(p, true); }).join('');
+        var calmDuration = Math.max(40, Math.min(120, Math.round(halfPlans.length * 7)));
+
+        grid.innerHTML =
+          '<div class="trending-marquee-track" id="trendingMarqueeTrack" style="animation-duration:' + calmDuration + 's;">' +
+            firstHalfHtml + secondHalfHtml +
+          '</div>';
+      }
+
+      function refreshTrendingPlans() {
+        site.apiFetch('/api/site-data?t=' + Date.now(), { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) return null;
+            return res.json();
+          })
+          .then(function (freshData) {
+            if (!freshData || !Array.isArray(freshData.plans)) return;
+            try {
+              sessionStorage.setItem('shimogy_site_data_v1', JSON.stringify({ ts: Date.now(), data: freshData }));
+            } catch (_e) {}
+            renderTrending(freshData.plans);
+          })
+          .catch(function () {});
       }
 
       function renderTestimonials(list) {
@@ -758,7 +802,16 @@
         renderHero(data.heroSlides || []);
         renderTrending(data.plans || []);
         renderTestimonials(data.testimonials || []);
+        refreshTrendingPlans();
       });
+
+      setInterval(function () {
+        if (!document.hidden) refreshTrendingPlans();
+      }, 30000);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) refreshTrendingPlans();
+      });
+      window.addEventListener('focus', refreshTrendingPlans);
     });
   </script>
 </body>

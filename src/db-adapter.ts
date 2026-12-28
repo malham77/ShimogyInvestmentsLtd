@@ -1056,6 +1056,70 @@ CREATE TABLE IF NOT EXISTS staff_tasks (
   created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
 );
+
+CREATE TABLE IF NOT EXISTS system_alerts (
+  id BIGSERIAL PRIMARY KEY,
+  alert_code TEXT UNIQUE NOT NULL,
+  alert_type TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'HIGH',
+  scope TEXT NOT NULL DEFAULT 'staff',
+  actor_type TEXT NOT NULL DEFAULT 'system',
+  actor_id BIGINT,
+  actor_name TEXT NOT NULL DEFAULT '',
+  actor_identifier TEXT NOT NULL DEFAULT '',
+  actor_role TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  acknowledged_by TEXT NOT NULL DEFAULT '',
+  acknowledged_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS partnership_projects (
+  id BIGSERIAL PRIMARY KEY,
+  project_code TEXT UNIQUE NOT NULL,
+  project_name TEXT NOT NULL,
+  partner_name TEXT NOT NULL DEFAULT '',
+  project_type TEXT NOT NULL DEFAULT 'Equity Share',
+  total_invested BIGINT NOT NULL DEFAULT 0,
+  return_funds BIGINT NOT NULL DEFAULT 0,
+  remaining_balance BIGINT NOT NULL DEFAULT 0,
+  duration TEXT NOT NULL DEFAULT '',
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS company_financial_records (
+  id BIGSERIAL PRIMARY KEY,
+  record_code TEXT UNIQUE NOT NULL,
+  category TEXT NOT NULL,
+  direction TEXT NOT NULL DEFAULT 'IN',
+  amount BIGINT NOT NULL DEFAULT 0,
+  description TEXT NOT NULL DEFAULT '',
+  counterparty TEXT NOT NULL DEFAULT '',
+  record_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'POSTED',
+  recorded_by_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS otp_verifications (
+  id BIGSERIAL PRIMARY KEY,
+  target TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'sms',
+  purpose TEXT NOT NULL DEFAULT 'signup',
+  code_hash TEXT NOT NULL,
+  verified INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  created_at TEXT DEFAULT to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS')
+);
 `;
 
 export const PG_RLS_SQL = `
@@ -1103,6 +1167,10 @@ ALTER TABLE password_reset_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE scheduled_appointments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE internal_expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE system_alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE partnership_projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE company_financial_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE otp_verifications ENABLE ROW LEVEL SECURITY;
 
 -- Role Privileges (enforced strictly by RLS below)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -1115,7 +1183,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   push_subscriptions, services_catalogue, transaction_routing_rules, accounts, account_applications,
   transaction_requests, finance_executions, ledger_entries, receipts, reversals, advisory_enquiries,
   communications_consent, message_templates, message_campaigns, message_deliveries, audit_events, board_room_messages,
-  staff_group_messages, client_support_messages, password_reset_tokens, scheduled_appointments, internal_expenses, staff_tasks
+  staff_group_messages, client_support_messages, password_reset_tokens, scheduled_appointments, internal_expenses, staff_tasks,
+  system_alerts, partnership_projects, company_financial_records, otp_verifications
 TO authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -2961,6 +3030,10 @@ export class DatabaseManager {
       CREATE TABLE IF NOT EXISTS scheduled_appointments (id INTEGER PRIMARY KEY AUTOINCREMENT, appointment_code TEXT UNIQUE NOT NULL, enquiry_id INTEGER, member_id INTEGER, client_name TEXT NOT NULL, client_phone TEXT NOT NULL, service_team TEXT NOT NULL DEFAULT 'advisory', topic TEXT NOT NULL DEFAULT 'Advisory Consultation', scheduled_for TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'SCHEDULED', ops_notes TEXT NOT NULL DEFAULT '', manager_notes TEXT NOT NULL DEFAULT '', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', confirmed_by_id INTEGER, confirmed_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS internal_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, expense_code TEXT UNIQUE NOT NULL, category TEXT NOT NULL, department TEXT NOT NULL DEFAULT 'operations', staff_id INTEGER, staff_code TEXT NOT NULL DEFAULT '', staff_name TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL, currency TEXT NOT NULL DEFAULT 'UGX', expense_date TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'PENDING_MANAGER', created_by_id INTEGER NOT NULL DEFAULT 0, created_by_name TEXT NOT NULL DEFAULT '', manager_approver_id INTEGER, manager_approver_name TEXT NOT NULL DEFAULT '', md_approver_id INTEGER, md_approver_name TEXT NOT NULL DEFAULT '', approval_notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE IF NOT EXISTS staff_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_code TEXT UNIQUE NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', department TEXT NOT NULL DEFAULT 'operations', service_team TEXT NOT NULL DEFAULT '', assigned_staff_id INTEGER, assigned_staff_name TEXT NOT NULL DEFAULT '', assigned_by_id INTEGER NOT NULL DEFAULT 0, assigned_by_name TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'OPEN', follow_up_notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS system_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, alert_code TEXT UNIQUE NOT NULL, alert_type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'HIGH', scope TEXT NOT NULL DEFAULT 'staff', actor_type TEXT NOT NULL DEFAULT 'system', actor_id INTEGER, actor_name TEXT NOT NULL DEFAULT '', actor_identifier TEXT NOT NULL DEFAULT '', actor_role TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'OPEN', acknowledged_by TEXT NOT NULL DEFAULT '', acknowledged_at TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS partnership_projects (id INTEGER PRIMARY KEY AUTOINCREMENT, project_code TEXT UNIQUE NOT NULL, project_name TEXT NOT NULL, partner_name TEXT NOT NULL DEFAULT '', project_type TEXT NOT NULL DEFAULT 'Equity Share', total_invested INTEGER NOT NULL DEFAULT 0, return_funds INTEGER NOT NULL DEFAULT 0, remaining_balance INTEGER NOT NULL DEFAULT 0, duration TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL DEFAULT '', end_date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ACTIVE', notes TEXT NOT NULL DEFAULT '', created_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS company_financial_records (id INTEGER PRIMARY KEY AUTOINCREMENT, record_code TEXT UNIQUE NOT NULL, category TEXT NOT NULL, direction TEXT NOT NULL DEFAULT 'IN', amount INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT '', counterparty TEXT NOT NULL DEFAULT '', record_date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'POSTED', recorded_by_name TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
+      CREATE TABLE IF NOT EXISTS otp_verifications (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'sms', purpose TEXT NOT NULL DEFAULT 'signup', code_hash TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
     `);
 
     this.ensureSqliteColumn('admin_users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
@@ -3026,6 +3099,31 @@ export class DatabaseManager {
     this.ensureSqliteColumn('staff_tasks', 'assigned_to_name', "TEXT NOT NULL DEFAULT ''");
     this.ensureSqliteColumn('staff_tasks', 'created_by_id', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureSqliteColumn('staff_tasks', 'created_by_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('admin_users', 'failed_login_attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('admin_users', 'is_locked', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('admin_users', 'locked_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('admin_users', 'unauth_attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('members', 'failed_login_attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('members', 'is_locked', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('members', 'locked_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'photo_url', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'location', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('members', 'comm_pref', "TEXT NOT NULL DEFAULT 'SMS'");
+    this.ensureSqliteColumn('members', 'is_restricted', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('receipts', 'balance_before', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('investment_plans', 'min_return', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('investment_plans', 'max_return', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('investments', 'min_return', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('investments', 'max_return', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('loans', 'installment_number', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureSqliteColumn('loans', 'total_installments', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureSqliteColumn('loans', 'installment_amount', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('loans', 'penalty_amount', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('loans', 'amount_repaid', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureSqliteColumn('loans', 'last_installment_due', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('loans', 'defaulted_at', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('loans', 'account_number', "TEXT NOT NULL DEFAULT ''");
+    this.ensureSqliteColumn('member_cycles', 'status', "TEXT NOT NULL DEFAULT 'active'");
 
     // Seed defaults into SQLite
     this.seedSqliteDefaults();
@@ -3116,16 +3214,17 @@ export class DatabaseManager {
       logo_url: '/assets/shimogy/shimogy_app_logo.jpg',
       about_mission: 'To offer smart and profitable investment opportunities with simplified financial solutions to all our local and international clients.',
       about_vision: 'To lead a positive financial transformation through smart investments and simplified financial solutions across the globe.',
-      about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2023, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
+      about_story: 'SHIMOGY Investment Group Ltd is a Kampala-based investment and community savings organization operating from Kawempe Tula. Founded in 2025, we structure local business ventures, savings accounts, rotating community cycles, and client financing with transparent reporting.',
       stats_members: '200+',
       stats_capital: 'UGX 50M+',
-      stats_years: 'Since 2023',
+      stats_years: 'Since 2025',
       stats_hours: 'Mon - Sat, 8AM - 6PM',
       risk_disclosure: 'All investments carry operational and market risk. Projected returns are estimates based on business cycle performance and are not unconditionally guaranteed.',
       age_consent_policy: 'Account holders must be at least 18 years old. Savings accounts for minors under 18 require verified parent or legal guardian consent and supervision.',
       quick_updates_ticker: 'Welcome to SHIMOGY Investment Group Ltd — Explore active community savings cycles, structured investment plans, and client accounts in Kawempe Tula, Kampala. Contact Operations via WhatsApp for daily guidance.',
       finance_simple_tx_limit: '1000000',
-      manager_expense_limit: '1000000'
+      manager_expense_limit: '1000000',
+      withdrawal_charge_pct: '5'
     };
     const upsertSetting = this.sqliteDb.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)');
     for (const [k, v] of Object.entries(defaultSettings)) {
@@ -3156,10 +3255,15 @@ export class DatabaseManager {
       insertAdminIgnore.run(dEmail, dName, seededAdminHash, dRole, dLimit, dCode);
     }
 
+    this.sqliteDb.prepare("UPDATE site_settings SET value = REPLACE(value, '2023', '2025') WHERE value LIKE '%2023%'").run();
+    this.sqliteDb.prepare("UPDATE hero_slides SET badge_text = REPLACE(badge_text, '2023', '2025'), title = REPLACE(title, '2023', '2025'), subtitle = REPLACE(subtitle, '2023', '2025') WHERE badge_text LIKE '%2023%' OR title LIKE '%2023%' OR subtitle LIKE '%2023%'").run();
+    this.sqliteDb.prepare("UPDATE receipts SET receipt_number = SUBSTR(receipt_number, 5) WHERE receipt_number LIKE 'SIG-0%'").run();
+    this.sqliteDb.prepare("UPDATE receipts SET status = 'Success' WHERE status = 'EXECUTED_POSTED'").run();
+
     const heroCount = this.sqliteDb.prepare('SELECT COUNT(*) as c FROM hero_slides').get() as { c: number };
     if (heroCount.c === 0) {
       const stmt = this.sqliteDb.prepare('INSERT INTO hero_slides (badge_text, title, subtitle, cta_text, cta_link, image_url, image_alt, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)');
-      stmt.run('Kawempe Tula, Kampala · Established 2023', 'Structured Investments for Steady Financial Growth', 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.', 'Explore Investment Plans', 'investments.html', '/assets/shimogy/partnership_65dac3a6.jpg', 'Business partners shaking hands over a structured investment partnership agreement', 1);
+      stmt.run('Kawempe Tula, Kampala · Established 2025', 'Structured Investments for Steady Financial Growth', 'Participate in vetted local business ventures, transparent savings accounts, and community saving cycles managed by our Kampala operations team.', 'Explore Investment Plans', 'investments.html', '/assets/shimogy/partnership_65dac3a6.jpg', 'Business partners shaking hands over a structured investment partnership agreement', 1);
       stmt.run('Transparent Portfolio Tracking', 'Real-Time Visibility Into Every Shilling You Invest', 'Monitor your active plans, fixed savings accounts, cycle schedules, and loan balances from your secure client portal at any time.', 'Open Client Portal', 'dashboard.html', '/assets/shimogy/graph_ddbd7244.jpg', 'Financial growth chart and portfolio analytics presentation', 2);
       stmt.run('Community & Enterprise Financing', 'Savings Accounts and Rotating Cycles Built on Trust', 'Choose a flexible Current Account, earn 7% annual interest on a Fixed Account, or join a structured community savings cycle.', 'View Savings Options', 'savings.html', '/assets/shimogy/restaurant_ad866c9e.jpg', 'Active Ugandan hospitality venture supported by SHIMOGY Investment Group', 3);
     }
@@ -3325,7 +3429,7 @@ export class DatabaseManager {
       let schemaUpToDate = false;
       try {
         const verRes = await pool.query("SELECT value FROM site_settings WHERE key = 'shimogy_schema_version' LIMIT 1");
-        if (String(verRes.rows?.[0]?.value || '') === '2026_3') {
+        if (String(verRes.rows?.[0]?.value || '') === '2026_4') {
           schemaUpToDate = true;
         }
       } catch (_verErr) {
@@ -3401,8 +3505,39 @@ export class DatabaseManager {
         await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS assigned_to_name TEXT NOT NULL DEFAULT ''");
         await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS created_by_id BIGINT NOT NULL DEFAULT 0");
         await pool.query("ALTER TABLE staff_tasks ADD COLUMN IF NOT EXISTS created_by_name TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS is_locked INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS locked_at TEXT NOT NULL DEFAULT ''");
+        await pool.query('ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS unauth_attempts INTEGER NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE members ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE members ADD COLUMN IF NOT EXISTS is_locked INTEGER NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS locked_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE members ADD COLUMN IF NOT EXISTS comm_pref TEXT NOT NULL DEFAULT 'SMS'");
+        await pool.query('ALTER TABLE members ADD COLUMN IF NOT EXISTS is_restricted INTEGER NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE receipts ADD COLUMN IF NOT EXISTS balance_before BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE investment_plans ADD COLUMN IF NOT EXISTS min_return BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE investment_plans ADD COLUMN IF NOT EXISTS max_return BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE investments ADD COLUMN IF NOT EXISTS min_return BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE investments ADD COLUMN IF NOT EXISTS max_return BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE loans ADD COLUMN IF NOT EXISTS installment_number INTEGER NOT NULL DEFAULT 1');
+        await pool.query('ALTER TABLE loans ADD COLUMN IF NOT EXISTS total_installments INTEGER NOT NULL DEFAULT 1');
+        await pool.query('ALTER TABLE loans ADD COLUMN IF NOT EXISTS installment_amount BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE loans ADD COLUMN IF NOT EXISTS penalty_amount BIGINT NOT NULL DEFAULT 0');
+        await pool.query('ALTER TABLE loans ADD COLUMN IF NOT EXISTS amount_repaid BIGINT NOT NULL DEFAULT 0');
+        await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS last_installment_due TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS defaulted_at TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE loans ADD COLUMN IF NOT EXISTS account_number TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE member_cycles ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'");
         await pool.query(PG_RLS_SQL);
-        await pool.query("INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', '1000000'), ('manager_expense_limit', '1000000') ON CONFLICT (key) DO NOTHING");
+        await pool.query("INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', '1000000'), ('manager_expense_limit', '1000000'), ('withdrawal_charge_pct', '5') ON CONFLICT (key) DO NOTHING");
+        // Remove all 2023 references in live DB rows (URA compliance)
+        await pool.query("UPDATE site_settings SET value = REPLACE(value, '2023', '2025') WHERE value LIKE '%2023%'");
+        await pool.query("UPDATE hero_slides SET badge_text = REPLACE(badge_text, '2023', '2025'), title = REPLACE(title, '2023', '2025'), subtitle = REPLACE(subtitle, '2023', '2025') WHERE badge_text LIKE '%2023%' OR title LIKE '%2023%' OR subtitle LIKE '%2023%'");
+        // Strip SIG- prefix from legacy receipt numbers so receipts start with 0 (e.g. 0202-1226-0003)
+        await pool.query("UPDATE receipts SET receipt_number = SUBSTRING(receipt_number FROM 5) WHERE receipt_number LIKE 'SIG-0%'");
+        await pool.query("UPDATE receipts SET status = 'Success' WHERE status = 'EXECUTED_POSTED'");
 
         const existingSettings = await pool.query('SELECT COUNT(*) AS c FROM site_settings');
         if (Number(existingSettings.rows[0]?.c || 0) === 0) {
@@ -3522,7 +3657,7 @@ export class DatabaseManager {
         await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
         await pool.query(
-          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_3') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_4') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
         try {
           await pool.query("NOTIFY pgrst, 'reload schema'");

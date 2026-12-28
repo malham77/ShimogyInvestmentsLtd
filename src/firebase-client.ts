@@ -351,7 +351,7 @@ async function seedCloudFromLocalDefaults(): Promise<void> {
     about_story: s.about_story || '',
     stats_members: s.stats_members || '200+',
     stats_capital: s.stats_capital || 'UGX 50M+',
-    stats_years: s.stats_years || 'Since 2023',
+    stats_years: s.stats_years || 'Since 2025',
     stats_hours: s.stats_hours || 'Mon - Sat, 8AM - 6PM',
     risk_disclosure: s.risk_disclosure || '',
     age_consent_policy: s.age_consent_policy || '',

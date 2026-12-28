@@ -877,6 +877,128 @@
       });
     },
 
+    initSeamlessServiceBooking: function () {
+      var self = this;
+      var formIds = [
+        'investRequestForm',
+        'savingsRequestForm',
+        'loanRequestForm',
+        'proposeCycleForm',
+        'joinCycleForm',
+        'consultationEnquiryForm',
+        'partnershipEnquiryForm'
+      ];
+      var memberToken = '';
+      try {
+        memberToken = sessionStorage.getItem('shimogy_member_token') || '';
+      } catch (_e) {}
+
+      var autofillFromMember = function (form, member) {
+        if (!form || !member) return;
+        form.setAttribute('data-in-account', '1');
+        form.querySelectorAll('input[name*="name" i], input[id*="Name" i]').forEach(function (el) {
+          if (el.type === 'text' && !el.value) el.value = member.name || '';
+        });
+        form.querySelectorAll('input[type="tel"], input[name*="phone" i], input[id*="Phone" i]').forEach(function (el) {
+          if (!el.value) el.value = member.phone || '';
+        });
+        form.querySelectorAll('input[type="email"], input[name*="email" i], input[id*="Email" i]').forEach(function (el) {
+          if (!el.value && member.email) el.value = member.email;
+        });
+        form.querySelectorAll('input[type="checkbox"][name*="age" i], input[type="checkbox"][id*="Age" i], input[type="checkbox"][name*="consent" i]').forEach(function (el) {
+          el.checked = true;
+        });
+      };
+
+      var cachedMember = null;
+      var fetchActiveMember = function () {
+        if (cachedMember) return Promise.resolve(cachedMember);
+        if (!memberToken) return Promise.resolve(null);
+        return self.apiFetch('/api/member/me', { headers: { Authorization: 'Bearer ' + memberToken } })
+          .then(function (r) { return r && r.ok ? r.json().catch(function () { return null; }) : null; })
+          .then(function (d) {
+            cachedMember = (d && d.member) || null;
+            return cachedMember;
+          })
+          .catch(function () { return null; });
+      };
+
+      formIds.forEach(function (fid) {
+        var form = document.getElementById(fid);
+        if (!form || form.dataset.seamlessBound) return;
+        form.dataset.seamlessBound = '1';
+
+        var bar = document.createElement('div');
+        bar.className = 'seamless-booking-bar';
+        bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:14px;border-radius:10px;border:1px solid var(--border-light);background:var(--surface-elevated);';
+        bar.innerHTML =
+          '<button type="button" class="btn btn-primary btn-sm seamless-in-acc-btn">' + (memberToken ? 'Continue in Account' : 'Continue in Account (Sign In)') + '</button>' +
+          '<button type="button" class="btn btn-outline btn-sm seamless-guest-btn">Proceed without Account</button>' +
+          '<span class="seamless-status-msg" style="font-size:0.8rem;color:var(--text-muted);width:100%;"></span>';
+        form.insertBefore(bar, form.firstChild);
+
+        var inBtn = bar.querySelector('.seamless-in-acc-btn');
+        var guestBtn = bar.querySelector('.seamless-guest-btn');
+        var msgEl = bar.querySelector('.seamless-status-msg');
+
+        if (inBtn) {
+          inBtn.addEventListener('click', function () {
+            if (!memberToken) {
+              window.location.href = 'dashboard.html';
+              return;
+            }
+            inBtn.disabled = true;
+            fetchActiveMember().then(function (mem) {
+              inBtn.disabled = false;
+              if (!mem) {
+                window.location.href = 'dashboard.html';
+                return;
+              }
+              autofillFromMember(form, mem);
+              inBtn.classList.add('btn-primary');
+              inBtn.classList.remove('btn-outline');
+              guestBtn.classList.add('btn-outline');
+              guestBtn.classList.remove('btn-primary');
+              if (msgEl) msgEl.textContent = 'Signed in as ' + (mem.name || 'Client') + '. Details autofilled — after submitting, Requests & Receipts opens automatically.';
+            });
+          });
+        }
+        if (guestBtn) {
+          guestBtn.addEventListener('click', function () {
+            form.removeAttribute('data-in-account');
+            guestBtn.classList.add('btn-primary');
+            guestBtn.classList.remove('btn-outline');
+            inBtn.classList.add('btn-outline');
+            inBtn.classList.remove('btn-primary');
+            if (msgEl) msgEl.textContent = 'Proceeding as guest. You can create an account after submitting.';
+          });
+        }
+
+        // Observe feedback box inside form so guest submits show "Create Account to Continue"
+        // and logged-in submits link/jump straight to Requests & Receipts
+        var fbObserver = new MutationObserver(function () {
+          var okBox = form.querySelector('.alert-success');
+          if (!okBox || okBox.dataset.seamlessDecorated) return;
+          okBox.dataset.seamlessDecorated = '1';
+          if (form.getAttribute('data-in-account') === '1' || memberToken) {
+            var jump = document.createElement('div');
+            jump.style.marginTop = '8px';
+            jump.innerHTML = '<a href="dashboard.html#requests" class="btn btn-primary btn-sm">Open Requests &amp; Receipts</a>';
+            okBox.appendChild(jump);
+            if (form.getAttribute('data-in-account') === '1') {
+              setTimeout(function () { window.location.href = 'dashboard.html#requests'; }, 1600);
+            }
+          } else {
+            var cta = document.createElement('div');
+            cta.style.marginTop = '8px';
+            cta.innerHTML = '<a href="dashboard.html#signup" class="btn btn-primary btn-sm">Create Account to Continue</a>';
+            okBox.appendChild(cta);
+          }
+        });
+        fbObserver.observe(form, { childList: true, subtree: true });
+      });
+    },
+
     init: function () {
       var self = this;
       this.initSeoMetadata();
@@ -887,6 +1009,7 @@
       this.initNavigation();
       this.initModals();
       this.initCookies();
+      this.initSeamlessServiceBooking();
       this.observeReveals(document);
       this.fetchSiteData().then(function (data) {
         self.hydrateBusinessInfo(data);

@@ -3360,18 +3360,29 @@
                 });
               }
               if (!mem) return { status: 409, data: { error: 'No active Client profile found. Route as Open Account first.' } };
-              var rtCode = 'SG-RT-' + String(Date.now()).slice(-5) + randomHex(1).toUpperCase();
+              var parsedDetSb = {};
+              try { parsedDetSb = JSON.parse(String(sr.details_json || '{}')); } catch (e) {}
+              var rawAmtSb = (b.amount !== undefined && b.amount !== null && String(b.amount).trim() !== '') ? b.amount : (parsedDetSb.amount !== undefined ? parsedDetSb.amount : parsedDetSb.requested_amount);
+              var cleanAmtSb = rawAmtSb !== undefined && rawAmtSb !== null ? Number(String(rawAmtSb).replace(/[^\d.]/g, '')) : NaN;
+              if (!isFinite(cleanAmtSb) || cleanAmtSb <= 0) {
+                return { status: 400, data: { error: 'Cannot route request without a valid amount. Enter the exact UGX amount first.' } };
+              }
+              var rtCode = parsedDetSb.request_code && /^SG-/i.test(String(parsedDetSb.request_code))
+                ? String(parsedDetSb.request_code).toUpperCase()
+                : ('SG-RT-' + String(Date.now()).slice(-5) + randomHex(1).toUpperCase());
+              var srTypeSb = String(sr.request_type || '').toLowerCase();
               return restPost('transaction_requests', {
                 request_code: rtCode,
                 member_id: mem.id,
                 member_name: mem.name,
                 member_phone: mem.phone,
-                service_code: 'secure_savings',
-                transaction_type: String(sr.request_type || '').toLowerCase().indexOf('withdraw') !== -1 ? 'withdrawal' : 'deposit',
-                amount: Math.max(1000, Math.round(Number(b.amount || 50000))),
-                purpose: 'Routed from Service Request #' + sr.id,
-                proposed_beneficiary: mem.name,
-                proposed_channel: 'MOMO',
+                service_code: srTypeSb.indexOf('loan') !== -1 ? 'smart_loans' : (srTypeSb.indexOf('invest') !== -1 ? 'smart_investments' : 'secure_savings'),
+                transaction_type: srTypeSb.indexOf('withdraw') !== -1 ? 'withdrawal' : (srTypeSb.indexOf('loan') !== -1 ? 'loan_disbursement' : 'deposit'),
+                amount: Math.round(cleanAmtSb),
+                purpose: String(parsedDetSb.purpose || parsedDetSb.title || ('Routed from Service Request #' + sr.id)),
+                proposed_beneficiary: String(parsedDetSb.destination || mem.name),
+                proposed_channel: String(parsedDetSb.channel || 'MOMO').toUpperCase(),
+                intake_reference: 'SR-' + sr.id,
                 status: 'PENDING',
                 created_by_id: staff.id,
                 created_by_name: staff.name,

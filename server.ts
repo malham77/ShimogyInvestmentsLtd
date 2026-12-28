@@ -325,23 +325,242 @@ function checkLoginLockout(key: string): number {
   }
   return 0;
 }
-function recordFailedLogin(key: string) {
+function recordFailedLogin(key: string): number {
   const cleanKey = String(key || '').trim().toLowerCase();
-  if (!cleanKey) return;
+  if (!cleanKey) return 0;
   const entry = failedLoginAttempts.get(cleanKey) || { count: 0, lockUntil: 0 };
   entry.count += 1;
-  if (entry.count >= 5) {
-    entry.lockUntil = Date.now() + 5 * 60 * 1000;
+  if (entry.count >= 3) {
+    entry.lockUntil = Date.now() + 15 * 60 * 1000;
   }
   failedLoginAttempts.set(cleanKey, entry);
   if (failedLoginAttempts.size > 4000) {
     const oldest = failedLoginAttempts.keys().next().value;
     if (oldest) failedLoginAttempts.delete(oldest);
   }
+  return entry.count;
 }
 function clearFailedLogin(key: string) {
   const cleanKey = String(key || '').trim().toLowerCase();
   if (cleanKey) failedLoginAttempts.delete(cleanKey);
+}
+
+async function createSystemAlert(opts: {
+  alertType: string;
+  severity?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  scope?: 'staff' | 'client';
+  actorType?: 'staff' | 'member' | 'public' | 'system';
+  actorId?: number | null;
+  actorName?: string;
+  actorIdentifier?: string;
+  actorRole?: string;
+  title: string;
+  details: string;
+}) {
+  try {
+    const alertCode = `ALT-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    await db.run(
+      `INSERT INTO system_alerts (alert_code, alert_type, severity, scope, actor_type, actor_id, actor_name, actor_identifier, actor_role, title, details, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+      [
+        alertCode,
+        String(opts.alertType || 'SECURITY').slice(0, 60),
+        opts.severity || 'HIGH',
+        opts.scope || 'staff',
+        opts.actorType || 'system',
+        opts.actorId ?? null,
+        String(opts.actorName || '').slice(0, 140),
+        String(opts.actorIdentifier || '').slice(0, 160),
+        String(opts.actorRole || '').slice(0, 60),
+        String(opts.title || 'Security Alert').slice(0, 200),
+        String(opts.details || '').slice(0, 1200),
+        nowTimestampISO()
+      ]
+    );
+  } catch (err: any) {
+    console.warn('Alert write failed:', err?.message || err);
+  }
+}
+
+async function handleStaffUnauthorizedAttempt(
+  session: { user_id: number; role: string; identifier?: string; staff_name?: string },
+  title: string,
+  details: string
+): Promise<{ disabled: boolean; attempts: number }> {
+  const userId = Number(session.user_id || 0);
+  if (!userId) return { disabled: false, attempts: 1 };
+  let attempts = 1;
+  let disabled = false;
+  try {
+    const row = await db.get<{ unauth_attempts?: number; is_active?: number }>(
+      'SELECT unauth_attempts, is_active FROM admin_users WHERE id = ?',
+      [userId]
+    );
+    attempts = Number(row?.unauth_attempts || 0) + 1;
+    disabled = attempts >= 3;
+    if (disabled) {
+      await db.run(
+        'UPDATE admin_users SET unauth_attempts = ?, is_active = 0, is_locked = 1, locked_at = ? WHERE id = ?',
+        [attempts, nowTimestampISO(), userId]
+      );
+      await db.run("DELETE FROM auth_sessions WHERE user_id = ? AND role <> 'member'", [userId]);
+    } else {
+      await db.run('UPDATE admin_users SET unauth_attempts = ? WHERE id = ?', [attempts, userId]);
+    }
+  } catch {}
+  await createSystemAlert({
+    alertType: 'UNAUTHORIZED_ACCESS',
+    severity: disabled ? 'CRITICAL' : 'HIGH',
+    scope: 'staff',
+    actorType: 'staff',
+    actorId: userId,
+    actorName: String(session.staff_name || session.identifier || 'Staff'),
+    actorIdentifier: String(session.identifier || ''),
+    actorRole: String(session.role || ''),
+    title: disabled ? `Staff Disabled (3 Unauthorized Attempts): ${title}` : `Unauthorized Access Attempt (${attempts}/3): ${title}`,
+    details
+  });
+  return { disabled, attempts };
+}
+
+function normalizeFullName(name: string): string {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function formatRoleTitle(role: string): string {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'operations') return 'Operations';
+  if (r === 'finance') return 'Finance';
+  if (r === 'manager') return 'Manager';
+  if (r === 'tech_market') return 'Tech & Marketing';
+  if (r === 'md_board' || r === 'admin') return 'MD & Board';
+  return 'Support';
+}
+
+function computeLoanScheduleMetrics(loan: Record<string, any>) {
+  const principal = Math.max(0, Math.round(Number(loan.amount || 0)));
+  const durStr = String(loan.duration || '30 days').toLowerCase();
+  let months = 1;
+  if (durStr.includes('month')) {
+    const m = durStr.match(/(\d+)/);
+    months = Math.max(1, Number(m ? m[1] : 1));
+  } else {
+    const m = durStr.match(/(\d+)/);
+    const days = Math.max(1, Number(m ? m[1] : 30));
+    months = Math.max(1, Math.round(days / 30));
+  }
+  const fixedTotalRepayable = Math.round(principal * 1.2); // 20% fixed interest across the loan term
+  const totalInstallments = Math.max(1, Number(loan.total_installments || months));
+  const installmentAmount = Number(loan.installment_amount || 0) > 0
+    ? Math.round(Number(loan.installment_amount))
+    : Math.ceil(fixedTotalRepayable / totalInstallments);
+  const amountRepaid = Math.max(0, Math.round(Number(loan.amount_repaid || 0)));
+  const paidInstallments = installmentAmount > 0 ? Math.floor(amountRepaid / installmentAmount) : 0;
+  const installmentNumber = Math.min(totalInstallments, Math.max(1, Number(loan.installment_number || (paidInstallments + 1))));
+
+  const reqDateStr = String(loan.request_date || todayISO()).slice(0, 10);
+  const baseDate = new Date(`${reqDateStr}T00:00:00Z`);
+  let penaltyAmount = Math.max(0, Math.round(Number(loan.penalty_amount || 0)));
+  let isDefaulted = String(loan.status || '').toLowerCase() === 'defaulted';
+  const curStatus = String(loan.status || '').toLowerCase();
+  if (!Number.isNaN(baseDate.getTime()) && !['repaid', 'paid', 'closed', 'rejected'].includes(curStatus)) {
+    const firstDue = new Date(baseDate.getTime() + installmentNumber * 30 * 86400000);
+    const secondDue = new Date(baseDate.getTime() + (paidInstallments + 2) * 30 * 86400000);
+    const nowMs = Date.now();
+    if (nowMs > firstDue.getTime() && amountRepaid < fixedTotalRepayable) {
+      const daysLate = Math.floor((nowMs - firstDue.getTime()) / 86400000);
+      const computedPenalty = Math.round(installmentAmount * 0.005 * daysLate); // 0.5% per day late penalty
+      if (computedPenalty > penaltyAmount) penaltyAmount = computedPenalty;
+    }
+    if (nowMs > secondDue.getTime() && amountRepaid < (paidInstallments + 1) * installmentAmount) {
+      isDefaulted = true;
+    }
+  }
+  const remainingBalance = Math.max(0, fixedTotalRepayable + penaltyAmount - amountRepaid);
+  return {
+    ...loan,
+    interest_rate: '20% Fixed',
+    total_repayable: fixedTotalRepayable,
+    installment_number: installmentNumber,
+    total_installments: totalInstallments,
+    installment_amount: installmentAmount,
+    penalty_amount: penaltyAmount,
+    amount_repaid: amountRepaid,
+    remaining_balance: remainingBalance,
+    status: isDefaulted ? 'defaulted' : loan.status,
+    is_defaulted: isDefaulted
+  };
+}
+
+async function sendEgoSmsOtp(phone: string, code: string): Promise<{ sent: boolean; provider: string; error?: string }> {
+  const username = String(process.env.EGOSMS_USERNAME || '').trim();
+  const password = String(process.env.EGOSMS_PASSWORD || '').trim();
+  const senderId = String(process.env.EGOSMS_SENDER_ID || 'SHIMOGY').trim();
+  if (!username || !password) {
+    return { sent: false, provider: 'egosms_unconfigured', error: 'EgoSMS credentials are not configured in server secrets.' };
+  }
+  try {
+    const cleanPhone = normalizePhone(phone).replace(/^\+/, '');
+    const msg = `SHIMOGY Investment Group: Your verification code is ${code}. Valid for 10 minutes. Do not share this code.`;
+    const resp = await fetch('https://www.egosms.co/api/v1/plain/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method: 'SendSms',
+        userdata: { username, password },
+        msgdata: [{ number: cleanPhone, message: msg, senderid: senderId }]
+      })
+    });
+    const text = await resp.text();
+    if (!resp.ok || /error|invalid|fail/i.test(text) && !/ok|success|sent/i.test(text)) {
+      return { sent: false, provider: 'egosms', error: text.slice(0, 180) };
+    }
+    return { sent: true, provider: 'egosms' };
+  } catch (err: any) {
+    return { sent: false, provider: 'egosms', error: String(err?.message || err).slice(0, 180) };
+  }
+}
+
+async function sendOneSignalNotification(opts: {
+  title: string;
+  body: string;
+  url?: string;
+  externalUserIds?: string[];
+}): Promise<{ sent: boolean; provider: string; error?: string }> {
+  const appId = String(process.env.ONESIGNAL_APP_ID || '').trim();
+  const restKey = String(process.env.ONESIGNAL_REST_API_KEY || '').trim();
+  if (!appId || !restKey) {
+    return { sent: false, provider: 'onesignal_unconfigured' };
+  }
+  try {
+    const payload: Record<string, any> = {
+      app_id: appId,
+      headings: { en: String(opts.title || 'SHIMOGY Investment Group').slice(0, 120) },
+      contents: { en: String(opts.body || '').slice(0, 260) },
+      url: opts.url || undefined
+    };
+    if (opts.externalUserIds && opts.externalUserIds.length > 0) {
+      payload.include_aliases = { external_id: opts.externalUserIds };
+      payload.target_channel = 'push';
+    } else {
+      payload.included_segments = ['Subscribed Users'];
+    }
+    const resp = await fetch('https://api.onesignal.com/notifications', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Key ${restKey}`
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      return { sent: false, provider: 'onesignal', error: txt.slice(0, 180) };
+    }
+    return { sent: true, provider: 'onesignal' };
+  } catch (err: any) {
+    return { sent: false, provider: 'onesignal', error: String(err?.message || err).slice(0, 180) };
+  }
 }
 
 const loginLimiter = createRateLimiter('login', 15, 5 * 60 * 1000);
@@ -864,9 +1083,29 @@ function requireStaffRole(...allowedRoles: string[]) {
         const allowsAdmin = allowed.has('admin') || allowed.has('md_board');
         const permitted = allowed.size === 0 || allowed.has(roleLower) || (allowsAdmin && isMdOrAdmin(roleLower));
         if (!permitted) {
-          res.status(403).json({
-            error: `Access denied for department "${session.role}". Required department: ${Array.from(allowed).join(' or ')}.`
-          });
+          handleStaffUnauthorizedAttempt(
+            session,
+            req.path,
+            `Department "${session.role}" attempted restricted route ${req.method} ${req.path} (requires: ${Array.from(allowed).join(' or ')})`
+          )
+            .then((result) => {
+              if (result.disabled) {
+                clearSessionCookie(req, res);
+                res.status(403).json({
+                  lockedOut: true,
+                  error: 'Account disabled after 3 unauthorized access attempts. Contact Service Center / MD to reopen your account.'
+                });
+                return;
+              }
+              res.status(403).json({
+                error: `Access denied for department "${session.role}". This attempt (${result.attempts}/3) has been reported to Management.`
+              });
+            })
+            .catch(() => {
+              res.status(403).json({
+                error: `Access denied for department "${session.role}". Required department: ${Array.from(allowed).join(' or ')}.`
+              });
+            });
           return;
         }
         req.authSession = session;
@@ -891,7 +1130,9 @@ function requireMemberOrAdmin(req: AuthenticatedRequest, res: Response, next: Ne
 
 async function createSession(role: string, userId: number, identifier: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  // Shorter member session lifetime (4 hours) for client financial safety; staff stays 24 hours
+  const ttlMs = String(role).toLowerCase() === 'member' ? 4 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   await db.run('DELETE FROM auth_sessions WHERE expires_at <= ?', [new Date().toISOString()]);
   await db.run(
     'INSERT INTO auth_sessions (token, role, user_id, identifier, expires_at) VALUES (?, ?, ?, ?, ?)',
@@ -1007,10 +1248,12 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     status: normalizeSavingsStatus(String(s.account_type || ''), String(s.status || ''))
   }));
 
-  const loans = filteredLoans.map((l) => ({
-    ...l,
-    return_date: l.return_date || computeLoanReturnDate(String(l.request_date || todayISO()), String(l.duration || '30 days'))
-  }));
+  const loans = filteredLoans.map((l) =>
+    computeLoanScheduleMetrics({
+      ...l,
+      return_date: l.return_date || computeLoanReturnDate(String(l.request_date || todayISO()), String(l.duration || '30 days'))
+    })
+  );
 
   const normalizedInvestments = investments.map((inv) => ({
     ...inv,
@@ -1019,7 +1262,7 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
 
   const [rawAccounts, rawReceipts, commConsent, rawTxRequests, rawServiceRequests, rawAccountApps] = await Promise.all([
     db.all('SELECT * FROM accounts WHERE member_id = ? ORDER BY id DESC', [memberId]),
-    db.all("SELECT * FROM receipts WHERE member_id = ? AND status IN ('EXECUTED_POSTED', 'REVERSED') ORDER BY id DESC LIMIT 40", [memberId]),
+    db.all("SELECT * FROM receipts WHERE member_id = ? AND status IN ('Success', 'EXECUTED_POSTED', 'REVERSED') ORDER BY id DESC LIMIT 40", [memberId]),
     db.get('SELECT * FROM communications_consent WHERE member_id = ? OR phone = ? LIMIT 1', [memberId, matchPhone]),
     db.all('SELECT * FROM transaction_requests WHERE member_id = ? ORDER BY id DESC LIMIT 40', [memberId]),
     db.all("SELECT * FROM service_requests WHERE (? <> '' AND (applicant_phone = ? OR applicant_phone = ?)) ORDER BY id DESC LIMIT 40", [
@@ -1033,6 +1276,31 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     )
   ]);
 
+  // Deduplicate routed service_requests that already have a linked transaction_requests row (e.g. intake_reference = 'SR-34')
+  const routedSrIds = new Set<string>();
+  const routedWdrCodes = new Set<string>();
+  for (const tr of rawTxRequests as Record<string, any>[]) {
+    const iref = String(tr.intake_reference || '');
+    const m = iref.match(/^SR-(\d+)$/i);
+    if (m) routedSrIds.add(m[1]);
+    if (tr.request_code) routedWdrCodes.add(String(tr.request_code).toUpperCase());
+  }
+  const dedupedServiceRequests = (rawServiceRequests as Record<string, any>[]).filter((sr) => {
+    if (routedSrIds.has(String(sr.id))) return false;
+    if (String(sr.status || '').toLowerCase() === 'routed') return false;
+    try {
+      const det = JSON.parse(String(sr.details_json || '{}'));
+      if (det.request_code && routedWdrCodes.has(String(det.request_code).toUpperCase())) return false;
+    } catch {}
+    return true;
+  });
+
+  const normalizedReceipts = (rawReceipts as Record<string, any>[]).map((r) => ({
+    ...r,
+    receipt_number: String(r.receipt_number || '').replace(/^SIG-(0\d{3}-)/i, '$1'),
+    status: String(r.status || '') === 'EXECUTED_POSTED' ? 'Success' : r.status
+  }));
+
   const profile: Record<string, any> = {
     ...sanitizeMember(member),
     investments: normalizedInvestments,
@@ -1041,9 +1309,9 @@ async function getFullMemberProfile(memberId: number, includeAudit = false) {
     cycles,
     notifications,
     accounts: rawAccounts,
-    receipts: rawReceipts,
+    receipts: normalizedReceipts,
     transaction_requests: rawTxRequests,
-    service_requests: rawServiceRequests,
+    service_requests: dedupedServiceRequests,
     account_applications: rawAccountApps,
     comm_consent: commConsent || {
       phone: member.phone,
@@ -2239,22 +2507,56 @@ app.post(
       return;
     }
 
-    const existingMember = await db.get<{ id: number }>(
-      "SELECT id FROM members WHERE phone = ? OR (? <> '' AND lower(trim(email)) = lower(?)) LIMIT 1",
-      [primaryPhone, email, email]
+    const normName = normalizeFullName(fullName);
+    const existingMember = await db.get<Record<string, any>>(
+      `SELECT id, name, phone, email, national_id FROM members
+       WHERE phone = ?
+          OR (? <> '' AND lower(trim(email)) = lower(?))
+          OR (? <> '' AND lower(trim(national_id)) = lower(?))
+          OR lower(trim(name)) = ?
+       LIMIT 1`,
+      [primaryPhone, email, email, nationalId, nationalId, normName]
     );
     if (existingMember) {
-      res.status(409).json({ error: 'An active client account already exists with that phone number or email. Please sign in.' });
+      await createSystemAlert({
+        alertType: 'DUPLICATE_ACCOUNT',
+        severity: 'HIGH',
+        scope: 'client',
+        actorType: 'public',
+        actorName: fullName,
+        actorIdentifier: primaryPhone || email,
+        title: `Duplicate Account Attempt: ${fullName}`,
+        details: `Self-signup blocked. Matched existing client #${existingMember.id} (${existingMember.name}, ${existingMember.phone || existingMember.email}). Phone: ${primaryPhone}, Email: ${email}, NIN: ${nationalId || 'none'}.`
+      });
+      res.status(409).json({
+        error: 'An active client account with matching phone, email, National ID, or legal name already exists. Please sign in or contact Service Center to update your details.'
+      });
       return;
     }
 
     const existingApp = await db.get<{ id: number; application_code: string; status: string }>(
-      "SELECT id, application_code, status FROM account_applications WHERE (primary_phone = ? OR (? <> '' AND lower(trim(email)) = lower(?))) AND UPPER(status) IN ('PENDING_MANAGER', 'PENDING_MANAGER_APPROVAL', 'DRAFT') LIMIT 1",
-      [primaryPhone, email, email]
+      `SELECT id, application_code, status FROM account_applications
+       WHERE (primary_phone = ?
+          OR (? <> '' AND lower(trim(email)) = lower(?))
+          OR (? <> '' AND lower(trim(national_id)) = lower(?))
+          OR lower(trim(full_legal_name)) = ?)
+         AND UPPER(status) NOT IN ('REJECTED')
+       LIMIT 1`,
+      [primaryPhone, email, email, nationalId, nationalId, normName]
     );
     if (existingApp) {
+      await createSystemAlert({
+        alertType: 'DUPLICATE_ACCOUNT',
+        severity: 'MEDIUM',
+        scope: 'client',
+        actorType: 'public',
+        actorName: fullName,
+        actorIdentifier: primaryPhone || email,
+        title: `Duplicate Application Blocked: ${fullName}`,
+        details: `Matched existing application ${existingApp.application_code} (status: ${existingApp.status}). Phone: ${primaryPhone}, Email: ${email}.`
+      });
       res.status(409).json({
-        error: `A signup application (${existingApp.application_code}) for this phone/email is already awaiting Admin review.`,
+        error: `A signup application (${existingApp.application_code}) with matching details already exists.`,
         application_code: existingApp.application_code,
         status: existingApp.status
       });
@@ -2523,8 +2825,21 @@ app.post(
       }
     }
 
+    for (const c of candidates) {
+      if (Number(c.is_locked || 0) === 1) {
+        res.status(403).json({
+          locked: true,
+          error: 'Your account is locked after 3 wrong password attempts. Contact Service Center to open your account.'
+        });
+        return;
+      }
+    }
+
     if (matchedMember) {
       clearFailedLogin(lockKey);
+      if (Number(matchedMember.failed_login_attempts || 0) > 0) {
+        await db.run('UPDATE members SET failed_login_attempts = 0 WHERE id = ?', [matchedMember.id]);
+      }
       if (!matchedMember.pg_pass_hash) {
         const pgHash = hashPgPassword(rawPass);
         await db.run('UPDATE members SET pg_pass_hash = ? WHERE id = ?', [pgHash, matchedMember.id]);
@@ -2598,8 +2913,53 @@ app.post(
       }
     }
 
-    recordFailedLogin(lockKey);
-    res.status(401).json({ error: 'Invalid phone/email or password.' });
+    if (candidates.length > 0) {
+      const m = candidates[0];
+      const nextAttempts = Number(m.failed_login_attempts || 0) + 1;
+      const shouldLock = nextAttempts >= 3;
+      await db.run(
+        'UPDATE members SET failed_login_attempts = ?, is_locked = ?, locked_at = ? WHERE id = ?',
+        [nextAttempts, shouldLock ? 1 : 0, shouldLock ? nowTimestampISO() : '', m.id]
+      );
+      if (shouldLock) {
+        await createSystemAlert({
+          alertType: 'WRONG_PASSWORD_LOCKOUT',
+          severity: 'HIGH',
+          scope: 'client',
+          actorType: 'member',
+          actorId: Number(m.id),
+          actorName: String(m.name || ''),
+          actorIdentifier: String(m.phone || m.email || rawId),
+          title: `Client Account Locked: ${m.name || rawId}`,
+          details: `Account locked after 3 consecutive wrong password attempts (${rawId}).`
+        });
+        res.status(403).json({
+          locked: true,
+          error: 'Account locked after 3 wrong password attempts. Contact Service Center to open your account.'
+        });
+        return;
+      }
+      await createSystemAlert({
+        alertType: 'WRONG_PASSWORD',
+        severity: 'MEDIUM',
+        scope: 'client',
+        actorType: 'member',
+        actorId: Number(m.id),
+        actorName: String(m.name || ''),
+        actorIdentifier: String(m.phone || m.email || rawId),
+        title: `Failed Client Login (${nextAttempts}/3): ${m.name || rawId}`,
+        details: `Wrong password attempt ${nextAttempts} of 3 for client account ${rawId}.`
+      });
+    }
+    const attempts = recordFailedLogin(lockKey);
+    if (attempts >= 3) {
+      res.status(403).json({
+        locked: true,
+        error: 'Account locked after 3 wrong password attempts. Contact Service Center to open your account.'
+      });
+      return;
+    }
+    res.status(401).json({ error: `Invalid phone/email or password. Attempt ${attempts}/3 before account lockout.` });
   })
 );
 
@@ -2883,7 +3243,7 @@ app.post(
       return !(pid !== null && pid === Number(member.id)) && pPhone !== normMemberPhone;
     });
 
-    const requiresAdminApproval = action === 'exit' || otherPeers.length > 0;
+    const requiresAdminApproval = true; // All cycle actions must be submitted and only hold once approved
     if (!requiresAdminApproval) {
       await db.run('UPDATE member_cycles SET status = ? WHERE id = ?', ['stopped', id]);
       res.json({
@@ -3003,11 +3363,22 @@ app.post(
       return;
     }
     const b = req.body || {};
+    if (b.confirm_password !== undefined) {
+      const okPass = await verifyMemberPassword(String(b.confirm_password || ''), member);
+      if (!okPass) {
+        res.status(401).json({ error: 'Incorrect password. Please enter your account password to confirm this withdrawal.' });
+        return;
+      }
+    }
     const amountNum = toNonNegativeNumber(b.amount);
     if (!amountNum || amountNum <= 0) {
       res.status(400).json({ error: 'Withdrawal amount must be a positive UGX integer.' });
       return;
     }
+    const chargeSetting = await db.get<{ value: string }>("SELECT value FROM site_settings WHERE key = 'withdrawal_charge_pct' LIMIT 1");
+    const chargePct = Math.max(0, Math.min(50, Number(chargeSetting?.value || 5)));
+    const chargeAmount = Math.round((amountNum * chargePct) / 100);
+    const receivableAmount = Math.max(0, amountNum - chargeAmount);
 
     const savingsId = parsePositiveId(b.savings_id);
     const accountId = parsePositiveId(b.account_id);
@@ -3133,8 +3504,11 @@ app.post(
     const created = await db.get('SELECT * FROM transaction_requests WHERE id = ?', [info.lastInsertRowid]);
     res.status(201).json({
       request: created,
+      charge_pct: chargePct,
+      charge_amount: chargeAmount,
+      receivable_amount: receivableAmount,
       ledger_impact: 'NONE',
-      message: 'Withdrawal request submitted. Your balance remains unchanged until Finance Execution is confirmed.'
+      message: `Withdrawal request submitted (Fee ${chargePct}%: UGX ${chargeAmount.toLocaleString('en-US')}, Receivable: UGX ${receivableAmount.toLocaleString('en-US')}).`
     });
   })
 );
@@ -3178,7 +3552,31 @@ app.post(
       ]);
       if (acc) chosenAccountId = Number(acc.id);
     }
-    if (!chosenAccountId) {
+    let targetMemberId = Number(member.id);
+    let targetMemberName = String(member.name || 'Client');
+    let targetMemberPhone = String(member.phone || '');
+    const isOtherAccount = !!b.to_other_account || (b.other_account_number && String(b.other_account_number).trim().length > 0);
+    if (isOtherAccount) {
+      const otherAccNum = String(b.other_account_number || b.account_number || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      if (!/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(otherAccNum)) {
+        res.status(400).json({ error: 'Enter a valid recipient account number in format SIG-XXXX-XXXX-XXXX.' });
+        return;
+      }
+      const recipientAcc = await db.get<{ id: number; member_id: number; account_number: string; member_name: string }>(
+        'SELECT id, member_id, account_number, member_name FROM accounts WHERE UPPER(account_number) = UPPER(?) LIMIT 1',
+        [otherAccNum]
+      );
+      if (!recipientAcc) {
+        res.status(404).json({ error: `Recipient account ${otherAccNum} was not found.` });
+        return;
+      }
+      chosenAccountId = Number(recipientAcc.id);
+      chosenAccountNum = recipientAcc.account_number;
+      targetMemberId = Number(recipientAcc.member_id || member.id);
+      targetMemberName = String(recipientAcc.member_name || member.name || 'Client');
+      const recMem = await db.get<{ phone: string }>('SELECT phone FROM members WHERE id = ? LIMIT 1', [targetMemberId]);
+      if (recMem && recMem.phone) targetMemberPhone = String(recMem.phone);
+    } else if (!chosenAccountId) {
       const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
         member.id
       ]);
@@ -3188,16 +3586,17 @@ app.post(
       }
     }
 
+    const fromAccount = String(b.from_account || '').trim().slice(0, 64);
     const rawChan = String(b.channel || 'MOMO').trim().toUpperCase();
     const proposedChannel = rawChan === 'CASH' ? 'CASH' : rawChan === 'BANK' ? 'BANK' : 'MOMO';
     const paymentPhone = String(b.payment_phone || b.momo_phone || '').trim().slice(0, 48);
     const bankAccountNo = String(b.bank_account_no || b.bank_account || '').trim().slice(0, 64);
     const bankName = String(b.bank_name || '').trim().slice(0, 64);
     const paySrc = proposedChannel === 'MOMO'
-      ? (paymentPhone || String(b.payment_source || '').trim().slice(0, 64))
+      ? (paymentPhone || fromAccount || String(b.payment_source || '').trim().slice(0, 64))
       : proposedChannel === 'BANK'
-        ? (bankAccountNo || String(b.payment_source || '').trim().slice(0, 64))
-        : '';
+        ? (bankAccountNo || fromAccount || String(b.payment_source || '').trim().slice(0, 64))
+        : fromAccount;
     if (proposedChannel === 'MOMO' && (paymentPhone || b.payment_source) && paySrc.replace(/\D/g, '').length < 9) {
       res.status(400).json({ error: 'Enter a valid Mobile Money phone number for this deposit.' });
       return;
@@ -3214,12 +3613,14 @@ app.post(
         ? (rawRef ? `Bank Acc: ${bankName ? bankName + ' ' : ''}${paySrc} | Ref: ${rawRef}` : `Bank Acc: ${bankName ? bankName + ' ' : ''}${paySrc}`).slice(0, 120)
         : rawRef.slice(0, 120);
 
-    const baseNotes = String(b.notes || b.purpose || 'Client Portal deposit request').trim().slice(0, 300);
+    const otherTag = isOtherAccount ? ` [Deposited by ${member.name || 'Client'} -> ${targetMemberName} (${chosenAccountNum})]` : '';
+    const fromTag = fromAccount ? ` [From: ${fromAccount}]` : '';
+    const baseNotes = String(b.notes || b.purpose || 'Client Portal deposit request').trim().slice(0, 260);
     const notes = proposedChannel === 'MOMO' && paySrc
-      ? `${baseNotes} (MoMo No: ${paySrc})`.slice(0, 400)
+      ? `${baseNotes}${fromTag}${otherTag} (MoMo No: ${paySrc})`.slice(0, 400)
       : proposedChannel === 'BANK' && paySrc
-        ? `${baseNotes} (Bank Acc No: ${bankName ? bankName + ' - ' : ''}${paySrc})`.slice(0, 400)
-        : baseNotes.slice(0, 400);
+        ? `${baseNotes}${fromTag}${otherTag} (Bank Acc No: ${bankName ? bankName + ' - ' : ''}${paySrc})`.slice(0, 400)
+        : `${baseNotes}${fromTag}${otherTag}`.slice(0, 400);
 
     const reqCode = `SG-DEP-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
     const now = nowTimestampISO();
@@ -3230,14 +3631,14 @@ app.post(
        VALUES (?, ?, ?, ?, ?, ?, 'secure_savings', 'deposit', ?, ?, ?, ?, ?, '[]', 'PENDING', 0, ?, 'client', ?, ?)`,
       [
         reqCode,
-        member.id,
-        String(member.name || 'Client'),
-        String(member.phone || ''),
+        targetMemberId,
+        targetMemberName,
+        targetMemberPhone,
         chosenAccountId || null,
         chosenAccountNum,
         amountNum,
         notes,
-        String(member.name || 'Client'),
+        targetMemberName,
         proposedChannel,
         intakeRef,
         `${member.name || 'Client'} (Portal)`,
@@ -3871,8 +4272,11 @@ app.post(
       [cleanEmail]
     );
 
-    if (admin && Number(admin.is_active ?? 1) === 0) {
-      res.status(403).json({ error: 'This staff account has been suspended. Contact an Administrator.' });
+    if (admin && (Number(admin.is_active ?? 1) === 0 || Number(admin.is_locked ?? 0) === 1)) {
+      res.status(403).json({
+        locked: true,
+        error: 'This staff account is locked or disabled. Contact Service Center / MD to reopen your account.'
+      });
       return;
     }
 
@@ -4077,8 +4481,44 @@ app.post(
       return;
     }
 
-    recordFailedLogin(lockKey);
-    res.status(401).json({ error: 'Invalid staff email or password.' });
+    if (admin) {
+      const nextAttempts = Number(admin.failed_login_attempts || 0) + 1;
+      const shouldLock = nextAttempts >= 3;
+      await db.run(
+        'UPDATE admin_users SET failed_login_attempts = ?, is_locked = ?, locked_at = ? WHERE id = ?',
+        [nextAttempts, shouldLock ? 1 : 0, shouldLock ? nowTimestampISO() : '', admin.id]
+      );
+      await createSystemAlert({
+        alertType: shouldLock ? 'STAFF_WRONG_PASSWORD_LOCKOUT' : 'STAFF_WRONG_PASSWORD',
+        severity: shouldLock ? 'CRITICAL' : 'HIGH',
+        scope: 'staff',
+        actorType: 'staff',
+        actorId: Number(admin.id),
+        actorName: String(admin.name || cleanEmail),
+        actorIdentifier: cleanEmail,
+        actorRole: String(admin.role || ''),
+        title: shouldLock ? `Staff Account Locked: ${admin.name || cleanEmail}` : `Failed Staff Login (${nextAttempts}/3): ${admin.name || cleanEmail}`,
+        details: shouldLock
+          ? `Staff account locked after 3 consecutive wrong password attempts (${cleanEmail}).`
+          : `Wrong password attempt ${nextAttempts} of 3 for staff account ${cleanEmail}.`
+      });
+      if (shouldLock) {
+        res.status(403).json({
+          locked: true,
+          error: 'Account locked after 3 wrong password attempts. Contact Service Center to open your account.'
+        });
+        return;
+      }
+    }
+    const attempts = recordFailedLogin(lockKey);
+    if (attempts >= 3) {
+      res.status(403).json({
+        locked: true,
+        error: 'Account locked after 3 wrong password attempts. Contact Service Center to open your account.'
+      });
+      return;
+    }
+    res.status(401).json({ error: `Invalid staff email or password. Attempt ${attempts}/3 before lockout.` });
   })
 );
 
@@ -6006,15 +6446,19 @@ app.post(
       res.status(400).json({ error: 'Plan prices must be valid non-negative numbers.' });
       return;
     }
+    const minRet = toNonNegativeNumber(b.min_return ?? b.expected_return ?? b.price, price);
+    const maxRet = toNonNegativeNumber(b.max_return ?? b.expected_return ?? b.price, expRet);
     const risk = String(b.risk || 'Low');
     const riskLevel = risk === 'High' ? 3 : risk === 'Medium' ? 2 : 1;
     const info = await db.run(
-      `INSERT INTO investment_plans (name, price, expected_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO investment_plans (name, price, expected_return, min_return, max_return, duration, risk, risk_level, description, image_url, image_alt, slots_left, status, badge)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         String(b.name).trim(),
         price,
         expRet,
+        minRet ?? price,
+        maxRet ?? expRet,
         String(b.duration || '30 Days').trim(),
         risk,
         riskLevel,
@@ -6056,19 +6500,24 @@ app.put(
     const riskLevel = risk === 'High' ? 3 : risk === 'Medium' ? 2 : 1;
     const priceNum = toNonNegativeNumber(b.price ?? existing.price, Number(existing.price || 0));
     const expRetNum = toNonNegativeNumber(b.expected_return ?? existing.expected_return, Number(existing.expected_return || 0));
+    const minRetNum = toNonNegativeNumber(b.min_return ?? existing.min_return ?? priceNum, Number(priceNum || 0));
+    const maxRetNum = toNonNegativeNumber(b.max_return ?? existing.max_return ?? expRetNum, Number(expRetNum || 0));
     const slotsNum = toNonNegativeNumber(b.slots_left ?? existing.slots_left, Number(existing.slots_left || 0));
     if (priceNum === null || expRetNum === null || slotsNum === null) {
       res.status(400).json({ error: 'Plan prices and slot counts must be valid non-negative numbers.' });
       return;
     }
+    const nextPlanName = String(b.name ?? existing.name).trim();
     await db.run(
       `UPDATE investment_plans
-       SET name=?, price=?, expected_return=?, duration=?, risk=?, risk_level=?, description=?, image_url=?, image_alt=?, slots_left=?, status=?, badge=?
+       SET name=?, price=?, expected_return=?, min_return=?, max_return=?, duration=?, risk=?, risk_level=?, description=?, image_url=?, image_alt=?, slots_left=?, status=?, badge=?
        WHERE id=?`,
       [
-        String(b.name ?? existing.name).trim(),
+        nextPlanName,
         priceNum,
         expRetNum,
+        minRetNum ?? priceNum,
+        maxRetNum ?? expRetNum,
         String(b.duration ?? existing.duration).trim(),
         risk,
         riskLevel,
@@ -6080,6 +6529,13 @@ app.put(
         String(b.badge ?? existing.badge).trim(),
         id
       ]
+    );
+    // Propagate updated returns range to all booked investment slots matching this plan across accounts
+    await db.run(
+      `UPDATE investments
+       SET expected_return = ?, min_return = ?, max_return = ?
+       WHERE LOWER(TRIM(plan_name)) = LOWER(TRIM(?)) OR LOWER(TRIM(plan_name)) = LOWER(TRIM(?))`,
+      [expRetNum, minRetNum ?? priceNum, maxRetNum ?? expRetNum, String(existing.name || ''), nextPlanName]
     );
     res.json({ success: true });
   })
@@ -6390,19 +6846,47 @@ app.post(
       ? 'investment_contribution'
       : 'deposit';
     const serviceTeam = deriveServiceTeam(serviceCode, txType, b.service_team || sr.service_team);
-    const amountNum = Math.max(1000, Math.round(Number(b.amount || parsedDetails.amount || 50000)));
+    const rawAmountCandidate =
+      b.amount !== undefined && b.amount !== null && String(b.amount).trim() !== ''
+        ? b.amount
+        : parsedDetails.amount !== undefined && parsedDetails.amount !== null && String(parsedDetails.amount).trim() !== ''
+          ? parsedDetails.amount
+          : parsedDetails.requested_amount !== undefined
+            ? parsedDetails.requested_amount
+            : parsedDetails.capital !== undefined
+              ? parsedDetails.capital
+              : null;
+    const cleanedAmt =
+      rawAmountCandidate !== null ? Number(String(rawAmountCandidate).replace(/[^\d.]/g, '')) : NaN;
+    if (!Number.isFinite(cleanedAmt) || cleanedAmt <= 0) {
+      res.status(400).json({
+        error: 'Cannot route request without a valid amount. Enter the exact UGX amount from the client request before routing.'
+      });
+      return;
+    }
+    const amountNum = Math.round(cleanedAmt);
     const { finance_simple_tx_limit: simpleTxLimit } = await getGovernanceLimits();
     const isSimpleDirect = amountNum <= simpleTxLimit;
     const txStatus = isSimpleDirect ? 'APPROVED_AWAITING_FINANCE' : 'PENDING';
     const routingTier = isSimpleDirect ? 'SIMPLE_DIRECT_FINANCE' : 'MANAGER_APPROVAL_REQUIRED';
-    const accRow = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
-      member.id
-    ]);
-    const reqCode = `SG-RT-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const reqChannelRaw = String(b.channel || parsedDetails.channel || 'MOMO').trim().toUpperCase();
+    const reqChannel = reqChannelRaw === 'CASH' ? 'CASH' : reqChannelRaw === 'BANK' ? 'BANK' : 'MOMO';
+    const reqDest = String(b.destination || parsedDetails.destination || member.name || '').trim().slice(0, 160);
+    const accRow = parsedDetails.account_id
+      ? await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE id = ? AND member_id = ?', [
+          Number(parsedDetails.account_id),
+          member.id
+        ])
+      : await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [
+          member.id
+        ]);
+    const reqCode = parsedDetails.request_code && /^SG-/i.test(String(parsedDetails.request_code))
+      ? String(parsedDetails.request_code).toUpperCase()
+      : `SG-RT-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
     const info = await db.run(
       `INSERT INTO transaction_requests
        (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, service_team, routing_tier, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, manager_name, manager_decision_at, decision_reason, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MOMO', ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         reqCode,
         member.id,
@@ -6415,8 +6899,9 @@ app.post(
         routingTier,
         txType,
         amountNum,
-        String(parsedDetails.title || parsedDetails.notes || `Routed from enquiry #${id}`).slice(0, 380),
-        String(member.name),
+        String(parsedDetails.purpose || parsedDetails.title || parsedDetails.notes || `Routed from enquiry #${id}`).slice(0, 380),
+        reqDest,
+        reqChannel,
         `SR-${id}`,
         txStatus,
         Number(session.user_id),
@@ -6745,18 +7230,18 @@ async function generatePermanentReceiptNumber(
   const yy = String(d.getUTCFullYear()).slice(-2);
   const mmyy = `${mm}${yy}`;
   const rows = await runner.all<{ receipt_number: string }>(
-    'SELECT receipt_number FROM receipts WHERE receipt_number LIKE ?',
-    [`SIG-%-${mmyy}-%`]
+    'SELECT receipt_number FROM receipts WHERE receipt_number LIKE ? OR receipt_number LIKE ?',
+    [`%-${mmyy}-%`, `SIG-%-${mmyy}-%`]
   );
   let maxSeq = 0;
   for (const r of rows) {
-    const m = String(r.receipt_number || '').match(/^SIG-\d{4}-\d{4}-(\d+)$/i);
+    const m = String(r.receipt_number || '').match(/^(?:SIG-)?\d{4}-\d{4}-(\d+)$/i);
     if (m) {
       const n = Number(m[1]);
       if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
     }
   }
-  return `SIG-${svcCode}-${mmyy}-${String(maxSeq + 1).padStart(4, '0')}`;
+  return `${svcCode}-${mmyy}-${String(maxSeq + 1).padStart(4, '0')}`;
 }
 
 interface DispatchMessageOpts {
@@ -7802,11 +8287,60 @@ app.post(
       return;
     }
 
-    // Check duplicate active account for same product if existing member selected or phone matches
+    // Strengthened duplicate detection across phone, email, National ID, and exact legal name
     let linkedMemberId = parsePositiveId(b.member_id);
+    const normName = normalizeFullName(fullName);
+    const cleanNatId = String(b.national_id || '').trim();
+    const cleanEmail = String(b.email || '').trim().toLowerCase();
     if (!linkedMemberId) {
-      const phoneMatch = await db.get<{ id: number }>('SELECT id FROM members WHERE phone = ?', [primaryPhone]);
-      if (phoneMatch) linkedMemberId = Number(phoneMatch.id);
+      const dupMatch = await db.get<Record<string, any>>(
+        `SELECT id, name, phone, email, national_id FROM members
+         WHERE phone = ?
+            OR (? <> '' AND lower(trim(email)) = lower(?))
+            OR (? <> '' AND lower(trim(national_id)) = lower(?))
+            OR lower(trim(name)) = ?
+         LIMIT 1`,
+        [primaryPhone, cleanEmail, cleanEmail, cleanNatId, cleanNatId, normName]
+      );
+      if (dupMatch) {
+        await createSystemAlert({
+          alertType: 'DUPLICATE_ACCOUNT',
+          severity: 'HIGH',
+          scope: 'client',
+          actorType: 'staff',
+          actorId: Number(req.authSession!.user_id),
+          actorName: String(req.authSession!.staff_name || ''),
+          actorRole: String(req.authSession!.role || ''),
+          title: `Duplicate Client Profile Detected: ${fullName}`,
+          details: `Staff account opening matched existing client #${dupMatch.id} (${dupMatch.name}, ${dupMatch.phone}). Link new product accounts to the existing member profile instead of creating a duplicate.`
+        });
+        linkedMemberId = Number(dupMatch.id);
+      }
+    }
+    const existingPendingSame = await db.get<{ id: number; application_code: string }>(
+      `SELECT id, application_code FROM account_applications
+       WHERE (primary_phone = ? OR lower(trim(full_legal_name)) = ?)
+         AND LOWER(TRIM(product_type)) = LOWER(TRIM(?))
+         AND UPPER(status) NOT IN ('REJECTED', 'ACTIVE')
+       LIMIT 1`,
+      [primaryPhone, normName, productType]
+    );
+    if (existingPendingSame && !b.allow_existing_member_product) {
+      await createSystemAlert({
+        alertType: 'DUPLICATE_ACCOUNT',
+        severity: 'MEDIUM',
+        scope: 'client',
+        actorType: 'staff',
+        actorId: Number(req.authSession!.user_id),
+        actorName: String(req.authSession!.staff_name || ''),
+        actorRole: String(req.authSession!.role || ''),
+        title: `Duplicate Account Application Blocked: ${fullName}`,
+        details: `Application for ${productType} matched open application ${existingPendingSame.application_code} (${primaryPhone}).`
+      });
+      res.status(409).json({
+        error: `Duplicate application detected: ${existingPendingSame.application_code} is already open for ${fullName} (${productType}).`
+      });
+      return;
     }
 
     const appCode = `ACC-${new Date().getUTCFullYear()}-${Date.now().toString().slice(-4)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
@@ -8611,8 +9145,21 @@ app.post(
     if (decision === 'approve' && session.role === 'manager') {
       const limit = Number(session.approval_limit || 0);
       if (limit > 0 && Number(existing.amount) > limit) {
+        const penalty = await handleStaffUnauthorizedAttempt(
+          session,
+          'Approval Limit Exceeded',
+          `Manager ${session.staff_name || session.identifier} attempted to approve ${existing.request_code} for UGX ${Number(existing.amount).toLocaleString('en-US')} above limit UGX ${limit.toLocaleString('en-US')}.`
+        );
+        if (penalty.disabled) {
+          clearSessionCookie(req, res);
+          res.status(403).json({
+            lockedOut: true,
+            error: 'Account disabled after 3 unauthorized attempts (exceeding approval limit). Contact MD to reopen your account.'
+          });
+          return;
+        }
         res.status(403).json({
-          error: `Requested UGX ${Number(existing.amount).toLocaleString('en-US')} exceeds your Manager approval limit (UGX ${limit.toLocaleString('en-US')}). Escalate to Admin.`
+          error: `Requested UGX ${Number(existing.amount).toLocaleString('en-US')} exceeds your Manager approval limit (UGX ${limit.toLocaleString('en-US')}). Reported (${penalty.attempts}/3). Escalate to MD.`
         });
         return;
       }
@@ -9057,10 +9604,14 @@ app.post(
       ]);
       const receiptNo = await generatePermanentReceiptNumber(tx, reqRow.service_code, reqRow.transaction_type);
       receiptNumberStr = receiptNo;
+      const realAccNo = accountRow
+        ? String(accountRow.account_number)
+        : String(reqRow.account_number || '');
+      const realRefNo = String(providerTxId || reqRow.intake_reference || reqRow.member_phone || reqRow.request_code || receiptNo);
       const rcpInfo = await tx.run(
         `INSERT INTO receipts
-         (receipt_number, request_id, execution_id, ledger_entry_id, member_id, member_name, member_phone, account_number, service_name, service_code, client_national_id, transaction_type, amount, balance_after, payment_reference, provider_tx_id, channel, provider, issued_at, issued_by_name, approved_by_name, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED_POSTED')`,
+         (receipt_number, request_id, execution_id, ledger_entry_id, member_id, member_name, member_phone, account_number, service_name, service_code, client_national_id, transaction_type, amount, balance_before, balance_after, payment_reference, provider_tx_id, channel, provider, issued_at, issued_by_name, approved_by_name, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Success')`,
         [
           receiptNo,
           requestId,
@@ -9069,14 +9620,15 @@ app.post(
           Number(reqRow.member_id),
           String(reqRow.member_name),
           String(reqRow.member_phone),
-          accountRow ? String(accountRow.account_number) : String(reqRow.account_number || ''),
+          realAccNo,
           serviceName,
           resolveSigServiceCode(reqRow.service_code, reqRow.transaction_type),
-          String(memberRec?.national_id || ''),
+          '',
           String(reqRow.transaction_type),
           actualAmount,
+          balBefore,
           balAfter,
-          String(reqRow.request_code || reqRow.intake_reference || receiptNo),
+          realRefNo,
           providerTxId || evidenceKey || '',
           actualChannel,
           provider || actualChannel,
@@ -9086,7 +9638,7 @@ app.post(
         ]
       );
 
-      await tx.run("UPDATE transaction_requests SET status = 'EXECUTED_POSTED', updated_at = ? WHERE id = ?", [
+      await tx.run("UPDATE transaction_requests SET status = 'Success', updated_at = ? WHERE id = ?", [
         now,
         requestId
       ]);
@@ -11015,17 +11567,11 @@ app.delete(
       res.status(403).json({ error: 'You can only delete your own sent messages.' });
       return;
     }
-    const now = nowTimestampISO();
-    const actorName = String(session.staff_name || existing.member_name || 'Client').slice(0, 120);
-    await db.run(
-      "UPDATE client_support_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
-      [now, actorName, id]
-    );
-    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [id]);
-    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    await db.run('DELETE FROM client_support_messages WHERE id = ?', [id]);
+    const payload = { type: 'support:chat:deleted', memberId, id };
     broadcastToWsRoom(`support:member:${memberId}`, payload);
     broadcastToWsRoom('support:admin', payload);
-    res.json({ success: true, message: saved });
+    res.json({ success: true, deletedId: id });
   })
 );
 
@@ -11160,7 +11706,9 @@ app.post(
 
     const msgCode = `CSM-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const now = nowTimestampISO();
-    const senderName = String(session.staff_name || 'SHIMOGY Support').slice(0, 120);
+    const rawStaffName = String(session.staff_name || 'SHIMOGY Staff').trim();
+    const roleLabel = formatRoleTitle(String(session.role || ''));
+    const senderName = (rawStaffName.includes('·') ? rawStaffName : `${rawStaffName} · ${roleLabel}`).slice(0, 120);
 
     const info = await db.run(
       `INSERT INTO client_support_messages
@@ -11286,17 +11834,11 @@ app.delete(
       res.status(403).json({ error: 'Operations officers can only delete their own messages.' });
       return;
     }
-    const actorName = String(session.staff_name || session.identifier || 'SHIMOGY Staff').slice(0, 120);
-    const now = nowTimestampISO();
-    await db.run(
-      "UPDATE client_support_messages SET message = 'This message was deleted', attachment_url = '', is_deleted = 1, deleted_at = ?, deleted_by_name = ? WHERE id = ?",
-      [now, actorName, msgId]
-    );
-    const saved = await db.get<Record<string, any>>('SELECT * FROM client_support_messages WHERE id = ?', [msgId]);
-    const payload = { type: 'support:chat:updated', memberId, message: saved };
+    await db.run('DELETE FROM client_support_messages WHERE id = ?', [msgId]);
+    const payload = { type: 'support:chat:deleted', memberId, id: msgId };
     broadcastToWsRoom(`support:member:${memberId}`, payload);
     broadcastToWsRoom('support:admin', payload);
-    res.json({ success: true, message: saved });
+    res.json({ success: true, deletedId: msgId });
   })
 );
 
@@ -11553,6 +12095,682 @@ async function attachWsClient(ws: WebSocket, token: string): Promise<WsClientCtx
   }
   return ctx;
 }
+
+// ================= NEW ENDPOINTS: SECURITY, LOOKUP, PROFILE, LOANS, CYCLES, OTP, MD FINANCIALS =================
+
+// Verify client password before sensitive actions (withdrawals, profile updates)
+app.post(
+  '/api/member/verify-password',
+  passwordLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    if (Number(member.is_locked || 0) === 1) {
+      res.status(403).json({ locked: true, error: 'Account locked. Contact Service Center to open your account.' });
+      return;
+    }
+    const ok = await verifyMemberPassword(String(req.body?.password || ''), member);
+    if (!ok) {
+      res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      return;
+    }
+    res.json({ ok: true });
+  })
+);
+
+// Recipient lookup for "Deposit to Other Account" (SIG-XXXX-XXXX-XXXX)
+app.get(
+  '/api/member/account-lookup',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const rawAcc = String(req.query.account || '').trim().toUpperCase();
+    const cleaned = rawAcc.replace(/[^A-Z0-9-]/g, '');
+    if (!/^SIG-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleaned)) {
+      res.status(400).json({ error: 'Enter a valid account number in the format SIG-XXXX-XXXX-XXXX.' });
+      return;
+    }
+    const acc = await db.get<{ account_number: string; member_name: string; product_type: string; status: string }>(
+      'SELECT account_number, member_name, product_type, status FROM accounts WHERE UPPER(account_number) = UPPER(?) LIMIT 1',
+      [cleaned]
+    );
+    if (!acc) {
+      res.status(404).json({ error: `Account ${cleaned} was not found.` });
+      return;
+    }
+    res.json({
+      account_number: acc.account_number,
+      recipient_name: acc.member_name,
+      product_type: acc.product_type,
+      status: acc.status
+    });
+  })
+);
+
+// Profile update request (ONLY Phone, Current Location, Communication Preference) with password check
+app.post(
+  '/api/member/profile-update-request',
+  submitLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const ok = await verifyMemberPassword(String(b.password || ''), member);
+    if (!ok) {
+      res.status(401).json({ error: 'Incorrect password. Enter your current password to submit profile update.' });
+      return;
+    }
+    const nextPhone = normalizePhone(String(b.phone || member.phone || ''));
+    const nextLocation = String(b.location || '').trim().slice(0, 180);
+    const nextComm = String(b.comm_pref || 'SMS').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'SMS';
+    const photoUrl = String(b.photo_url || '').trim().slice(0, 600);
+    if (photoUrl) {
+      await db.run('UPDATE members SET photo_url = ? WHERE id = ?', [sanitizeUrl(photoUrl, '', true), member.id]);
+    }
+    const details = JSON.stringify({
+      source: 'profile_update_request',
+      member_id: member.id,
+      current_phone: member.phone,
+      requested_phone: nextPhone,
+      requested_location: nextLocation,
+      requested_comm_pref: nextComm
+    });
+    const info = await db.run(
+      `INSERT INTO service_requests (request_type, applicant_name, applicant_phone, details_json, age_confirmed, status, service_team)
+       VALUES ('profile_update', ?, ?, ?, 1, 'pending', 'operations')`,
+      [String(member.name || 'Client'), String(member.phone || ''), details]
+    );
+    await db.run(
+      `INSERT INTO client_notifications (member_id, member_phone, notif_type, cycle_name, title, message, is_read)
+       VALUES (?, ?, 'profile_update', ?, ?, ?, 0)`,
+      [
+        member.id,
+        member.phone,
+        `PRF-${info.lastInsertRowid}`,
+        'Profile Update Request Submitted',
+        `Your request to update contact details (Phone: ${nextPhone}, Location: ${nextLocation || 'unchanged'}, Preference: ${nextComm}) is pending Operations review.`
+      ]
+    );
+    res.status(201).json({
+      success: true,
+      id: info.lastInsertRowid,
+      message: 'Profile update request submitted for Operations approval.'
+    });
+  })
+);
+
+// Client Portal: Loan Repayment Request
+app.post(
+  '/api/member/loans/:id/repay',
+  submitLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const loanId = parsePositiveId(req.params.id);
+    const loan = await db.get<Record<string, any>>('SELECT * FROM loans WHERE id = ? AND member_id = ?', [loanId, session.user_id]);
+    if (!loan) {
+      res.status(404).json({ error: 'Loan not found.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Member not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const metrics = computeLoanScheduleMetrics(loan);
+    const amountNum = toNonNegativeNumber(b.amount) || Number(metrics.installment_amount || 0);
+    if (!amountNum || amountNum < 1000) {
+      res.status(400).json({ error: 'Enter a valid loan repayment amount (min UGX 1,000).' });
+      return;
+    }
+    const channelRaw = String(b.channel || 'MOMO').toUpperCase();
+    const channel = channelRaw === 'BANK' ? 'BANK' : channelRaw === 'CASH' ? 'CASH' : 'MOMO';
+    const refStr = String(b.reference || b.payment_phone || member.phone || '').trim().slice(0, 100);
+    const reqCode = `SG-LNR-${Date.now().toString().slice(-5)}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+    const now = nowTimestampISO();
+    const acc = await db.get<{ id: number; account_number: string }>('SELECT id, account_number FROM accounts WHERE member_id = ? ORDER BY id ASC LIMIT 1', [member.id]);
+    const info = await db.run(
+      `INSERT INTO transaction_requests
+       (request_code, member_id, member_name, member_phone, account_id, account_number, service_code, transaction_type, amount, purpose, proposed_beneficiary, proposed_channel, intake_reference, supporting_docs_json, status, created_by_id, created_by_name, created_by_role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'smart_loans', 'loan_repayment', ?, ?, ?, ?, ?, '[]', 'PENDING', 0, ?, 'client', ?, ?)`,
+      [
+        reqCode,
+        member.id,
+        member.name,
+        member.phone,
+        acc ? acc.id : null,
+        acc ? acc.account_number : '',
+        amountNum,
+        `Loan #${loanId} Installment #${metrics.installment_number} Repayment`,
+        member.name,
+        channel,
+        refStr,
+        `${member.name} (Portal)`,
+        now,
+        now
+      ]
+    );
+    res.status(201).json({
+      success: true,
+      request_code: reqCode,
+      id: info.lastInsertRowid,
+      message: `Loan repayment request (${reqCode}) for UGX ${amountNum.toLocaleString('en-US')} submitted for verification.`
+    });
+  })
+);
+
+// Client Portal: Create New Cycle / Resume Cycle / Delete Custom Cycle (all submitted for approval)
+app.post(
+  '/api/member/cycles/create',
+  submitLimiter,
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT * FROM members WHERE id = ?', [session.user_id]);
+    if (!member) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const b = req.body || {};
+    const cycleName = String(b.cycle_name || '').trim().slice(0, 100);
+    const contrib = toNonNegativeNumber(b.contribution);
+    const duration = String(b.payout_duration || 'Monthly').trim().slice(0, 60);
+    if (!cycleName || !contrib || contrib < 1000) {
+      res.status(400).json({ error: 'Provide a cycle name and contribution amount (at least UGX 1,000).' });
+      return;
+    }
+    const details = JSON.stringify({
+      source: 'create_custom_cycle',
+      member_id: member.id,
+      cycle_name: cycleName,
+      amount: contrib,
+      payout_duration: duration
+    });
+    const info = await db.run(
+      `INSERT INTO service_requests (request_type, applicant_name, applicant_phone, details_json, age_confirmed, status, service_team)
+       VALUES ('saving_cycle', ?, ?, ?, 1, 'pending', 'cycles')`,
+      [String(member.name || 'Client'), String(member.phone || ''), details]
+    );
+    res.status(201).json({
+      success: true,
+      id: info.lastInsertRowid,
+      message: `New cycle request ("${cycleName}") submitted. It becomes active once approved.`
+    });
+  })
+);
+
+app.post(
+  '/api/member/cycles/:id/resume',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const id = parsePositiveId(req.params.id);
+    const cycle = await db.get<Record<string, any>>('SELECT * FROM member_cycles WHERE id = ? AND member_id = ?', [id, session.user_id]);
+    if (!cycle) {
+      res.status(404).json({ error: 'Cycle not found.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT id, name, phone FROM members WHERE id = ?', [session.user_id]);
+    await db.run(
+      `INSERT INTO cycle_exit_requests (member_cycle_id, member_id, member_phone, member_name, cycle_name, cycle_type, action_type, reason, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'resume', ?, 'pending')`,
+      [id, member!.id, member!.phone, member!.name, cycle.cycle_name, cycle.cycle_type || 'custom', 'Requested cycle resume']
+    );
+    res.status(201).json({ success: true, pendingApproval: true, message: 'Resume cycle request submitted for approval.' });
+  })
+);
+
+app.delete(
+  '/api/member/cycles/:id',
+  requireMemberOrAdmin,
+  asyncHandler(async (req, res) => {
+    const session = req.authSession!;
+    if (session.role !== 'member') {
+      res.status(403).json({ error: 'Client session required.' });
+      return;
+    }
+    const id = parsePositiveId(req.params.id);
+    const cycle = await db.get<Record<string, any>>('SELECT * FROM member_cycles WHERE id = ? AND member_id = ?', [id, session.user_id]);
+    if (!cycle) {
+      res.status(404).json({ error: 'Cycle not found.' });
+      return;
+    }
+    if (String(cycle.cycle_type || 'public').toLowerCase() !== 'custom') {
+      res.status(400).json({ error: 'Only custom cycles can be deleted.' });
+      return;
+    }
+    const member = await db.get<Record<string, any>>('SELECT id, name, phone FROM members WHERE id = ?', [session.user_id]);
+    await db.run(
+      `INSERT INTO cycle_exit_requests (member_cycle_id, member_id, member_phone, member_name, cycle_name, cycle_type, action_type, reason, status)
+       VALUES (?, ?, ?, ?, ?, 'custom', 'delete', ?, 'pending')`,
+      [id, member!.id, member!.phone, member!.name, cycle.cycle_name, 'Requested custom cycle deletion']
+    );
+    res.json({ success: true, pendingApproval: true, message: 'Custom cycle deletion request submitted for approval.' });
+  })
+);
+
+// Public EgoSMS / Email OTP Endpoints
+app.post(
+  '/api/public/otp/send',
+  submitLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const channel = String(b.channel || 'sms').toLowerCase() === 'email' ? 'email' : 'sms';
+    const target = channel === 'email'
+      ? String(b.target || b.email || '').trim().toLowerCase()
+      : normalizePhone(String(b.target || b.phone || ''));
+    if (!target || (channel === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) || (channel === 'sms' && target.replace(/\D/g, '').length < 9)) {
+      res.status(400).json({ error: channel === 'email' ? 'Enter a valid email address.' : 'Enter a valid Uganda phone number.' });
+      return;
+    }
+    const otpCode = String(Math.floor(100000 + crypto.randomInt(900000)));
+    const codeHash = crypto.createHash('sha256').update(otpCode).digest('hex');
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    await db.run(
+      'INSERT INTO otp_verifications (target, channel, purpose, code_hash, verified, attempts, expires_at) VALUES (?, ?, ?, ?, 0, 0, ?)',
+      [target, channel, String(b.purpose || 'signup').slice(0, 40), codeHash, expiresAt]
+    );
+    if (channel === 'sms') {
+      const smsRes = await sendEgoSmsOtp(target, otpCode);
+      res.json({
+        success: true,
+        channel: 'sms',
+        delivered: smsRes.sent,
+        message: smsRes.sent
+          ? `OTP code sent to ${target} via EgoSMS.`
+          : 'OTP generated. Configure EGOSMS_USERNAME and EGOSMS_PASSWORD in server secrets to deliver live SMS.'
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      channel: 'email',
+      delivered: false,
+      message: 'Email OTP verification prepared. Configure an SMTP/Email provider in server secrets for live email delivery.'
+    });
+  })
+);
+
+app.post(
+  '/api/public/otp/verify',
+  submitLimiter,
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const channel = String(b.channel || 'sms').toLowerCase() === 'email' ? 'email' : 'sms';
+    const target = channel === 'email'
+      ? String(b.target || b.email || '').trim().toLowerCase()
+      : normalizePhone(String(b.target || b.phone || ''));
+    const code = String(b.code || '').trim();
+    if (!target || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code.' });
+      return;
+    }
+    const row = await db.get<Record<string, any>>(
+      'SELECT * FROM otp_verifications WHERE target = ? AND channel = ? AND verified = 0 ORDER BY id DESC LIMIT 1',
+      [target, channel]
+    );
+    if (!row || new Date(String(row.expires_at)).getTime() < Date.now()) {
+      res.status(400).json({ error: 'Verification code expired or not found. Request a new OTP.' });
+      return;
+    }
+    const providedHash = crypto.createHash('sha256').update(code).digest('hex');
+    if (providedHash !== String(row.code_hash)) {
+      await db.run('UPDATE otp_verifications SET attempts = attempts + 1 WHERE id = ?', [row.id]);
+      res.status(400).json({ error: 'Incorrect OTP code. Please check and try again.' });
+      return;
+    }
+    await db.run('UPDATE otp_verifications SET verified = 1 WHERE id = ?', [row.id]);
+    res.json({ success: true, verified: true });
+  })
+);
+
+// Public OneSignal App ID (safe public identifier only; NEVER exposes REST API key)
+app.get('/api/public/push-config', (_req, res) => {
+  res.json({
+    onesignalAppId: String(process.env.ONESIGNAL_APP_ID || '').trim(),
+    egosmsConfigured: Boolean(process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD)
+  });
+});
+
+// Staff Alerts (staff alerts ONLY visible to manager, md_board, admin; client alerts visible to all departments)
+app.get(
+  '/api/staff/alerts',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const role = String(req.authSession?.role || '').toLowerCase();
+    const canSeeStaffAlerts = role === 'manager' || isMdOrAdmin(role);
+    const rows = canSeeStaffAlerts
+      ? await db.all('SELECT * FROM system_alerts ORDER BY id DESC LIMIT 120')
+      : await db.all("SELECT * FROM system_alerts WHERE scope = 'client' ORDER BY id DESC LIMIT 120");
+    res.json({ alerts: rows, canSeeStaffAlerts });
+  })
+);
+
+app.post(
+  '/api/staff/alerts/:id/ack',
+  requireStaffRole(),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid alert ID.' });
+      return;
+    }
+    const existing = await db.get<Record<string, any>>('SELECT * FROM system_alerts WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Alert not found.' });
+      return;
+    }
+    const role = String(req.authSession?.role || '').toLowerCase();
+    if (String(existing.scope) === 'staff' && role !== 'manager' && !isMdOrAdmin(role)) {
+      res.status(403).json({ error: 'Only Manager, MD & Board can acknowledge staff alerts.' });
+      return;
+    }
+    await db.run(
+      "UPDATE system_alerts SET status = 'ACKNOWLEDGED', acknowledged_by = ?, acknowledged_at = ? WHERE id = ?",
+      [String(req.authSession?.staff_name || req.authSession?.identifier || 'Staff'), nowTimestampISO(), id]
+    );
+    res.json({ success: true });
+  })
+);
+
+// Unlock locked client or staff account (Manager / MD)
+app.post(
+  '/api/staff/unlock-account',
+  requireStaffRole('manager', 'md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const accountType = String(req.body?.account_type || 'member').toLowerCase();
+    const id = parsePositiveId(req.body?.id);
+    if (!id) {
+      res.status(400).json({ error: 'Valid account ID required.' });
+      return;
+    }
+    if (accountType === 'staff') {
+      if (!isMdOrAdmin(req.authSession!.role)) {
+        res.status(403).json({ error: 'Only MD & Board / Admin can unlock or re-enable staff accounts.' });
+        return;
+      }
+      await db.run('UPDATE admin_users SET is_locked = 0, is_active = 1, failed_login_attempts = 0, unauth_attempts = 0, locked_at = \'\' WHERE id = ?', [id]);
+    } else {
+      await db.run('UPDATE members SET is_locked = 0, failed_login_attempts = 0, locked_at = \'\' WHERE id = ?', [id]);
+    }
+    await logAuditEvent(
+      { id: req.authSession!.user_id, name: req.authSession!.staff_name, role: req.authSession!.role },
+      'ACCOUNT_UNLOCKED',
+      accountType === 'staff' ? 'admin_users' : 'members',
+      id,
+      String(req.body?.reason || 'Unlocked via Service Center / Management'),
+      {}
+    );
+    res.json({ success: true });
+  })
+);
+
+// MD Dashboard: Full Service Financial Status, Partnerships, Reconciliation, Settlement Projection & Scenarios
+app.get(
+  '/api/staff/md/financial-status',
+  requireStaffRole('md_board', 'admin', 'finance'),
+  asyncHandler(async (_req, res) => {
+    const [
+      savingsRows,
+      accountRows,
+      loanRows,
+      invRows,
+      cycleRows,
+      partnershipRows,
+      expenseRows,
+      extraRecords,
+      advisoryRows,
+      refundRows
+    ] = await Promise.all([
+      db.all<Record<string, any>>('SELECT * FROM savings ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM accounts ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM loans ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM investments ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM member_cycles ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM partnership_projects ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM internal_expenses ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM company_financial_records ORDER BY id DESC'),
+      db.all<Record<string, any>>('SELECT * FROM advisory_enquiries ORDER BY id DESC'),
+      db.all<Record<string, any>>("SELECT * FROM transaction_requests WHERE LOWER(transaction_type) LIKE '%refund%' OR LOWER(purpose) LIKE '%refund%' ORDER BY id DESC")
+    ]);
+
+    const savingsItems = accountRows.filter((a) => !String(a.product_type || '').toLowerCase().includes('loan')).map((a) => ({
+      account_number: a.account_number,
+      member_name: a.member_name,
+      type: a.product_type || 'Secure Savings',
+      amount: Math.round(Number(a.balance || 0)),
+      date: String(a.activated_at || a.created_at || '').slice(0, 10)
+    }));
+    const totalSavings = savingsItems.reduce((s, r) => s + r.amount, 0) || savingsRows.reduce((s, r) => s + Math.round(Number(r.balance || 0)), 0);
+
+    const loanItems = loanRows.map((l) => {
+      const m = computeLoanScheduleMetrics(l);
+      return {
+        id: l.id,
+        account_number: l.account_number || l.member_phone || '',
+        member_name: l.member_name,
+        amount: Math.round(Number(l.amount || 0)),
+        total_repayable: m.total_repayable,
+        penalty_amount: m.penalty_amount,
+        remaining_balance: m.remaining_balance,
+        status: m.status,
+        deadline: l.return_date || computeLoanReturnDate(String(l.request_date || todayISO()), String(l.duration || '30 days')),
+        date: String(l.request_date || '').slice(0, 10)
+      };
+    });
+    const totalLoans = loanItems.reduce((s, r) => s + r.amount, 0);
+    const totalLoansReceivable = loanItems.filter((l) => !['repaid', 'paid', 'closed'].includes(String(l.status || '').toLowerCase())).reduce((s, r) => s + r.remaining_balance, 0);
+
+    const invPlanMap = new Map<string, { plan_name: string; total_booked: number; expected_returns: number; slots: number; latest_date: string }>();
+    for (const inv of invRows) {
+      const key = String(inv.plan_name || 'Investment Plan').trim();
+      const cur = invPlanMap.get(key) || { plan_name: key, total_booked: 0, expected_returns: 0, slots: 0, latest_date: '' };
+      cur.total_booked += Math.round(Number(inv.amount || 0));
+      cur.expected_returns += Math.round(Number(inv.expected_return || inv.max_return || 0));
+      cur.slots += 1;
+      const d = String(inv.created_at || '').slice(0, 10);
+      if (d > cur.latest_date) cur.latest_date = d;
+      invPlanMap.set(key, cur);
+    }
+    const investmentItems = Array.from(invPlanMap.values());
+    const totalInvestments = investmentItems.reduce((s, r) => s + r.total_booked, 0);
+    const totalInvestmentReturnsDue = investmentItems.reduce((s, r) => s + r.expected_returns, 0);
+
+    const cycleMap = new Map<string, { cycle_name: string; cycle_type: string; total_contribution: number; members: number; latest_date: string }>();
+    for (const cy of cycleRows) {
+      const key = `${String(cy.cycle_name || 'Cycle').trim()}::${String(cy.cycle_type || 'public').toLowerCase()}`;
+      const cur = cycleMap.get(key) || {
+        cycle_name: String(cy.cycle_name || 'Cycle').trim(),
+        cycle_type: String(cy.cycle_type || 'public').toLowerCase(),
+        total_contribution: 0,
+        members: 0,
+        latest_date: ''
+      };
+      cur.total_contribution += Math.round(Number(cy.contribution || 0));
+      cur.members += 1;
+      const d = String(cy.created_at || '').slice(0, 10);
+      if (d > cur.latest_date) cur.latest_date = d;
+      cycleMap.set(key, cur);
+    }
+    const cycleItems = Array.from(cycleMap.values());
+    const totalCyclesPublic = cycleItems.filter((c) => c.cycle_type !== 'custom').reduce((s, r) => s + r.total_contribution, 0);
+    const totalCyclesCustom = cycleItems.filter((c) => c.cycle_type === 'custom').reduce((s, r) => s + r.total_contribution, 0);
+    const totalCycles = totalCyclesPublic + totalCyclesCustom;
+
+    const totalPartnershipsInvested = partnershipRows.reduce((s, r) => s + Math.round(Number(r.total_invested || 0)), 0);
+    const totalPartnershipsReturned = partnershipRows.reduce((s, r) => s + Math.round(Number(r.return_funds || 0)), 0);
+    const totalPartnershipsRemaining = partnershipRows.reduce((s, r) => s + Math.round(Number(r.remaining_balance || 0)), 0);
+
+    const totalExpenses = expenseRows
+      .filter((e) => !['REJECTED', 'CANCELLED'].includes(String(e.status || '').toUpperCase()))
+      .reduce((s, r) => s + Math.round(Number(r.amount || 0)), 0);
+    const totalCapital = extraRecords.filter((r) => String(r.category).toLowerCase() === 'capital').reduce((s, r) => s + Math.round(Number(r.amount || 0)), 0);
+    const totalDonations = extraRecords.filter((r) => String(r.category).toLowerCase() === 'donation').reduce((s, r) => s + Math.round(Number(r.amount || 0)), 0);
+    const totalConsultationFees = extraRecords
+      .filter((r) => String(r.category).toLowerCase().includes('consult'))
+      .reduce((s, r) => s + Math.round(Number(r.amount || 0)), 0);
+    const totalRefunds = refundRows.reduce((s, r) => s + Math.round(Number(r.amount || 0)), 0);
+
+    const assetsInflow = totalCapital + totalDonations + totalConsultationFees + totalLoansReceivable + totalPartnershipsReturned + totalPartnershipsRemaining;
+    const liabilitiesOutflow = totalSavings + totalInvestmentReturnsDue + totalCycles + totalExpenses + totalRefunds;
+    const netSettlementPosition = assetsInflow - liabilitiesOutflow;
+
+    res.json({
+      totals: {
+        totalSavings,
+        totalLoans,
+        totalLoansReceivable,
+        totalInvestments,
+        totalInvestmentReturnsDue,
+        totalCycles,
+        totalCyclesPublic,
+        totalCyclesCustom,
+        totalPartnershipsInvested,
+        totalPartnershipsReturned,
+        totalPartnershipsRemaining,
+        totalConsultationFees,
+        advisoryCount: advisoryRows.length,
+        totalExpenses,
+        totalCapital,
+        totalDonations,
+        totalRefunds
+      },
+      details: {
+        savings: savingsItems,
+        loans: loanItems,
+        investments: investmentItems,
+        cycles: cycleItems,
+        partnerships: partnershipRows,
+        expenses: expenseRows,
+        extraRecords
+      },
+      reconciliation: {
+        assetsTotal: assetsInflow,
+        liabilitiesTotal: liabilitiesOutflow,
+        netSettlementPosition,
+        status: netSettlementPosition >= 0 ? 'SOLVENT' : 'DEFICIT_WATCH'
+      },
+      scenarios: {
+        best: {
+          label: 'Best Case',
+          loanRecoveryPct: 100,
+          partnershipReturnPct: 120,
+          projectedNet: Math.round(totalCapital + totalDonations + totalConsultationFees + totalLoansReceivable + (totalPartnershipsInvested * 1.2) - totalSavings - totalInvestmentReturnsDue - totalCycles - totalExpenses)
+        },
+        normal: {
+          label: 'Normal Case',
+          loanRecoveryPct: 90,
+          partnershipReturnPct: 100,
+          projectedNet: Math.round(totalCapital + totalDonations + totalConsultationFees + (totalLoansReceivable * 0.9) + totalPartnershipsInvested - totalSavings - totalInvestmentReturnsDue - totalCycles - totalExpenses)
+        },
+        worst: {
+          label: 'Worst Case',
+          loanRecoveryPct: 65,
+          partnershipReturnPct: 70,
+          projectedNet: Math.round(totalCapital + totalDonations + totalConsultationFees + (totalLoansReceivable * 0.65) + (totalPartnershipsInvested * 0.7) - totalSavings - totalInvestmentReturnsDue - totalCycles - totalExpenses - totalRefunds)
+        }
+      }
+    });
+  })
+);
+
+app.post(
+  '/api/staff/md/partnerships',
+  requireStaffRole('md_board', 'admin'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const projectName = String(b.project_name || '').trim().slice(0, 140);
+    if (!projectName) {
+      res.status(400).json({ error: 'Project name is required.' });
+      return;
+    }
+    const invested = toNonNegativeNumber(b.total_invested, 0) || 0;
+    const returned = toNonNegativeNumber(b.return_funds, 0) || 0;
+    const rem = Math.max(0, invested - returned);
+    const code = `PRT-${Date.now().toString(36).toUpperCase()}`;
+    const info = await db.run(
+      `INSERT INTO partnership_projects (project_code, project_name, partner_name, project_type, total_invested, return_funds, remaining_balance, duration, start_date, end_date, status, notes, created_by_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        code,
+        projectName,
+        String(b.partner_name || '').trim().slice(0, 120),
+        String(b.project_type || 'Equity Share').trim().slice(0, 60),
+        invested,
+        returned,
+        rem,
+        String(b.duration || '').trim().slice(0, 60),
+        String(b.start_date || todayISO()).slice(0, 20),
+        String(b.end_date || '').slice(0, 20),
+        String(b.status || 'ACTIVE').toUpperCase(),
+        String(b.notes || '').slice(0, 500),
+        String(req.authSession?.staff_name || 'MD')
+      ]
+    );
+    res.status(201).json({ id: info.lastInsertRowid, project_code: code });
+  })
+);
+
+app.post(
+  '/api/staff/md/financial-records',
+  requireStaffRole('md_board', 'admin', 'finance'),
+  asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const category = String(b.category || 'Capital').trim().slice(0, 60);
+    const amount = toNonNegativeNumber(b.amount, 0) || 0;
+    if (amount <= 0) {
+      res.status(400).json({ error: 'Amount must be greater than zero.' });
+      return;
+    }
+    const direction = String(b.direction || 'IN').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const code = `CFR-${Date.now().toString(36).toUpperCase()}`;
+    const info = await db.run(
+      `INSERT INTO company_financial_records (record_code, category, direction, amount, description, counterparty, record_date, status, recorded_by_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'POSTED', ?)`,
+      [
+        code,
+        category,
+        direction,
+        amount,
+        String(b.description || '').slice(0, 400),
+        String(b.counterparty || '').slice(0, 120),
+        String(b.record_date || todayISO()).slice(0, 20),
+        String(req.authSession?.staff_name || 'MD')
+      ]
+    );
+    res.status(201).json({ id: info.lastInsertRowid, record_code: code });
+  })
+);
 
 async function startServer() {
   await db.initialize();

@@ -1,8 +1,8 @@
 /* SHIMOGY Investment Group Ltd — Service Worker (Offline App Shell + Real-Time Push & Loan Alerts) */
 'use strict';
 
-var APP_VERSION = '3.8.1';
-var CACHE_VERSION = 'shimogy-pwa-v14';
+var APP_VERSION = '4.0.0';
+var CACHE_VERSION = 'shimogy-pwa-v19';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -20,17 +20,17 @@ var SHELL_ASSETS = [
   './terms.html',
   './refund.html',
   './cookies.html',
-  './css/style.css',
+  './css/style.css?v=20261228e',
   './js/firebase-bridge.js?v=20261214a',
-  './js/supabase-bridge.js?v=20261214a',
-  './js/standalone-db.js?v=20261214a',
+  './js/supabase-bridge.js?v=20261228a',
+  './js/standalone-db.js?v=20261228a',
   './js/chart.umd.min.js',
   './js/jspdf.umd.min.js',
   './js/xlsx.full.min.js?v=20261214a',
-  './js/site.js?v=20261214a',
-  './js/pwa.js?v=20261215a',
-  './js/dashboard.js?v=20261215a',
-  './js/admin.js?v=20261214a',
+  './js/site.js?v=20261228a',
+  './js/pwa.js?v=20261228a',
+  './js/dashboard.js?v=20261228a',
+  './js/admin.js?v=20261228a',
   './manifest.webmanifest',
   './pwa-192x192.png?v=3',
   './pwa-512x512.png?v=3',

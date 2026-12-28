@@ -18,7 +18,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="pwa-192x192.png?v=3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261228e" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" /></noscript>
 </head>
@@ -123,6 +123,7 @@
         <button type="button" class="sidebar-link" data-tab="tab-staff-chat" data-roles="operations,manager,finance,tech_market,md_board,admin">Staff Group Chat <span class="subtab-count" id="staffChatUnreadBadge">0</span></button>
         <button type="button" class="sidebar-link" data-tab="tab-client-chat" data-roles="operations,md_board,admin">Client Live Chat <span class="subtab-count" id="clientChatInboxBadge">0</span></button>
         <button type="button" class="sidebar-link" data-tab="tab-staff-governance" data-roles="manager,finance,md_board,admin">Governance &amp; Reports</button>
+        <button type="button" class="sidebar-link" data-tab="tab-md-finance" data-roles="md_board,admin,finance">MD Financial Status</button>
 
         <div class="sidebar-group-label" data-roles="tech_market,md_board,admin">Website Content CMS</div>
         <button type="button" class="sidebar-link" data-tab="tab-settings" data-roles="tech_market,md_board,admin">Business &amp; Site Settings</button>
@@ -139,7 +140,8 @@
         <button type="button" class="sidebar-link" data-tab="tab-create-member" data-roles="md_board,admin">Create New Client</button>
         <button type="button" class="sidebar-link" data-tab="tab-finance" data-roles="md_board,admin">Client Finance Records</button>
 
-        <div class="sidebar-group-label" data-roles="operations,manager,md_board,admin">Requests &amp; Security</div>
+        <div class="sidebar-group-label" data-roles="operations,manager,finance,tech_market,md_board,admin">Requests &amp; Security</div>
+        <button type="button" class="sidebar-link" data-tab="tab-alerts" data-roles="operations,manager,finance,tech_market,md_board,admin">Security &amp; Alerts <span class="subtab-count" id="securityAlertsBadge">0</span></button>
         <button type="button" class="sidebar-link" data-tab="tab-requests" data-roles="operations,manager,md_board,admin">Client Service Requests</button>
         <button type="button" class="sidebar-link" data-tab="tab-deletion" data-roles="md_board,admin">Data Deletion Requests</button>
         <button type="button" class="sidebar-link" data-tab="tab-account" data-roles="md_board,admin">Admin Account Security</button>
@@ -352,6 +354,12 @@
               <div class="form-field"><label for="setStory">Company Story (About Us)</label><textarea id="setStory"></textarea></div>
               <div class="form-field"><label for="setRiskDisclosure">Investment Risk Disclosure Banner</label><textarea id="setRiskDisclosure"></textarea></div>
               <div class="form-field"><label for="setAgePolicy">Age &amp; Minor Consent Notice</label><textarea id="setAgePolicy"></textarea></div>
+              <div class="form-grid" data-roles="md_board,admin" style="margin-top:8px;">
+                <div class="form-field">
+                  <label for="setWithdrawalChargePct">Savings Withdrawal Charge (%)</label>
+                  <input type="number" id="setWithdrawalChargePct" min="0" max="50" step="0.1" value="5" placeholder="5" />
+                </div>
+              </div>
 
               <button type="submit" class="btn btn-primary">Save Settings</button>
             </form>
@@ -497,6 +505,8 @@
                 <div class="form-field"><label for="planName">Plan Name</label><input type="text" id="planName" required /></div>
                 <div class="form-field"><label for="planPrice">Capital Required (UGX)</label><input type="number" id="planPrice" required /></div>
                 <div class="form-field"><label for="planReturn">Expected Return (UGX)</label><input type="number" id="planReturn" required /></div>
+                <div class="form-field"><label for="planMinReturn">Min Expected Return (UGX)</label><input type="number" id="planMinReturn" min="0" placeholder="Optional range floor" /></div>
+                <div class="form-field"><label for="planMaxReturn">Max Expected Return (UGX)</label><input type="number" id="planMaxReturn" min="0" placeholder="Optional range ceiling" /></div>
                 <div class="form-field"><label for="planDuration">Duration</label><input type="text" id="planDuration" placeholder="e.g., 60 Days" required /></div>
                 <div class="form-field">
                   <label for="planRisk">Risk Category</label>
@@ -2527,6 +2537,252 @@
             </div>
           </div>
         </section>
+
+        <!-- TAB: Security & Duplicate Alerts -->
+        <section id="tab-alerts" class="tab-panel" data-roles="operations,manager,finance,tech_market,md_board,admin">
+          <div class="panel-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <h2 style="margin-bottom:4px;">Security &amp; Duplicate Account Alerts</h2>
+                <p style="font-size:0.88rem;color:var(--text-muted);margin:0;">Client duplicate and lockout alerts are visible to all departments. Staff unauthorized-access alerts are restricted to Manager, MD &amp; Board.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="alertsFilterSelect" style="min-height:38px;">
+                  <option value="all">All Visible Alerts</option>
+                  <option value="OPEN">Open Only</option>
+                  <option value="ACKNOWLEDGED">Acknowledged</option>
+                  <option value="client">Client Alerts</option>
+                  <option value="staff">Staff Alerts</option>
+                </select>
+                <button type="button" id="refreshAlertsBtn" class="btn btn-outline btn-sm">Refresh Alerts</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Scope</th>
+                    <th>Alert Type</th>
+                    <th>Severity</th>
+                    <th>Message / Details</th>
+                    <th>Status</th>
+                    <th>Time</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="securityAlertsTableBody">
+                  <tr><td colspan="8">Open this tab to load security and duplicate account alerts.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" data-roles="manager,md_board,admin" style="margin-top:20px;">
+            <h3>Unlock / Re-enable Locked Account</h3>
+            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:12px;">Accounts lock after 3 consecutive failed logins or 3 unauthorized staff access attempts. Managers can unlock client accounts; MD &amp; Admin can also unlock/re-enable staff accounts.</p>
+            <form id="unlockAccountForm" class="form-grid" style="align-items:flex-end;">
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="unlockAccType">Account Type</label>
+                <select id="unlockAccType">
+                  <option value="member">Client Account</option>
+                  <option value="staff">Staff / Admin Account (MD Only)</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="unlockAccId">Account ID</label>
+                <input type="number" id="unlockAccId" min="1" required placeholder="e.g., 21" />
+              </div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="unlockAccReason">Verification / Unlock Reason</label>
+                <input type="text" id="unlockAccReason" placeholder="Identity verified at desk" />
+              </div>
+              <button type="submit" class="btn btn-primary" style="min-height:44px;">Unlock &amp; Re-enable</button>
+            </form>
+            <div id="unlockAccountFeedback" role="status" aria-live="polite" style="margin-top:8px;"></div>
+          </div>
+        </section>
+
+        <!-- TAB: MD Financial Status, Reconciliation, Partnerships & Scenarios -->
+        <section id="tab-md-finance" class="tab-panel" data-roles="md_board,admin,finance">
+          <div class="panel-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <h2 style="margin-bottom:4px;">Company Financial Status &amp; Reconciliation</h2>
+                <p style="font-size:0.88rem;color:var(--text-muted);margin:0;">Live consolidated view across Savings, Loans, Investments, Cycles, Partnership Projects, Consultation Fees, Expenses, Capital &amp; Donations.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input type="date" id="mdFilterDateFrom" title="Filter From Date" style="min-height:38px;" />
+                <input type="date" id="mdFilterDateTo" title="Filter To Date" style="min-height:38px;" />
+                <select id="mdFilterCategory" style="min-height:38px;">
+                  <option value="all">All Categories</option>
+                  <option value="savings">Savings</option>
+                  <option value="loans">Loans</option>
+                  <option value="investments">Investments</option>
+                  <option value="cycles">Cycles</option>
+                  <option value="partnerships">Partnerships</option>
+                  <option value="expenses">Expenses</option>
+                  <option value="records">Capital / Donations / Fees</option>
+                </select>
+                <select id="mdSortMode" style="min-height:38px;">
+                  <option value="date_desc">Sort: Newest Date</option>
+                  <option value="date_asc">Sort: Oldest Date</option>
+                  <option value="amount_desc">Sort: Highest Amount</option>
+                  <option value="amount_asc">Sort: Lowest Amount</option>
+                </select>
+                <button type="button" id="mdRefreshBtn" class="btn btn-outline btn-sm">Refresh</button>
+                <button type="button" id="mdExportCsvBtn" class="btn btn-primary btn-sm">Download CSV</button>
+              </div>
+            </div>
+
+            <div class="metrics-grid" id="mdTotalsGrid">
+              <div class="metric-card"><div class="metric-label">Total Savings</div><div class="metric-value tabular-nums" id="mdTotalSavings">UGX 0</div></div>
+              <div class="metric-card"><div class="metric-label">Total Loans Disbursed</div><div class="metric-value tabular-nums" id="mdTotalLoans">UGX 0</div></div>
+              <div class="metric-card"><div class="metric-label">Total Investments</div><div class="metric-value tabular-nums" id="mdTotalInvestments">UGX 0</div></div>
+              <div class="metric-card"><div class="metric-label">Total Cycles (Public + Custom)</div><div class="metric-value tabular-nums" id="mdTotalCycles">UGX 0</div></div>
+              <div class="metric-card"><div class="metric-label">Partnership Projects Invested</div><div class="metric-value tabular-nums" id="mdTotalPartnerships">UGX 0</div></div>
+              <div class="metric-card"><div class="metric-label">Consultation Fees</div><div class="metric-value tabular-nums" id="mdTotalConsultFees">UGX 0</div></div>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Full Settlement Projection &amp; Financial Scenarios</h3>
+            <div class="metrics-grid" style="margin-top:10px;">
+              <div class="metric-card">
+                <div class="metric-label">Total Reconciled Inflows / Assets</div>
+                <div class="metric-value tabular-nums" id="mdReconAssets">UGX 0</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">Total Obligations / Liabilities</div>
+                <div class="metric-value tabular-nums" id="mdReconLiabilities">UGX 0</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">Net Full Settlement Position</div>
+                <div class="metric-value tabular-nums" id="mdReconNet">UGX 0</div>
+                <div style="font-size:0.78rem;color:var(--text-muted);" id="mdReconStatus">--</div>
+              </div>
+            </div>
+            <div class="metrics-grid" id="mdScenariosGrid" style="margin-top:12px;">
+              <div class="metric-card scenario-best">
+                <div class="metric-label">Best Case Scenario</div>
+                <div class="metric-value tabular-nums" id="mdScenBest">UGX 0</div>
+                <div style="font-size:0.78rem;color:var(--text-muted);" id="mdScenBestNote">100% loan recovery · 120% partnership return</div>
+              </div>
+              <div class="metric-card scenario-normal">
+                <div class="metric-label">Normal Case Scenario</div>
+                <div class="metric-value tabular-nums" id="mdScenNormal">UGX 0</div>
+                <div style="font-size:0.78rem;color:var(--text-muted);" id="mdScenNormalNote">90% loan recovery · 100% partnership return</div>
+              </div>
+              <div class="metric-card scenario-worst">
+                <div class="metric-label">Worst Case Scenario</div>
+                <div class="metric-value tabular-nums" id="mdScenWorst">UGX 0</div>
+                <div style="font-size:0.78rem;color:var(--text-muted);" id="mdScenWorstNote">65% loan recovery · 70% partnership return</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Savings Breakdown (Account, Type &amp; Amount)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Account No.</th><th>Client</th><th>Type</th><th>Amount (UGX)</th><th>Date</th></tr></thead>
+                <tbody id="mdSavingsBody"><tr><td colspan="5">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Loans Breakdown (Account, Amount, Penalty &amp; Live Countdown)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Account No.</th><th>Client</th><th>Principal</th><th>Remaining</th><th>Penalty</th><th>Status</th><th>Deadline / Countdown</th></tr></thead>
+                <tbody id="mdLoansBody"><tr><td colspan="7">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Investments Breakdown (Plan &amp; Total Booked)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Plan Name</th><th>Slots Booked</th><th>Total Booked (UGX)</th><th>Expected Returns (UGX)</th><th>Latest Date</th></tr></thead>
+                <tbody id="mdInvestmentsBody"><tr><td colspan="5">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Savings Cycles Breakdown (Public &amp; Custom)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Cycle Name</th><th>Category</th><th>Members</th><th>Total Contributions (UGX)</th><th>Latest Date</th></tr></thead>
+                <tbody id="mdCyclesBody"><tr><td colspan="5">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Partnership Projects</h3>
+            <form id="mdAddPartnershipForm" class="form-grid" style="margin-bottom:14px;align-items:flex-end;" data-roles="md_board,admin">
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtName">Project Name</label><input type="text" id="mdPrtName" required placeholder="e.g., Kawempe Grain Store" /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtPartner">Partner Name</label><input type="text" id="mdPrtPartner" placeholder="Partner / Firm" /></div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="mdPrtType">Type</label>
+                <select id="mdPrtType">
+                  <option value="Equity Share">Equity Share</option>
+                  <option value="Profit Share">Profit Share</option>
+                  <option value="Investment">Investment</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtInvested">Total Invested (UGX)</label><input type="number" id="mdPrtInvested" min="0" required /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtReturned">Return Funds (UGX)</label><input type="number" id="mdPrtReturned" min="0" value="0" /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtDuration">Duration</label><input type="text" id="mdPrtDuration" placeholder="e.g., 12 Months" /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdPrtDate">Start Date</label><input type="date" id="mdPrtDate" /></div>
+              <button type="submit" class="btn btn-primary" style="min-height:44px;">Add Project</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Date</th><th>Project</th><th>Type</th><th>Total Invested</th><th>Return Funds</th><th>Remaining Balance</th><th>Duration</th><th>Status</th></tr></thead>
+                <tbody id="mdPartnershipsBody"><tr><td colspan="8">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:18px;">
+            <h3>Reconciliation &amp; Company Financial Records (Expenses, Donations, Capital, Consultation Fees, Refunds)</h3>
+            <form id="mdAddRecordForm" class="form-grid" style="margin-bottom:14px;align-items:flex-end;">
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="mdRecCategory">Category</label>
+                <select id="mdRecCategory">
+                  <option value="Capital">Capital Injection</option>
+                  <option value="Consultation Fee">Consultation Fee</option>
+                  <option value="Donation">Donation</option>
+                  <option value="Internal Expense">Internal Expense</option>
+                  <option value="Refund">Refund</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label for="mdRecDirection">Direction</label>
+                <select id="mdRecDirection">
+                  <option value="IN">Inflow (+)</option>
+                  <option value="OUT">Outflow (-)</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdRecAmount">Amount (UGX)</label><input type="number" id="mdRecAmount" min="1" required /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdRecCounterparty">Counterparty / Source</label><input type="text" id="mdRecCounterparty" placeholder="e.g., Founder / Donor / Vendor" /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdRecDesc">Description</label><input type="text" id="mdRecDesc" placeholder="Short reconciliation note" /></div>
+              <div class="form-field" style="margin-bottom:0;"><label for="mdRecDate">Date</label><input type="date" id="mdRecDate" /></div>
+              <button type="submit" class="btn btn-primary" style="min-height:44px;">Record Entry</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Date</th><th>Code</th><th>Category</th><th>Direction</th><th>Amount (UGX)</th><th>Counterparty</th><th>Description</th><th>Recorded By</th></tr></thead>
+                <tbody id="mdRecordsBody"><tr><td colspan="8">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -2681,15 +2937,15 @@
     </div>
   </div>
 
-  <script defer src="js/firebase-bridge.js?v=20261214a"></script>
-  <script defer src="js/runtime-config.js?v=20261214a"></script>
-  <script defer src="js/supabase-bridge.js?v=20261214a"></script>
-  <script defer src="js/standalone-db.js?v=20261214a"></script>
-  <script defer src="js/site.js?v=20261214a"></script>
-  <script defer src="js/pwa.js?v=20261214a"></script>
+  <script defer src="js/firebase-bridge.js?v=20261228a"></script>
+  <script defer src="js/runtime-config.js?v=20261228a"></script>
+  <script defer src="js/supabase-bridge.js?v=20261228a"></script>
+  <script defer src="js/standalone-db.js?v=20261228a"></script>
+  <script defer src="js/site.js?v=20261228a"></script>
+  <script defer src="js/pwa.js?v=20261228a"></script>
   <script defer src="js/chart.umd.min.js"></script>
   <script defer src="js/jspdf.umd.min.js"></script>
-  <script defer src="js/xlsx.full.min.js?v=20261214a"></script>
-  <script defer src="js/admin.js?v=20261214a"></script>
+  <script defer src="js/xlsx.full.min.js?v=20261228a"></script>
+  <script defer src="js/admin.js?v=20261228a"></script>
 </body>
 </html>
