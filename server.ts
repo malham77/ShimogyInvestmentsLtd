@@ -45,7 +45,14 @@ app.set('env', 'production');
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(compression());
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({
+  limit: '5mb',
+  verify: (req: any, _res, buf) => {
+    if (req.originalUrl && String(req.originalUrl).startsWith('/api/webhooks/whatsapp')) {
+      req.rawBody = Buffer.from(buf);
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 function parseCookies(req: Request): Record<string, string> {
@@ -242,7 +249,7 @@ app.use('/api', (req, res, next) => {
     next();
     return;
   }
-  if (req.path === '/pwa/subscribe' || req.path === '/pwa/unsubscribe') {
+  if (req.path === '/pwa/subscribe' || req.path === '/pwa/unsubscribe' || req.path === '/webhooks/whatsapp') {
     next();
     return;
   }
@@ -492,7 +499,47 @@ function computeLoanScheduleMetrics(loan: Record<string, any>) {
   };
 }
 
-async function sendEgoSmsOtp(phone: string, code: string): Promise<{ sent: boolean; provider: string; error?: string }> {
+const DEFAULT_WA_PHONE_NUMBER_ID = '1615628048291634';
+const DEFAULT_WA_WABA_ID = '246591777551228';
+
+function getMetaWhatsappConfig() {
+  const phoneNumberId = String(process.env.WHATSAPP_PHONE_NUMBER_ID || DEFAULT_WA_PHONE_NUMBER_ID).trim();
+  const wabaId = String(process.env.WHATSAPP_WABA_ID || DEFAULT_WA_WABA_ID).trim();
+  const accessToken = String(process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  const explicitUrl = String(process.env.WHATSAPP_API_URL || '').trim();
+  const apiUrl = explicitUrl || (phoneNumberId ? `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages` : '');
+  const verifyToken = String(process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
+  const appSecret = String(process.env.WHATSAPP_APP_SECRET || '').trim();
+  return {
+    phoneNumberId,
+    wabaId,
+    accessToken,
+    apiUrl,
+    verifyToken,
+    appSecret,
+    configured: Boolean(apiUrl && accessToken),
+    utilityTemplate: String(process.env.WHATSAPP_UTILITY_TEMPLATE_NAME || '').trim(),
+    authTemplate: String(process.env.WHATSAPP_AUTH_TEMPLATE_NAME || '').trim(),
+    templateLang: String(process.env.WHATSAPP_TEMPLATE_LANG || 'en').trim()
+  };
+}
+
+function getMetaWhatsappCategory(category: string): 'authentication' | 'utility' {
+  const cat = String(category || '').toLowerCase();
+  if (/otp|auth|verif|password|security_alert|login/.test(cat)) {
+    return 'authentication';
+  }
+  return 'utility';
+}
+
+function safeTimingEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function sendEgoSmsText(phone: string, message: string): Promise<{ sent: boolean; provider: string; error?: string }> {
   const username = String(process.env.EGOSMS_USERNAME || '').trim();
   const password = String(process.env.EGOSMS_PASSWORD || '').trim();
   const senderId = String(process.env.EGOSMS_SENDER_ID || 'SHIMOGY').trim();
@@ -501,24 +548,42 @@ async function sendEgoSmsOtp(phone: string, code: string): Promise<{ sent: boole
   }
   try {
     const cleanPhone = normalizePhone(phone).replace(/^\+/, '');
-    const msg = `SHIMOGY Investment Group: Your verification code is ${code}. Valid for 10 minutes. Do not share this code.`;
     const resp = await fetch('https://www.egosms.co/api/v1/plain/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         method: 'SendSms',
         userdata: { username, password },
-        msgdata: [{ number: cleanPhone, message: msg, senderid: senderId }]
+        msgdata: [{ number: cleanPhone, message: String(message || '').slice(0, 640), senderid: senderId }]
       })
     });
     const text = await resp.text();
-    if (!resp.ok || /error|invalid|fail/i.test(text) && !/ok|success|sent/i.test(text)) {
+    let failed = !resp.ok;
+    if (!failed) {
+      try {
+        const parsed = JSON.parse(text);
+        const statusStr = String(parsed?.Status || parsed?.status || '').toLowerCase();
+        if (statusStr && statusStr !== 'ok' && statusStr !== 'success' && statusStr !== 'sent') {
+          failed = true;
+        }
+      } catch {
+        if (/error|invalid|fail/i.test(text) && !/ok|success|sent/i.test(text)) {
+          failed = true;
+        }
+      }
+    }
+    if (failed) {
       return { sent: false, provider: 'egosms', error: text.slice(0, 180) };
     }
     return { sent: true, provider: 'egosms' };
   } catch (err: any) {
     return { sent: false, provider: 'egosms', error: String(err?.message || err).slice(0, 180) };
   }
+}
+
+async function sendEgoSmsOtp(phone: string, code: string): Promise<{ sent: boolean; provider: string; error?: string }> {
+  const msg = `SHIMOGY Investment Group: Your verification code is ${code}. Valid for 10 minutes. Do not share this code.`;
+  return sendEgoSmsText(phone, msg);
 }
 
 async function sendOneSignalNotification(opts: {
@@ -7353,30 +7418,64 @@ async function dispatchClientMessage(opts: DispatchMessageOpts) {
         failureReason = String(e?.message || 'SMS gateway unreachable');
         providerId = '';
       }
-    } else if (channel === 'WHATSAPP' && process.env.WHATSAPP_API_URL && process.env.WHATSAPP_ACCESS_TOKEN) {
-      try {
-        const resp = await fetch(process.env.WHATSAPP_API_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: phone.replace(/^\+/, ''),
-            type: 'text',
-            text: { body: opts.body }
-          })
-        });
-        if (!resp.ok) {
+    } else if (channel === 'SMS' && process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD) {
+      const egoRes = await sendEgoSmsText(phone, opts.body);
+      if (!egoRes.sent) {
+        deliveryStatus = 'FAILED';
+        failureReason = egoRes.error || 'EgoSMS delivery failed';
+        providerId = '';
+      }
+    } else if (channel === 'WHATSAPP') {
+      const waCfg = getMetaWhatsappConfig();
+      if (waCfg.configured) {
+        try {
+          const metaCategory = getMetaWhatsappCategory(opts.category);
+          const templateName = metaCategory === 'authentication' ? waCfg.authTemplate : waCfg.utilityTemplate;
+          const payload: Record<string, any> = templateName
+            ? {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace(/^\+/, ''),
+                type: 'template',
+                template: {
+                  name: templateName,
+                  language: { code: waCfg.templateLang || 'en' },
+                  components: [
+                    {
+                      type: 'body',
+                      parameters: [{ type: 'text', text: String(opts.body || '').slice(0, 1000) }]
+                    }
+                  ]
+                }
+              }
+            : {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace(/^\+/, ''),
+                type: 'text',
+                text: { preview_url: false, body: String(opts.body || '').slice(0, 1024) }
+              };
+          const resp = await fetch(waCfg.apiUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${waCfg.accessToken}`
+            },
+            body: JSON.stringify(payload)
+          });
+          const respData: any = await resp.json().catch(() => null);
+          if (!resp.ok) {
+            deliveryStatus = 'FAILED';
+            failureReason = String(respData?.error?.message || `WhatsApp Business API HTTP ${resp.status}`).slice(0, 220);
+            providerId = '';
+          } else if (respData?.messages?.[0]?.id) {
+            providerId = String(respData.messages[0].id);
+          }
+        } catch (e: any) {
           deliveryStatus = 'FAILED';
-          failureReason = `WhatsApp Business API HTTP ${resp.status}`;
+          failureReason = String(e?.message || 'WhatsApp Business API unreachable').slice(0, 220);
           providerId = '';
         }
-      } catch (e: any) {
-        deliveryStatus = 'FAILED';
-        failureReason = String(e?.message || 'WhatsApp Business API unreachable');
-        providerId = '';
       }
     }
 
@@ -7771,8 +7870,8 @@ app.get(
         backupStatus: {
           databaseMode: db.mode,
           lastVerifiedAt: nowTimestampISO(),
-          smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL),
-          whatsappConfigured: Boolean(process.env.WHATSAPP_API_URL)
+          smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL || (process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD)),
+          whatsappConfigured: getMetaWhatsappConfig().configured
         }
       });
       return;
@@ -7921,8 +8020,8 @@ app.get(
       backupStatus: {
         databaseMode: db.mode,
         lastVerifiedAt: nowTimestampISO(),
-        smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL),
-        whatsappConfigured: Boolean(process.env.WHATSAPP_API_URL)
+        smsGatewayConfigured: Boolean(process.env.SMS_GATEWAY_URL || (process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD)),
+        whatsappConfigured: getMetaWhatsappConfig().configured
       }
     });
   })
@@ -12454,13 +12553,99 @@ app.post(
   })
 );
 
-// Public OneSignal App ID (safe public identifier only; NEVER exposes REST API key)
+// Public OneSignal App ID (safe public identifier only; NEVER exposes REST API key or tokens)
 app.get('/api/public/push-config', (_req, res) => {
   res.json({
     onesignalAppId: String(process.env.ONESIGNAL_APP_ID || '').trim(),
-    egosmsConfigured: Boolean(process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD)
+    egosmsConfigured: Boolean(process.env.EGOSMS_USERNAME && process.env.EGOSMS_PASSWORD),
+    whatsappConfigured: getMetaWhatsappConfig().configured
   });
 });
+
+// Meta WhatsApp Business Cloud API Webhook (Verification Handshake + Status/Message Events)
+app.get('/api/webhooks/whatsapp', (req, res) => {
+  const mode = String(req.query['hub.mode'] || '');
+  const token = String(req.query['hub.verify_token'] || '');
+  const challenge = String(req.query['hub.challenge'] || '');
+  const { verifyToken } = getMetaWhatsappConfig();
+  if (!verifyToken) {
+    res.status(403).send('Webhook verify token not configured.');
+    return;
+  }
+  if (mode === 'subscribe' && token && safeTimingEqual(token, verifyToken)) {
+    res.status(200).type('text/plain').send(challenge);
+    return;
+  }
+  res.status(403).send('Forbidden');
+});
+
+app.post(
+  '/api/webhooks/whatsapp',
+  asyncHandler(async (req, res) => {
+    const waCfg = getMetaWhatsappConfig();
+    if (waCfg.appSecret) {
+      const signature = String(req.headers['x-hub-signature-256'] || '');
+      const rawBody: Buffer = (req as any).rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+      const expected = 'sha256=' + crypto.createHmac('sha256', waCfg.appSecret).update(rawBody).digest('hex');
+      if (!signature || !safeTimingEqual(signature, expected)) {
+        res.status(403).json({ error: 'Invalid webhook signature.' });
+        return;
+      }
+    }
+
+    const body = req.body || {};
+    if (body.object === 'whatsapp_business_account' && Array.isArray(body.entry)) {
+      for (const entry of body.entry) {
+        const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+        for (const change of changes) {
+          const val = change?.value || {};
+          const statuses = Array.isArray(val.statuses) ? val.statuses : [];
+          for (const st of statuses) {
+            const msgId = String(st?.id || '').trim().slice(0, 120);
+            const rawStatus = String(st?.status || '').toUpperCase();
+            if (!msgId || !rawStatus) continue;
+            const mappedStatus =
+              rawStatus === 'READ' ? 'READ'
+              : rawStatus === 'DELIVERED' ? 'DELIVERED'
+              : rawStatus === 'FAILED' ? 'FAILED'
+              : rawStatus === 'SENT' ? 'SENT'
+              : '';
+            if (!mappedStatus) continue;
+            const errMsg = rawStatus === 'FAILED'
+              ? String(st?.errors?.[0]?.title || st?.errors?.[0]?.message || 'Delivery failed').slice(0, 200)
+              : '';
+            const ts = nowTimestampISO();
+            await db.run(
+              `UPDATE message_deliveries
+               SET delivery_status = ?,
+                   failure_reason = CASE WHEN ? <> '' THEN ? ELSE failure_reason END,
+                   delivered_at = CASE WHEN ? IN ('DELIVERED','READ') THEN ? ELSE delivered_at END
+               WHERE provider_message_id = ?`,
+              [mappedStatus, errMsg, errMsg, mappedStatus, ts, msgId]
+            );
+          }
+
+          const messages = Array.isArray(val.messages) ? val.messages : [];
+          for (const m of messages) {
+            const fromPhone = normalizePhone(String(m?.from || ''));
+            const msgText = String(m?.text?.body || m?.button?.text || `[${String(m?.type || 'message')}]`).trim().slice(0, 500);
+            const waMsgId = String(m?.id || '').trim().slice(0, 120);
+            if (!fromPhone || !msgText) continue;
+            await logAuditEvent(
+              { id: 0, name: fromPhone, role: 'whatsapp_webhook' },
+              'WA_INBOUND_MESSAGE',
+              'whatsapp',
+              waMsgId,
+              msgText.slice(0, 240),
+              { from: fromPhone, preview: msgText.slice(0, 240) }
+            );
+          }
+        }
+      }
+    }
+    res.status(200).json({ received: true });
+  })
+);
 
 // Staff Alerts (staff alerts ONLY visible to manager, md_board, admin; client alerts visible to all departments)
 app.get(

@@ -3205,7 +3205,7 @@ export class DatabaseManager {
       phone_secondary: '+256 746 788 042',
       whatsapp_number: '256752259416',
       email: 'shimogygroup@gmail.com',
-      address: 'Kawempe Tula, Kampala, Uganda',
+      address: 'Kawempe Tula, Kampala, Uganda · P.O. Box 103280, Kawempe',
       working_hours: 'Monday - Saturday: 8:00 AM - 6:00 PM EAT (Sunday: Closed)',
       social_facebook: 'https://www.facebook.com/share/r/1CR2Q4xdwC/',
       social_tiktok: 'https://tiktok.com/@shimogygroup.com',
@@ -3256,6 +3256,7 @@ export class DatabaseManager {
     }
 
     this.sqliteDb.prepare("UPDATE site_settings SET value = REPLACE(value, '2023', '2025') WHERE value LIKE '%2023%'").run();
+    this.sqliteDb.prepare("UPDATE site_settings SET value = 'Kawempe Tula, Kampala, Uganda · P.O. Box 103280, Kawempe' WHERE key = 'address' AND value NOT LIKE '%103280%'").run();
     this.sqliteDb.prepare("UPDATE hero_slides SET badge_text = REPLACE(badge_text, '2023', '2025'), title = REPLACE(title, '2023', '2025'), subtitle = REPLACE(subtitle, '2023', '2025') WHERE badge_text LIKE '%2023%' OR title LIKE '%2023%' OR subtitle LIKE '%2023%'").run();
     this.sqliteDb.prepare("UPDATE receipts SET receipt_number = SUBSTR(receipt_number, 5) WHERE receipt_number LIKE 'SIG-0%'").run();
     this.sqliteDb.prepare("UPDATE receipts SET status = 'Success' WHERE status = 'EXECUTED_POSTED'").run();
@@ -3429,7 +3430,7 @@ export class DatabaseManager {
       let schemaUpToDate = false;
       try {
         const verRes = await pool.query("SELECT value FROM site_settings WHERE key = 'shimogy_schema_version' LIMIT 1");
-        if (String(verRes.rows?.[0]?.value || '') === '2026_4') {
+        if (String(verRes.rows?.[0]?.value || '') === '2026_5') {
           schemaUpToDate = true;
         }
       } catch (_verErr) {
@@ -3534,6 +3535,7 @@ export class DatabaseManager {
         await pool.query("INSERT INTO site_settings (key, value) VALUES ('finance_simple_tx_limit', '1000000'), ('manager_expense_limit', '1000000'), ('withdrawal_charge_pct', '5') ON CONFLICT (key) DO NOTHING");
         // Remove all 2023 references in live DB rows (URA compliance)
         await pool.query("UPDATE site_settings SET value = REPLACE(value, '2023', '2025') WHERE value LIKE '%2023%'");
+        await pool.query("UPDATE site_settings SET value = 'Kawempe Tula, Kampala, Uganda · P.O. Box 103280, Kawempe' WHERE key = 'address' AND value NOT LIKE '%103280%'");
         await pool.query("UPDATE hero_slides SET badge_text = REPLACE(badge_text, '2023', '2025'), title = REPLACE(title, '2023', '2025'), subtitle = REPLACE(subtitle, '2023', '2025') WHERE badge_text LIKE '%2023%' OR title LIKE '%2023%' OR subtitle LIKE '%2023%'");
         // Strip SIG- prefix from legacy receipt numbers so receipts start with 0 (e.g. 0202-1226-0003)
         await pool.query("UPDATE receipts SET receipt_number = SUBSTRING(receipt_number FROM 5) WHERE receipt_number LIKE 'SIG-0%'");
@@ -3657,7 +3659,7 @@ export class DatabaseManager {
         await pool.query('UPDATE updates SET image_url = REPLACE(REPLACE(image_url, $1, $2), $3, $4) WHERE image_url LIKE $5', [pgLegacySlash, '/assets/shimogy/', pgLegacyBare, 'assets/shimogy/', pgLegacyLike]);
 
         await pool.query(
-          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_4') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+          "INSERT INTO site_settings (key, value) VALUES ('shimogy_schema_version', '2026_5') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
         );
         try {
           await pool.query("NOTIFY pgrst, 'reload schema'");

@@ -339,7 +339,7 @@ async function seedCloudFromLocalDefaults(): Promise<void> {
     phone_secondary: s.phone_secondary || '+256 746 788 042',
     whatsapp_number: s.whatsapp_number || '256752259416',
     email: s.email || 'shimogygroup@gmail.com',
-    address: s.address || 'Kawempe Tula, Kampala, Uganda',
+    address: s.address || 'Kawempe Tula, Kampala, Uganda · P.O. Box 103280, Kawempe',
     working_hours: s.working_hours || 'Monday - Saturday: 8:00 AM - 6:00 PM EAT (Sunday: Closed)',
     social_facebook: s.social_facebook || 'https://www.facebook.com',
     social_tiktok: s.social_tiktok || 'https://www.tiktok.com',
