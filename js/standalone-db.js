@@ -4212,10 +4212,10 @@
       if (pathOnly === '/api/site-data' && method === 'GET' && cloud && typeof cloud.getPublicSiteData === 'function') {
         return cloud.getPublicSiteData()
           .then(function (cloudData) {
-            return cloudData ? jsonResp(200, cloudData) : jsonResp(503, { error: 'Unable to reach live Supabase database.' });
+            return cloudData ? jsonResp(200, cloudData) : jsonResp(503, { error: 'Unable to load service details right now. Please try again shortly.' });
           })
           .catch(function () {
-            return jsonResp(503, { error: 'Unable to reach live Supabase database.' });
+            return jsonResp(503, { error: 'Unable to load service details right now. Please try again shortly.' });
           });
       }
       if (pathOnly === '/api/logout' && method === 'POST') {
@@ -4223,7 +4223,7 @@
         return Promise.resolve(jsonResp(200, { success: true }));
       }
       return Promise.resolve(jsonResp(503, {
-        error: 'Unable to reach Supabase or the live API server right now. Check your internet connection and try again.'
+        error: 'Unable to connect right now. Please check your internet connection and try again.'
       }));
     }
 

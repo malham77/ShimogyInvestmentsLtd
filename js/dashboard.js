@@ -2624,8 +2624,9 @@
       })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (res) {
-          if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not send OTP.');
-          if (fb) fb.innerHTML = '<span style="color:#10b981;">' + site.escapeHtml((res.data && res.data.message) || 'OTP sent.') + '</span>';
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Could not send verification code.');
+          var delivered = !(res.data && res.data.delivered === false);
+          if (fb) fb.innerHTML = '<span style="color:' + (delivered ? '#10b981' : '#f59e0b') + ';">' + site.escapeHtml((res.data && res.data.message) || (delivered ? 'Verification code sent.' : 'Unable to send code right now.')) + '</span>';
         })
         .catch(function (err) {
           if (fb) fb.innerHTML = '<span style="color:#ef4444;">' + site.escapeHtml((err && err.message) || 'OTP error.') + '</span>';

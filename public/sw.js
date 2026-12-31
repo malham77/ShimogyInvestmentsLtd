@@ -2,7 +2,7 @@
 'use strict';
 
 var APP_VERSION = '4.0.0';
-var CACHE_VERSION = 'shimogy-pwa-v19';
+var CACHE_VERSION = 'shimogy-pwa-v21';
 var SHELL_ASSETS = [
   './',
   './index.html',

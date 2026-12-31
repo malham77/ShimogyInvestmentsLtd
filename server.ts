@@ -539,45 +539,63 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function toUgandaIntlPhone(phone: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('256') && digits.length >= 12) return digits;
+  if (digits.startsWith('0') && digits.length === 10) return '256' + digits.slice(1);
+  if (digits.length === 9 && digits.startsWith('7')) return '256' + digits;
+  return digits;
+}
+
 async function sendEgoSmsText(phone: string, message: string): Promise<{ sent: boolean; provider: string; error?: string }> {
   const username = String(process.env.EGOSMS_USERNAME || '').trim();
   const password = String(process.env.EGOSMS_PASSWORD || '').trim();
   const senderId = String(process.env.EGOSMS_SENDER_ID || 'SHIMOGY').trim();
   if (!username || !password) {
-    return { sent: false, provider: 'egosms_unconfigured', error: 'EgoSMS credentials are not configured in server secrets.' };
+    return { sent: false, provider: 'egosms_unconfigured', error: 'SMS verification is temporarily unavailable. Please try again shortly.' };
   }
   try {
-    const cleanPhone = normalizePhone(phone).replace(/^\+/, '');
-    const resp = await fetch('https://www.egosms.co/api/v1/plain/', {
+    const intlPhone = toUgandaIntlPhone(phone);
+    if (!intlPhone || intlPhone.length < 11) {
+      return { sent: false, provider: 'egosms', error: 'Invalid phone number format.' };
+    }
+    const resp = await fetch('https://www.egosms.co/api/v1/json/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         method: 'SendSms',
         userdata: { username, password },
-        msgdata: [{ number: cleanPhone, message: String(message || '').slice(0, 640), senderid: senderId }]
-      })
+        msgdata: [{ number: intlPhone, message: String(message || '').slice(0, 640), senderid: senderId, priority: '0' }]
+      }),
+      signal: AbortSignal.timeout(12000)
     });
     const text = await resp.text();
     let failed = !resp.ok;
-    if (!failed) {
-      try {
-        const parsed = JSON.parse(text);
-        const statusStr = String(parsed?.Status || parsed?.status || '').toLowerCase();
-        if (statusStr && statusStr !== 'ok' && statusStr !== 'success' && statusStr !== 'sent') {
-          failed = true;
-        }
-      } catch {
-        if (/error|invalid|fail/i.test(text) && !/ok|success|sent/i.test(text)) {
-          failed = true;
-        }
+    let detail = text.slice(0, 180);
+    try {
+      const parsed = JSON.parse(text);
+      const statusStr = String(parsed?.Status || parsed?.status || '').toLowerCase();
+      if (parsed?.Message || parsed?.message) {
+        detail = String(parsed.Message || parsed.message).slice(0, 180);
+      }
+      if (statusStr && statusStr !== 'ok' && statusStr !== 'success' && statusStr !== 'sent') {
+        failed = true;
+      }
+    } catch {
+      if (!failed && /error|invalid|fail|insufficient|unauthorized/i.test(text) && !/ok|success|sent/i.test(text)) {
+        failed = true;
       }
     }
     if (failed) {
-      return { sent: false, provider: 'egosms', error: text.slice(0, 180) };
+      console.warn(`[EgoSMS] HTTP ${resp.status} to ${intlPhone}: ${detail}`);
+      return { sent: false, provider: 'egosms', error: detail };
     }
     return { sent: true, provider: 'egosms' };
   } catch (err: any) {
-    return { sent: false, provider: 'egosms', error: String(err?.message || err).slice(0, 180) };
+    const detail = String(err?.message || err).slice(0, 180);
+    console.warn(`[EgoSMS] Request error: ${detail}`);
+    return { sent: false, provider: 'egosms', error: detail };
   }
 }
 
@@ -1595,7 +1613,7 @@ async function verifySupabaseAuthPasswordDetailed(email: string, password: strin
       ok: false,
       emailNotConfirmed: false,
       errorCode: !SUPABASE_URL || !SUPABASE_ANON_KEY ? 'not_configured' : 'missing_credentials',
-      errorMessage: !SUPABASE_URL || !SUPABASE_ANON_KEY ? 'Supabase Auth is not configured.' : 'Missing credentials.'
+      errorMessage: !SUPABASE_URL || !SUPABASE_ANON_KEY ? 'Authentication service is temporarily unavailable.' : 'Missing credentials.'
     };
   }
   try {
@@ -1617,7 +1635,7 @@ async function verifySupabaseAuthPasswordDetailed(email: string, password: strin
       return { ok: false, emailNotConfirmed, errorCode: code, errorMessage: msg };
     }
     if (!data?.access_token || !data?.user?.email) {
-      return { ok: false, emailNotConfirmed: false, errorCode: 'invalid_response', errorMessage: 'Invalid Supabase Auth response.' };
+      return { ok: false, emailNotConfirmed: false, errorCode: 'invalid_response', errorMessage: 'Unable to verify credentials right now. Please try again.' };
     }
     const verified: VerifiedSupabaseUser = {
       id: String(data.user.id || ''),
@@ -1636,7 +1654,7 @@ async function verifySupabaseAuthPasswordDetailed(email: string, password: strin
       }
     };
   } catch {
-    return { ok: false, emailNotConfirmed: false, errorCode: 'network_error', errorMessage: 'Unable to reach Supabase Auth.' };
+    return { ok: false, emailNotConfirmed: false, errorCode: 'network_error', errorMessage: 'Unable to reach the authentication service. Please check your connection and try again.' };
   }
 }
 
@@ -1675,7 +1693,7 @@ async function provisionSupabaseAuthStaffUser(opts: {
     return { ok: false, error: 'Staff password must be at least 8 characters for Auth.' };
   }
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-    return { ok: false, error: 'Supabase Auth configuration is missing.' };
+    return { ok: false, error: 'Authentication service is temporarily unavailable.' };
   }
 
   const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -1727,7 +1745,7 @@ async function provisionSupabaseAuthStaffUser(opts: {
         if (checkExisting.ok) {
           return { ok: true, supabaseUserId: checkExisting.session.user.id, emailConfirmed: true, alreadyExisted: true };
         }
-        return { ok: false, error: errMsg || 'This staff email is already registered in Supabase Auth.' };
+        return { ok: false, error: errMsg || 'This staff email is already registered.' };
       }
       // If SUPABASE_SERVICE_ROLE_KEY is rejected (401/403) or unavailable on this project, fall back to /auth/v1/signup
       if (resp.status !== 401 && resp.status !== 403 && resp.status < 500) {
@@ -1812,10 +1830,10 @@ async function provisionSupabaseAuthStaffUser(opts: {
         return {
           ok: false,
           error:
-            'This email is already registered in Supabase Auth with a different password. Enter its matching Auth password or reset it first.'
+            'This email is already registered with a different password. Enter its matching password or reset it first.'
         };
       }
-      return { ok: false, error: errMsg || 'Unable to save staff account in Supabase Auth.' };
+      return { ok: false, error: errMsg || 'Unable to save staff account right now.' };
     }
 
     return {
@@ -1825,7 +1843,7 @@ async function provisionSupabaseAuthStaffUser(opts: {
       alreadyExisted: false
     };
   } catch {
-    return { ok: false, error: 'Unable to reach Supabase Auth.' };
+    return { ok: false, error: 'Unable to reach the authentication service right now.' };
   }
 }
 
@@ -1927,7 +1945,7 @@ async function syncSupabaseAuthStaffUserByAdminApi(
 }
 
 async function updateSupabaseAuthUser(accessToken: string, updates: { email?: string; password?: string }) {
-  if (!accessToken || !SUPABASE_URL || !SUPABASE_ANON_KEY) return { ok: false, error: 'Missing Supabase session.' };
+  if (!accessToken || !SUPABASE_URL || !SUPABASE_ANON_KEY) return { ok: false, error: 'Please sign in again to continue.' };
   try {
     const payload: Record<string, string> = {};
     if (updates.email) payload.email = updates.email;
@@ -1945,11 +1963,11 @@ async function updateSupabaseAuthUser(accessToken: string, updates: { email?: st
     });
     const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
     if (!resp.ok) {
-      return { ok: false, error: String(data.msg || data.error_description || data.error || 'Supabase Auth update failed.') };
+      return { ok: false, error: String(data.msg || data.error_description || data.error || 'Could not update your account right now.') };
     }
     return { ok: true, data };
   } catch {
-    return { ok: false, error: 'Unable to reach Supabase Auth.' };
+    return { ok: false, error: 'Unable to reach the authentication service right now.' };
   }
 }
 
@@ -4142,7 +4160,7 @@ app.post(
       return;
     }
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-      res.status(503).json({ error: 'Supabase Auth refresh is not configured on this server.' });
+      res.status(503).json({ error: 'Session refresh is temporarily unavailable. Please sign in again.' });
       return;
     }
 
@@ -4350,7 +4368,7 @@ app.post(
     // 1. Primary path: verify staff credentials against Supabase Auth when configured
     const sbResult = hasSupabase
       ? await verifySupabaseAuthPasswordDetailed(cleanEmail, rawPass)
-      : { ok: false as const, emailNotConfirmed: false, errorCode: 'not_configured', errorMessage: 'Supabase Auth not configured.' };
+      : { ok: false as const, emailNotConfirmed: false, errorCode: 'not_configured', errorMessage: 'Authentication service is temporarily unavailable.' };
     if (sbResult.ok) {
       const sbAuth = sbResult.session;
       const authorizedAdmin =
@@ -5048,7 +5066,7 @@ app.post(
         password: cleanPass || undefined
       });
       if (!sbUpd.ok) {
-        res.status(400).json({ error: sbUpd.error || 'Could not update Supabase Auth credentials.' });
+        res.status(400).json({ error: sbUpd.error || 'Could not update account credentials right now.' });
         return;
       }
       sbTokenCache.delete(crypto.createHash('sha256').update(jwt).digest('hex'));
@@ -7422,20 +7440,21 @@ async function dispatchClientMessage(opts: DispatchMessageOpts) {
       const egoRes = await sendEgoSmsText(phone, opts.body);
       if (!egoRes.sent) {
         deliveryStatus = 'FAILED';
-        failureReason = egoRes.error || 'EgoSMS delivery failed';
+        failureReason = egoRes.error || 'SMS delivery failed';
         providerId = '';
       }
     } else if (channel === 'WHATSAPP') {
       const waCfg = getMetaWhatsappConfig();
       if (waCfg.configured) {
         try {
+          const intlPhone = toUgandaIntlPhone(phone);
           const metaCategory = getMetaWhatsappCategory(opts.category);
           const templateName = metaCategory === 'authentication' ? waCfg.authTemplate : waCfg.utilityTemplate;
           const payload: Record<string, any> = templateName
             ? {
                 messaging_product: 'whatsapp',
                 recipient_type: 'individual',
-                to: phone.replace(/^\+/, ''),
+                to: intlPhone,
                 type: 'template',
                 template: {
                   name: templateName,
@@ -7451,7 +7470,7 @@ async function dispatchClientMessage(opts: DispatchMessageOpts) {
             : {
                 messaging_product: 'whatsapp',
                 recipient_type: 'individual',
-                to: phone.replace(/^\+/, ''),
+                to: intlPhone,
                 type: 'text',
                 text: { preview_url: false, body: String(opts.body || '').slice(0, 1024) }
               };
@@ -7461,12 +7480,14 @@ async function dispatchClientMessage(opts: DispatchMessageOpts) {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${waCfg.accessToken}`
             },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(12000)
           });
           const respData: any = await resp.json().catch(() => null);
           if (!resp.ok) {
             deliveryStatus = 'FAILED';
             failureReason = String(respData?.error?.message || `WhatsApp Business API HTTP ${resp.status}`).slice(0, 220);
+            console.warn(`[WhatsApp] HTTP ${resp.status} to ${intlPhone}: ${failureReason}`);
             providerId = '';
           } else if (respData?.messages?.[0]?.id) {
             providerId = String(respData.messages[0].id);
@@ -7474,6 +7495,7 @@ async function dispatchClientMessage(opts: DispatchMessageOpts) {
         } catch (e: any) {
           deliveryStatus = 'FAILED';
           failureReason = String(e?.message || 'WhatsApp Business API unreachable').slice(0, 220);
+          console.warn(`[WhatsApp] Request error: ${failureReason}`);
           providerId = '';
         }
       }
@@ -12501,13 +12523,16 @@ app.post(
     );
     if (channel === 'sms') {
       const smsRes = await sendEgoSmsOtp(target, otpCode);
+      if (!smsRes.sent) {
+        console.warn(`[OTP SMS] Failed for ${toUgandaIntlPhone(target)}: ${smsRes.error || smsRes.provider}`);
+      }
       res.json({
-        success: true,
+        success: smsRes.sent,
         channel: 'sms',
         delivered: smsRes.sent,
         message: smsRes.sent
-          ? `OTP code sent to ${target} via EgoSMS.`
-          : 'OTP generated. Configure EGOSMS_USERNAME and EGOSMS_PASSWORD in server secrets to deliver live SMS.'
+          ? `Verification code sent to ${target} via SMS.`
+          : 'Unable to send the verification SMS right now. Please check your phone number or try again shortly.'
       });
       return;
     }
@@ -12515,7 +12540,7 @@ app.post(
       success: true,
       channel: 'email',
       delivered: false,
-      message: 'Email OTP verification prepared. Configure an SMTP/Email provider in server secrets for live email delivery.'
+      message: 'Email verification is temporarily unavailable. Please verify using Phone SMS or contact Support.'
     });
   })
 );

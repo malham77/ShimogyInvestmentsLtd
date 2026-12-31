@@ -452,7 +452,7 @@
     if (!fetchFn) return Promise.resolve({ ok: false, status: 503, data: { error: 'Network unavailable.' } });
     return hydrateConfig().then(function () {
       if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-        return { ok: false, status: 503, data: { error: 'Supabase Auth is not configured yet.' } };
+        return { ok: false, status: 503, data: { error: 'Sign-in service is temporarily unavailable. Please try again shortly.' } };
       }
       return fetchFn(SUPABASE_URL + '/auth/v1/' + path, {
         method: method || 'GET',
@@ -465,7 +465,7 @@
           });
         })
         .catch(function (err) {
-          return { ok: false, status: 503, data: { error: (err && err.message) || 'Unable to reach Supabase Auth.' } };
+          return { ok: false, status: 503, data: { error: 'Unable to reach the sign-in service. Please check your internet connection and try again.' } };
         });
     });
   }
@@ -491,7 +491,7 @@
     var jwt = tokenInfo.jwt || '';
     return hydrateConfig().then(function () {
       if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-        return { ok: false, status: 503, data: { error: 'Supabase REST is not configured yet.' } };
+        return { ok: false, status: 503, data: { error: 'Service is temporarily unavailable. Please try again shortly.' } };
       }
       var headers = sbHeaders(jwt, Object.assign(body !== undefined ? { 'Content-Type': 'application/json' } : {}, extraHeaders || {}));
       return fetchFn(SUPABASE_URL + '/rest/v1/' + path, {
@@ -509,15 +509,15 @@
               });
             }
             if (!res.ok) {
-              var msg = (data && (data.message || data.error_description || data.error || data.hint)) || ('Supabase request failed (' + res.status + ')');
+              var msg = (data && (data.message || data.error_description || data.error || data.hint)) || ('Request could not be completed (' + res.status + ').');
               if (String(msg).indexOf('PGRST205') !== -1) schemaMissing = true;
               return { ok: false, status: res.status === 401 || res.status === 403 ? res.status : (res.status || 400), data: { error: msg, code: data && data.code } };
             }
             return { ok: true, status: res.status, data: data };
           });
         })
-        .catch(function (err) {
-          return { ok: false, status: 503, data: { error: (err && err.message) || 'Unable to reach Supabase.' } };
+        .catch(function () {
+          return { ok: false, status: 503, data: { error: 'Unable to connect right now. Please check your internet connection and try again.' } };
         });
     });
   }
@@ -711,7 +711,7 @@
           return {
             ok: false,
             status: 404,
-            data: { error: 'No client ledger profile matches your Supabase Auth email. Ask Operations to link your email in Clients Directory.' }
+            data: { error: 'No client account matches this email address. Please contact Operations for assistance.' }
           };
         }
         var mId = Number(member.id);
@@ -841,7 +841,7 @@
 
     if (pathOnly === '/api/site-data' && verb === 'GET') {
       return getPublicSiteData().then(function (data) {
-        if (!data) return { status: 503, data: { error: 'Unable to load public Supabase catalog.' } };
+        if (!data) return { status: 503, data: { error: 'Unable to load offerings right now. Please refresh and try again.' } };
         return { status: 200, data: data };
       });
     }
@@ -854,7 +854,7 @@
         return Promise.resolve({ status: 400, data: { error: 'Age verification or parent/guardian consent confirmation is required.' } });
       }
       return createServiceRequest(b).then(function (res) {
-        return res ? { status: 201, data: res } : { status: 503, data: { error: 'Unable to submit request to Supabase.' } };
+        return res ? { status: 201, data: res } : { status: 503, data: { error: 'Unable to submit your request right now. Please try again.' } };
       });
     }
 
@@ -887,7 +887,7 @@
         updated_at: nowTimestampISO()
       };
       return restPost('advisory_enquiries', enqPayload, null, 'return=minimal').then(function (r) {
-        if (!r.ok) return { status: 503, data: { error: 'Unable to submit enquiry to Supabase.' } };
+        if (!r.ok) return { status: 503, data: { error: 'Unable to submit your enquiry right now. Please try again.' } };
         return {
           status: 201,
           data: { success: true, enquiry_code: enqCode, service_type: svcType, status: 'NEW', balance_impact: 0 }
@@ -964,7 +964,7 @@
               success: true,
               accountType: reqAcctType,
               emailResetDispatched: true,
-              message: 'If an email-registered account matches, a Supabase password recovery email has been dispatched. For 6-digit recovery codes, contact the SHIMOGY Admin Desk.'
+              message: 'If an account matches this email, a password reset link has been sent. For assistance, contact SHIMOGY Support.'
             }
           };
         });
@@ -982,7 +982,7 @@
     if (pathOnly === '/api/auth/confirm-password-reset' && verb === 'POST') {
       return Promise.resolve({
         status: 503,
-        data: { error: '6-digit recovery code confirmation requires the live SHIMOGY API server or an emailed recovery link.' }
+        data: { error: '6-digit recovery code reset is temporarily unavailable. Please use an emailed recovery link or contact Support.' }
       });
     }
 
@@ -1120,7 +1120,7 @@
         if (!authRes.ok || !authRes.data || !authRes.data.access_token || !authRes.data.user) {
           var authErrMsg = String((authRes.data && (authRes.data.msg || authRes.data.error_description || authRes.data.error)) || '');
           if (authRes.status === 503) {
-            return { status: 503, data: { error: authErrMsg || 'Unable to reach Supabase Auth right now. Please try again.' } };
+            return { status: 503, data: { error: authErrMsg || 'Unable to sign in right now. Please try again.' } };
           }
           return rpcCall('staff_portal_confirm_and_verify', { p_email: adminEmail, p_password: adminPass }).then(function (cRes) {
             if (cRes && cRes.ok && cRes.data && cRes.data.confirmed) {
@@ -1170,7 +1170,7 @@
           return authRequest('token?grant_type=password', 'POST', { email: rawId.toLowerCase(), password: memPass }).then(function (authRes) {
             if (!authRes.ok || !authRes.data || !authRes.data.access_token) {
               if (authRes.status === 503 && rpcRes.status === 503) {
-                return { status: 503, data: { error: 'Unable to reach Supabase right now. Check your internet connection and try again.' } };
+                return { status: 503, data: { error: 'Unable to connect right now. Please check your internet connection and try again.' } };
               }
               return { status: 401, data: { error: (rpcRes.data && rpcRes.data.error) || 'Invalid phone/email or password.' } };
             }
@@ -2587,7 +2587,7 @@
                 return { status: 200, data: { success: true, deliveryChannel: 'EMAIL', message: 'Recovery email sent to ' + targetMem.email + '.' } };
               });
             }
-            return { status: 503, data: { error: 'One-time 6-digit recovery codes require the live SHIMOGY API server.' } };
+            return { status: 503, data: { error: 'One-time 6-digit recovery codes are temporarily unavailable. Please use email recovery.' } };
           }
           var nextMemPass = String(b.newPassword || b.password || '').trim();
           if (nextMemPass.length < 4) {

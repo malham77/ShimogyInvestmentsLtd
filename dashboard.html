@@ -265,11 +265,11 @@
               </div>
               <div class="form-grid">
                 <div class="form-field">
-                  <label for="suPassword">Suggested Password (min 6 chars)</label>
+                  <label for="suPassword">Password (min 6 chars)</label>
                   <input type="password" id="suPassword" required minlength="6" placeholder="Create password" autocomplete="new-password" />
                 </div>
                 <div class="form-field">
-                  <label for="suConfirmPassword">Confirm Suggested Password</label>
+                  <label for="suConfirmPassword">Confirm Password</label>
                   <input type="password" id="suConfirmPassword" required minlength="6" placeholder="Repeat password" autocomplete="new-password" />
                 </div>
               </div>
@@ -278,14 +278,14 @@
                   <strong style="font-size:0.84rem;color:var(--text-heading);">Verify Phone or Email (OTP)</strong>
                   <div style="display:flex;gap:6px;">
                     <select id="suOtpChannel" aria-label="Verification channel" style="padding:6px 10px;border-radius:6px;border:1px solid var(--border-light);background:var(--surface-input);color:var(--text-main);font-size:0.82rem;">
-                      <option value="sms">Phone SMS (EgoSMS)</option>
+                      <option value="sms">Phone SMS</option>
                       <option value="email">Email Address</option>
                     </select>
-                    <button type="button" id="suSendOtpBtn" class="btn btn-outline btn-sm">Send OTP</button>
+                    <button type="button" id="suSendOtpBtn" class="btn btn-outline btn-sm">Send Code</button>
                   </div>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                  <input type="text" id="suOtpCodeInput" maxlength="8" placeholder="Enter 6-digit OTP code" class="font-mono-num" style="flex:1;min-width:150px;padding:8px 10px;border-radius:6px;border:1px solid var(--border-light);background:var(--surface-input);color:var(--text-main);font-size:0.86rem;" />
+                  <input type="text" id="suOtpCodeInput" maxlength="8" placeholder="6-digit code" class="font-mono-num" style="flex:1;min-width:130px;padding:8px 10px;border-radius:6px;border:1px solid var(--border-light);background:var(--surface-input);color:var(--text-main);font-size:0.86rem;" />
                   <button type="button" id="suVerifyOtpBtn" class="btn btn-primary btn-sm">Verify Code</button>
                 </div>
                 <div id="suOtpFeedback" role="status" aria-live="polite" style="font-size:0.8rem;margin-top:6px;"></div>
@@ -295,7 +295,7 @@
                 <span>I confirm I am 18+ years old (or have guardian consent), the KYC details above are accurate, and I accept the SHIMOGY Terms &amp; Privacy Policy.</span>
               </label>
               <div id="memberSignupFeedback" role="status" aria-live="polite"></div>
-              <button type="submit" id="suSubmitBtn" class="btn btn-primary btn-full">Submit Registration for Admin Approval</button>
+              <button type="submit" id="suSubmitBtn" class="btn btn-primary btn-full">Submit Registration</button>
             </form>
 
             <div class="auth-divider"><span>or sign up using Google</span></div>
